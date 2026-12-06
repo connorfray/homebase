@@ -1,0 +1,20 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "homebase-auth",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-05",
+  // global_fetch_strictly_public: the server fetches client-supplied metadata URLs, this blocks private addresses.
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "vars": {
+    "ISSUER": "https://homebase-auth.YOUR-SUBDOMAIN.workers.dev",
+    "MCP_SERVER_URL": "https://homebase-memory.YOUR-SUBDOMAIN.workers.dev/mcp",
+    // Numeric id of the one GitHub account that may sign in. Not a secret.
+    "ALLOWED_GITHUB_ID": "YOUR_GITHUB_NUMERIC_ID",
+    // Filled in after the GitHub OAuth app exists. Not a secret. The secret is set with: wrangler secret put GITHUB_CLIENT_SECRET
+    "GITHUB_CLIENT_ID": "YOUR_GITHUB_OAUTH_CLIENT_ID"
+  },
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "YOUR_KV_NAMESPACE_ID" }]
+}

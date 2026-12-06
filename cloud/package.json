@@ -1,0 +1,25 @@
+{
+  "name": "homebase-cloud",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Hosted copy of the homebase memory tools. Two Cloudflare Workers: sign-in and memory.",
+  "scripts": {
+    "check": "tsc -p auth && tsc -p memory",
+    "deploy:auth": "wrangler deploy -c auth/wrangler.jsonc && npm run manual",
+    "deploy:memory": "wrangler deploy -c memory/wrangler.jsonc && npm run manual",
+    "manual": "node ../local/manual/build.mjs",
+    "test": "node test/live.mjs"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "agents": "0.35.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261203.1",
+    "typescript": "7.0.2",
+    "wrangler": "4.171.0"
+  }
+}

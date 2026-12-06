@@ -1,0 +1,17 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "homebase-memory",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-05",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "vars": {
+    "AUTH_SERVER_URL": "https://homebase-auth.YOUR-SUBDOMAIN.workers.dev",
+    "MCP_SERVER_URL": "https://homebase-memory.YOUR-SUBDOMAIN.workers.dev/mcp",
+    "ALLOWED_GITHUB_ID": "YOUR_GITHUB_NUMERIC_ID"
+  },
+  "services": [{ "binding": "AUTH_SERVER", "service": "homebase-auth" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "homebase-memory", "database_id": "YOUR_D1_DATABASE_ID" }]
+}
