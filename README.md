@@ -4,7 +4,7 @@ A personal MCP server that gives every AI assistant you use one shared memory an
 
 Tell Claude on your phone that you switched projects, and the local model on your laptop knows it too. Ask Claude on the laptop to free the graphics card before a game, and it can. Bulk or private work can be handed to a model running on your own GPU instead of spending cloud tokens.
 
-**[Read the manual](docs/index.html)** (one self-contained HTML page, generated from the code on every build).
+**[Read the manual](https://johmbarshama.github.io/homebase/)** (one self-contained HTML page, generated from the code on every build).
 
 ## How it fits together
 
