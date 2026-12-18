@@ -6,6 +6,8 @@ Tell Claude on your phone that you switched projects, and the local model on you
 
 **[Read the manual](https://connorfray.github.io/homebase/)** (one self-contained HTML page, generated from the code on every build).
 
+**[Lab protocol](lab/PLAN.md)** (draft, not built yet): how future app projects will run as a code engineering lab, with its [specification](lab/PROTOCOL.md) and [research](lab/research/README.md).
+
 ## How it fits together
 
 ```mermaid

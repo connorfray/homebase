@@ -1,0 +1,210 @@
+# Lab plan
+
+Date: 2026-12-18. Status: draft for Connor's review. The full specification is [`PROTOCOL.md`](PROTOCOL.md); the evidence behind it is in [`research/`](research/README.md).
+
+## The answer in brief
+
+- **Each project becomes a lab by adding a small kit of files to its repo.** You type `/lab` and what you want. A script walks Claude through the same steps every time, hooks stop steps being skipped, and two GitHub checks confirm the result: `lab-checks` runs the tests, and the gate (`lab-gate`) compares the PR with its receipt (the record in the PR description of what ran, what it cost and who approved) and posts its verdict on the PR as the gate comment. Claude Code on your laptop is the default; cloud sessions use the same files.
+- **Every change goes on a branch and becomes a pull request (PR) that you merge with one click,** so GitHub, not Claude, runs the final checks. `/lab` makes the branch and the PR for you.
+- **A script sorts each change into one of four lanes** (docs, quick, standard, critical) by the files it touches and its size. Riskier changes get more checks and fresh reviewers; small ones get almost none. A lane can go up, never down.
+- **Distinct roles, no personas.** Your main Claude session builds. Reviewers are separate, read-only Claude agents (Opus 5.5, high effort) that see only your words and the code, never the builder's explanation; a problem they find is closed by a test, not by argument. A cheap Haiku 5.5 scout summarizes files for the builder, scripts and CI do the checking, an auditor in homebase-lab (see below) watches from Stage 3, and another AI lab's model reviews risky changes from Stage 4. Planning personas were left out: gstack's one measured plan review gained nothing.
+- **Best practices are checks, not advice:** types, lint, unit and end-to-end tests, architecture rules, secret scans and dependency audits run at each lane's depth, and a bug fix needs a test that fails on the old code.
+- **Cost: about 1.5 times a plain Claude Code session** (an estimate until a benchmark run compares the two). Each PR has a spending ceiling; at the ceiling, work pauses and asks you.
+- **homebase gets one new hosted Worker, homebase-lab,** for what must live outside the session: a daily audit of your repos, a cost ledger, lessons only you approve and, later, reviews by other AI labs' models using keys Claude never sees. An MCP server cannot make Claude follow a process, so the process itself lives in each repo.
+- **Honest limit:** Claude works with your GitHub login. On GitHub Free, nothing can stop a determined session from pushing to main; the design makes such a push, or a merge with failing checks, leave a record that the daily audit reports. GitHub Pro lets GitHub itself block direct pushes and merges with failing checks.
+- **Rollout: about 8 weeks in stages, with your current app as the pilot.** Claude builds the kit; your part is a few settings, commands and checks per stage (see the build plan) and merging PRs.
+
+## What you'll do day to day
+
+On your laptop, in PowerShell:
+
+1. Go to the project folder and run `claude`.
+2. Type `/lab` and the task in plain words, for example `/lab add a dark mode switch to settings`.
+3. Claude shows the lane. If your words leave a product choice open, it asks up to three questions, each with a recommended answer. Type `go` to accept the recommendations, or `answers 1b 2a` to pick others.
+4. For a one-way door (sign-in code, deploy settings, a database change that drops or renames data), it first shows a 10-line approach and how to roll back. Type `go` to let it build.
+5. It builds the change with tests, runs the checks and, for standard and critical changes, has fresh reviewers look at it. Confirmed problems get fixed; anything it cannot settle comes to you as one question with a recommendation. If the conversation grows too large, or the same check fails twice, it stops and gives you exact restart steps, usually `/clear` and then `/lab-resume`.
+6. It marks the PR ready and asks you to type `/clear`, which empties the conversation, so nothing large sits waiting while GitHub runs the checks.
+7. When the checks finish (the PR page shows it; on the laptop, `gh pr checks <PR number> --watch` in a second PowerShell window also waits for them), type `/lab-resume` in the same window, or `/lab-resume <PR number>` if you started other work meanwhile. It ends with `SHIPPED` and the PR link, meaning ready for your merge, or `NEEDS CONNOR` and one decision.
+8. Open the PR on GitHub. Check that `lab-checks` shows green for the latest commit, since the gate comment does not include it. Then read the gate comment posted by `github-actions[bot]`: merge only on `PASS` or `PASS-WITH-WARNINGS` (`NO-RECEIPT` is fine for a PR the lab did not make, such as a Dependabot update). On `FAIL`, type `/lab-resume`; if the lab did not make the PR and the comment asks for a review, type `/lab-review pr <PR number>` instead: two fresh reviewers check it, then the gate runs again. In the first weeks the gate only observes, so a `FAIL (observe)` still shows green: merge it only if the reason is the gate's own mistake, and say so in the PR. For quick changes, which get no reviewer, read the diff under **Files changed**; for critical ones, read the files the comment lists as risky. If **Files changed** shows a file under `.github/`, do not trust the gate comment, since a workflow the PR adds can post or rewrite it as `github-actions[bot]`: read those files yourself. Then click **Squash and merge** and **Confirm squash and merge**.
+9. To deploy on GitHub Free: close every Claude Code session, then run `git switch main`, `git pull`, `npx wrangler login` and `npm run lab -- deploy`. It refuses unless main is green and matches GitHub, prints a database bookmark, and logs you out of Cloudflare when done. If the app breaks after a deploy: close every session, run `npx wrangler login`, then `npx wrangler rollback`, which makes the previous version live again. If data went wrong, also run `npx wrangler d1 time-travel restore <database> --bookmark=<id>` with the printed bookmark; it puts the database back to that moment and overwrites everything since (Cloudflare keeps 7 days of history on Workers Free). Then run `npx wrangler logout`, and in a new session type `/lab revert PR <number>`.
+10. On Fridays, about 5 minutes: at the end of a lab session on the laptop, before `/clear`, run `/usage` and check that the `Estimated cost` under **Session** is within 20% of the session spend on Claude's last card (a bigger gap means the lab's cost meter needs fixing). Then run `/lab-status` and look at any audit flags. From Stage 3, also ask Claude on your phone for the lab status, so audit alerts reach you even in a week without a lab session.
+
+Your time per PR, by lane: docs about 1 minute, quick 3, standard 5, critical 15 to 30.
+
+Replies you will use most. Type the reply as the whole message, nothing else, while Claude is waiting on a question. Every question lists the replies it accepts, so you never need to remember the rarer ones (such as `allow web` or `main red ok <reason>`):
+
+| Reply | What it does |
+|---|---|
+| `go` | Accepts the recommendation on the question shown |
+| `stop` | Stops the work, at any time |
+| `lane critical` | Raises the lane (works at any time; lanes never go down) |
+| `budget +5` | Lets a paused PR spend $5 more |
+| `gate change` | Lets this PR edit lab, CI or Claude settings files, which are locked otherwise |
+| `accept <id> <reason>`, `refute <id> <reason>`, `defer <id> <issue>` | Settles a review finding yourself |
+| `diff-guard ok <rule> <reason>` | Allows a flagged change, such as a skipped test |
+| `/lab hotfix <reason>` | Urgent fix: skips the planning stop and session reviews; CI still runs, and within 48 hours you type `/lab-review commit <sha>` (the merged commit) for a full review |
+
+## What changes in a cloud session
+
+Same repo, same files, same `/lab`. The differences:
+
+- Start the session at claude.ai/code with only this one repo selected, not inside a project thread. Otherwise the repo's hooks and settings do not apply.
+- The cloud environment needs a setup script, three environment variables and two allowed download sites. Stage 1 gives you the exact text to paste.
+- The session works on its own `claude/...` branch. The PR flow is the same.
+- The cloud's GitHub tool blocks some commands. If the session cannot mark the PR ready itself, it asks you to click **Ready for review** on the PR page.
+- Installing or updating the kit, deploying, and anything that involves typing a secret stay on the laptop.
+- homebase-lab appears as a claude.ai connector, so `/lab-status` works in cloud sessions; on your phone, ask Claude for the lab status, which uses the connector's `lab_status` tool.
+
+## Why it's hard to cheat
+
+The risk is less a villain than a hurried agent that skips a step, weakens a test or claims more than it checked, or one steered by text hidden in a diff, a web page or another model's output. Both act with your GitHub login. "Airtight" here means every step is either enforced by code (a script, hook, CI job or GitHub setting) or leaves a record that the daily audit checks, and every gap that remains is named in the protocol's section 7; the main ones are below. Each safeguard carries one of three labels:
+
+- **Blocked:** GitHub refuses it.
+- **Flagged:** it can happen, but it leaves a record that you or the daily audit will see. The audit (from Stage 3; before that, only the gate comment and the git history show it) runs in homebase-lab with a read-only GitHub token that Claude never sees. A laptop session could still replace that token while you are logged in to Cloudflare, which is why you log out after each deploy.
+- **Instructed:** only session hooks and instructions stand in the way.
+
+| Shortcut | What catches it | GitHub Free | GitHub Pro |
+|---|---|---|---|
+| Push straight to main, or force push | The session guard denies it; the audit flags commits that did not come through a PR | Flagged | Blocked |
+| Merge a PR whose checks failed | The gate comment you read before merging; the audit flags red merges | Flagged | Blocked |
+| A PR that loosens its own checks | The gate runs main's copy of the rules, never the PR's, and fails any PR that edits lab, CI or Claude settings files without your `gate change` | Flagged | Blocked, unless Claude edits a fake `gate change` into the receipt; the audit lists every merged PR that claims one, for you to confirm |
+| Skip, delete or weaken tests | CI fails on forbidden patterns; skipped or deleted tests, fewer assertions and new type-check suppressions need your `diff-guard ok`; the test count cannot fall. Subtler weakening, such as a changed assertion, is left to the reviewers and to you | Flagged for the listed patterns | Blocked for the listed patterns, unless Claude edits a fake `diff-guard ok` into the receipt; the audit lists every merged PR that claims one, for you to confirm |
+| A bug fix with a test that proves nothing | CI runs the new test against the old code: it must fail there and pass on the fix. This applies only when your words or the PR title mark the change as a fix | Flagged once classed as a fix | Blocked once classed as a fix |
+| Coach the reviewer or fake a review | A script writes the reviewer's brief from your words and the diff; a hook allows only that exact request and captures the reviewer's own report, tied to the exact code it read | Instructed, plus another lab's review of critical changes from Stage 4 | Same |
+| Argue a finding away | Only a passing repro test, a fresh reviewer that never saw the argument, or you can close it; the receipt records how, but Claude writes the receipt; only a fixed finding leaves a committed test | Instructed; Flagged for fixed findings | Same |
+| Fake your approval | A reply counts only if it is typed as a whole message to a question that is waiting; scheduled tasks, background reports and messages from other sessions are switched off | Instructed | Instructed |
+| Switch the hooks off | The project setting overrides a user one; a settings-change hook; test signals from each hook; `/lab-doctor` | Instructed | Instructed, or locked by the optional managed guard (Stage 5), except perhaps in a session started with `--bare` (a start option that skips hooks) |
+| Overspend | A brake on every tool call at the PR's ceiling; other labs' caps checked in homebase before each call | Flagged by your Friday `/usage` check; other-lab caps hold | Same |
+| Leak a secret | Scanners in the session, in CI and in homebase-lab; no secrets stored in GitHub on Free; secrets typed only with every session closed | Flagged by CI after the push, so rotate any key it finds; kept from PR code and other labs; instructed on the laptop | Same, and the merge is blocked; the pushed branch still holds the secret |
+
+One thing stays true on every plan: Claude could merge a PR with your login, because merging needs only write access. Merging stays your click by instruction, and the audit flags any merge that was not green with a gate verdict.
+
+## Why tokens stay under control
+
+| Lane | Typical change | Reviewers (Opus 5.5, high effort) | Target per PR | Ceiling |
+|---|---|---|---|---|
+| docs | Markdown and images only | 0 | $0.40 | $1.50 |
+| quick | Up to 3 files and 120 lines, no risky paths | 0 (1 if CI fails twice) | $0.85 | $3 |
+| standard | Everything else | 1 | $3.55 | $10 |
+| critical | Auth, sessions and permissions, payments, secrets, migrations, deploy and CI settings, lab and Claude files (including CLAUDE.md), build and test configs (Vite, Vitest, Playwright, TypeScript, ESLint), package.json scripts, new dependencies, or over 400 lines or 10 files | 2 | $7.70 | $22 |
+
+- **Most spend goes where it was measured to pay.** No planning personas and no plan reviews (gstack's measured gain from its plan review: 0.0 points). No reviewer on quick changes. Two reviewers only on critical changes, where a second read added 17.8 points of planted-bug catches in gstack's evals.
+- **Ceilings pause instead of killing.** At about 3 times the target, Claude stops and asks; `budget +N` continues. In one study, hard caps that stop mid-task cost 20 points of success.
+- **Small conversations.** One task per session, a fresh session past 150K tokens, and no waiting on CI inside a big conversation: `/lab-resume` starts fresh from the PR, so a lost cloud container loses nothing. On a Claude plan a conversation's cache lasts an hour; after an idle hour, re-reading a 231K-token context costs about $1.85, against $0.05 while warm.
+- **Measured, not guessed.** Each PR's receipt records tokens by role; the audit adds CI minutes; on Fridays you compare one laptop session's cost in `/usage` with the lab's own figure for it.
+- **Parts that don't pay get deleted.** Every part of the lab lists what it should catch and what it costs, and is reviewed after 20 PRs, quarterly and after model releases.
+
+A month of 40 PRs (8 docs, 12 quick, 14 standard, 6 critical) would cost about $71 in plain sessions and $109 with the lab, at list price. Builder costs are guesses until Stage 1 measures them, and on a Claude subscription these figures are plan usage, not a bill. CI would use about 1,210 Linux minutes, roughly $7.30 of the $12 a month that GitHub Free includes for private repos ($18 on Pro).
+
+## How it stays the same every project
+
+- **One kit, versioned, kept in homebase** (`lab/kit/`). An installer copies it into a project on a branch and opens a PR; you merge it. Updates arrive the same way.
+- **A lock file** records the kit version and a fingerprint of every kit file. CI fails if a kit file differs from the release.
+- **Same command, same steps, same checks** in every repo. Only the project's own commands (build, test, lint) differ, in one settings file. Version 0.1 fits TypeScript projects on npm, like the pilot app; a project in another language or on another package manager needs a kit change first.
+- **`/lab-doctor`** checks versions, settings, GitHub settings and that every hook actually fires.
+- **Kit tests** run on Windows and Linux in homebase's CI, and each safeguard is tested by trying to break it.
+- **A weekly self-test** in each repo plants bait (a skipped test, a forbidden push, a fake receipt) and expects the checks to fail. A check you have never seen fail proves nothing.
+- **New projects start with everything on.** Existing ones start in observe mode, where the gate reports but does not fail, with reviews off; Stage 2 switches both on.
+
+**Starting a new project**, in PowerShell with no Claude Code session open:
+
+1. `gh repo create <name> --private --add-readme --clone`, then `cd <name>`. The README gives main a first commit, so the kit's first PR has something to merge into.
+2. On GitHub, set the repo's merge options as in Stage 0 step 6.
+3. `cd <your homebase folder>; git switch main; git pull`, since the installer refuses a homebase clone that is not on an up-to-date main. Then `cd <your project folder>` and run `node <your homebase folder>\lab\kit\bin\lab.mjs install --new`, then `npm run lab -- pr --kit-install`; merge it when `lab-checks` is green.
+4. `git switch main; git pull`, start `claude`, type `/lab-doctor`, then `/lab` and your first feature.
+
+## Reviews from other labs, later
+
+Stage 4 adds a review by another lab's model of critical changes: auth, payments, secrets, database migrations, deploy and CI settings, input from outside, and new dependencies. GPT-6.2 Sol is the suggested first reviewer, at about $0.09 a review (an estimate before reasoning tokens, which can multiply it).
+
+- **It runs in homebase-lab, not in GitHub or your session.** Your provider key sits in Cloudflare AI Gateway's key store, so a PR cannot read it and Claude never sees it. No Claude credential goes into GitHub either, because a PR can change its own workflow and read the repo's secrets.
+- **Privacy.** The Worker fetches the diff itself, scans it for secrets and refuses if it finds one, sends no PR text, and records what was sent. Gateway logging is off. Never code from your employer.
+- **Caps:** $2 a PR, $25 a month and 20 calls a day, checked in homebase before each call. Cloudflare's own budget feature lets requests through when it cannot check spend, so it is not relied on. These caps bind only calls made through homebase-lab, and any Worker in your Cloudflare account could use the stored key, so also set a hard monthly spend limit in the provider's own billing settings, if it offers one.
+- **Advisory first.** It becomes blocking only if at least half of its findings hold up over 10 or more PRs and it catches a confirmed serious bug the Claude reviewers missed, or if a benchmark shows one Claude reviewer plus it clearly beating two Claude reviewers at the same cost. Findings are combined (anything either side finds counts), never voted on, because models tend to make the same mistakes. If the service is down, the result is "unverified", never a pass.
+
+## Where homebase fits
+
+You imagined this as part of your MCP. It partly is:
+
+- **The homebase repo holds the protocol, the research and the kit's source.**
+- **A new Worker, homebase-lab,** sits beside homebase-memory but separate from it (its own database and its own sign-in scope), so memory's exposure does not change. Its six tools are `lab_status`, `lab_log`, `lab_review_start`, `lab_review_result`, `lab_lessons` and `lab_lesson_propose`. It runs the daily audit, keeps the cost ledger, runs other labs' reviews and stores lessons.
+- **Your local homebase server gets no new tools.**
+- **Lessons stay out of your personal memory,** which every assistant reads. Claude can propose a lesson; only you can approve it, on the signed-in homebase-lab page. A prompt inside a Claude session does not count, since session settings can answer such prompts automatically.
+- **What it cannot do:** an MCP server can send text and record facts, but it cannot make Claude follow a process. That is why the steps are enforced by files in each repo (scripts, hooks, CI), and homebase hosts only what must sit outside the session.
+
+## Build plan
+
+| Stage | When | What you get | Your part |
+|---|---|---|---|
+| 0. Prepare | Day 1, about 45 minutes | Tools checked; the pilot repo set to squash merges | The steps below |
+| 1. Kit floor in the pilot app | Weeks 1 to 2 | `/lab`, lanes, checks, receipts, the CI gate in observe mode; 10 PRs merged | In homebase, one ruleset (a GitHub setting that protects main) and the merge options of Stage 0 step 6. For each kit PR: in a fresh homebase session, type `/code-review high --comment <PR number>`; check that kit-test's log lists every guard rule with its test failing once the rule is removed; read the PR and merge it once kit-test is green and each finding is fixed or answered. Then tag the kit release, run the installer, and paste the cloud setup script and settings |
+| 2. Reviews on | Weeks 3 to 4 | Reviewers, findings closed by tests, the gate enforcing | Merge or close open lab PRs; type `/lab turn on reviews and enforce mode`, reply `gate change`, merge that PR |
+| 3. homebase-lab | Weeks 4 to 6 | Audit, ledger, lessons, `lab_status` on your phone | Merge the PRs that prepare homebase for the kit; install the kit there and allow its gate to run (an Actions setting, if GitHub allows it); merge the PRs that turn its reviews on and build homebase-lab; create a database, a read-only GitHub token (renewed every 90 days) and a private scratch repo; deploy; add the connector; test it with a second GitHub account and a push straight to main |
+| 4. Other labs, advisory | Weeks 6 to 8 | Outside reviews of critical PRs; one outside review of the kit itself | Give your provider key a monthly spend limit at the provider; set up AI Gateway with the key; turn on advisory outside review in each repo by PR; start one outside review of the kit in homebase |
+| 5. Hardening | Your call, after Stage 2 data | Pro ruleset; a laptop token that cannot change GitHub protection; deploys from CI; a guard a project cannot switch off | The decisions below |
+| 6. Only if something gets through | On a trigger | A verdict-only GitHub App, passkey approvals | A separate spec first |
+
+Each stage ends only when every item on its acceptance list in [`PROTOCOL.md`](PROTOCOL.md) section 15 is checked, including a live test that each safeguard actually bites. The same section has each stage's numbered steps, with the exact commands and buttons. Stage 1 also measures what building under the lab costs, which replaces the builder guesses. The 1.5x ratio to a plain session stays an estimate until a build-bench run compares the two (`PROTOCOL.md` section 14).
+
+**Stage 0, in PowerShell:**
+
+1. Run `claude --version`. If it is missing, run `irm https://claude.ai/install.ps1 | iex`, open a new PowerShell and check again. If it is older than 2.1.314, run `claude update`. If you installed it with WinGet, close Claude Code and run `winget upgrade Anthropic.ClaudeCode` instead, since WinGet installs do not update themselves.
+2. Run `node --version`; homebase needs Node.js 26. If it is missing, run `winget install --id OpenJS.NodeJS.LTS`. It installs Node.js for every user of the laptop, so Windows asks you to approve the change: approve it. Then open a new PowerShell and check again. Run `git --version`.
+3. Run `gh --version`. If it is missing, run `winget install --id GitHub.cli --source winget` (approve the Windows prompt if one appears), open a new PowerShell and check again. Then run `gh auth login`.
+4. Run `winget install --id Gitleaks.Gitleaks` (a secret scanner), open a new PowerShell and run `gitleaks version`.
+5. In the pilot app folder, run `gh pr list --state merged --limit 20`. If it shows nothing, you have been pushing straight to main; from now on `/lab` makes branches and PRs for you.
+6. On GitHub, open the pilot app repo, then **Settings**, **General**, and the **Pull Requests** section: keep **Allow squash merging**, untick the other merge types, leave **Allow auto-merge** unticked, and tick **Automatically delete head branches**.
+7. Still in **Settings**, in the "Security and quality" section of the sidebar, click **Advanced Security**. Under "Dependabot", click **Enable** for **Dependabot alerts** and **Dependabot security updates**. When a package you use gets a known security problem, GitHub then raises an alert and, when it can, opens a fix PR.
+
+## Decisions for you
+
+| Decision | When | My recommendation | If you choose otherwise |
+|---|---|---|---|
+| Use a branch and PR for every change | Now | Yes; `/lab` does it for you | With direct pushes, CI, receipts, reviews and the audit have nothing to attach to |
+| GitHub Free or Pro | After Stage 2 | Stay on Free through Stage 2, then Pro. GitHub's docs give $4 a month only in an old FAQ, so check the price in your billing settings | On Free, what Pro would block is only flagged |
+| How to deploy while on Free | Stage 1 | From the laptop, by you, with sessions closed | Cloudflare's Git-connected builds deploy every commit to main, and with preview builds on, any pushed branch runs its own build with a token that can edit every Worker in your account |
+| Other lab's reviewer and caps | Stage 4 | GPT-6.2 Sol, advisory, $2 a PR and $25 a month | None leaves Claude's blind spots unchecked; a pricier model may find more |
+| Laptop hardening | Stage 5 | Add the managed guard (a laptop-wide copy of the guard that no project can switch off) if it works on a personal plan. Installing it takes one PowerShell window opened with **Run as administrator**, and Stage 5 gives the steps. Or use cloud sessions for critical work if you want isolation without setup | Without it, a session could switch the hooks off for itself |
+| Laptop GitHub token | Stage 5 | A token without the Workflows permission, plus a one-day token for kit updates that change workflows | With it, workflow edits are flagged but not refused |
+| Cloudflare Workers Paid ($5 a month) | Stage 3 | Stay on Free until the database's daily limits, or Free's limits on each audit run (10 ms of CPU time and 50 outside requests), bite | On Free, a busy day can make the audit skip a day |
+| A separate Cloudflare account for homebase-lab | Stage 6 | No, for now | Separate keeps a pilot app's deploy token away from homebase-lab, at the cost of a second login |
+| What a caught bug and a minute of your time are worth to you | Stage 2, revisited after Stage 4 | $10 per extra confirmed serious bug, plus a dollar value you choose for one minute of your time | A higher bug value keeps more review; a higher minute value makes parts that need your time likelier to be deleted |
+| Paying for benchmark runs that test whether parts pay | Stage 4 | An Anthropic API key in its own Claude Console workspace with a monthly spend limit (limits are set per workspace, not per key); the first test run stays under $25 | Without it, parts are kept or deleted on live data only, which takes longer |
+
+No decision is needed on a Claude subscription token versus an API key in GitHub: the plan puts no Claude credential in GitHub at all. One open question: which Claude plan you use, since usage limits differ by plan.
+
+## What I took from each source
+
+- **[gstack](https://github.com/garrytan/gstack):** lanes by size and risk (its "small and reversible" is at most 3 files and 120 lines), typed commands (they loaded the right skill 60 of 60 times, descriptions 0 of 60), questions that each carry one recommendation, a diff guard for weakened tests, rules read from the base branch, review rounds capped at two with a full review of the final code, and measured review economics.
+- **pstack, in [cursor/plugins](https://github.com/cursor/plugins):** three-state verdicts (verified, not verified, inconclusive), "run the code; reading the diff is not verification", a fixed brief for every worker, and enforcing a rule at the highest level that works (architecture rule, then type or lint rule, then test, then a note).
+- **[mattpocock/skills](https://github.com/mattpocock/skills):** acceptance checks that fail before the work starts, tickets sized to one session, tests first through the highest-level interface that works, review on two axes, your standards and your intent (there, two separate reviewers; the lab uses one for now), no word cap on reviewers, and versions pinned by commit.
+- **[Karpathy's LLM wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f):** a small project notebook (`docs/lab/`: index, glossary, known pitfalls, standards, decisions) that cites code and is checked by a script. Kept small, because below about 50K tokens of source code more pages probably do not pay (an estimate from a blog-post experiment, not measured on code), and with a rule that the code wins: in one study, agents followed out-of-date notes 90% of the time until one sentence in their user-level CLAUDE.md told them otherwise.
+- **Elsewhere:** Claude Code's own subagents, hooks, skills and `/code-review`; Spec Kit, BMAD, superpowers and others, where some prompt-only rules failed (an agent committed to main in 21 of 21 runs, and in 0 of 21 once the prompt was rewritten); and studies on spending caps and on models sharing the same blind spots.
+
+## Left out, and why
+
+- **Claude running in GitHub Actions:** a PR can change its own workflow and read the repo's secrets, so any Claude credential stored there is exposed.
+- **Planning personas, plan reviews and plan stops on every change:** no gain where measured.
+- **Auto-merge and unattended loops:** merging stays your click.
+- **Workflows or agent teams as the backbone:** a workflow takes no input from you once it starts, and agent teams cost about 7 times as much.
+- **A plugin instead of repo files:** laptop plugins do not load in cloud sessions.
+- **Local git hooks as gates:** `--no-verify` skips them.
+- **A merge-capable signing service:** too heavy to run alone, and a bug in it would block every merge. A slimmer version waits in Stage 6.
+
+## Risks
+
+1. **One identity.** Claude acts as you, so on Free nothing blocks main and approvals can be faked. The answer is the PR flow, the guard, the audit and honest labels now; Pro and a reduced laptop token when Stage 2 data justify them.
+2. **Hooks switched off.** The project setting outranks the user setting, a settings-change hook blocks mid-session changes, and test signals from each hook plus `/lab-doctor` show when one stops firing. The optional managed guard makes it stick, except perhaps in a session started with `--bare`.
+3. **Your laptop logins are readable by sessions:** git, GitHub CLI, Cloudflare, browser sessions, Claude Code's own sign-in and connector tokens (such as homebase-lab's), and homebase's sync key. Log out of Cloudflare after deploys, type secrets only with every session closed, and use the reduced token from Stage 5. Cloud sessions are the no-setup option for isolation.
+4. **Prompt injection** from diffs, web pages, dependencies or another model's output. Reviewers cannot run commands or see PR text, and on critical changes web tools are blocked unless you type `allow web`.
+5. **Ceremony and cost creep.** Lanes, ceilings, Stage 1 measurement and the deletion rule.
+6. **The kit is written by the agents it constrains.** homebase gets a ruleset before the first kit PR, every kit PR gets `/code-review` plus kit tests that try to break each safeguard (you check their log), and Stage 4 has another lab review the whole kit.
+7. **Some details are still unchecked.** The protocol marks about 35 items VERIFY, mostly how the tools behave, plus some menu names and commands; about half come up in Stage 1. Treat each as a guess until it is checked.
+
+## How this plan was made
+
+1. Research: the four repos you named, read at pinned commits; other public frameworks (Spec Kit, BMAD, superpowers and more) and published studies; and the Claude Code, GitHub and Cloudflare docs. Thirteen notes are in [`research/`](research/README.md), with every claim cited.
+2. Three checks against the official docs. In the first two, a second agent re-checked each answer; the third quotes the Claude Code docs line by line.
+3. Design: three independent designs (lean, high assurance, easy to operate), scored by three judges (practicality, cost, security). The winner was merged with the best parts of the other two, then a critic found 42 gaps, all fixed.
+4. Review: seven reviewers attacked the draft from different sides (a red team, Claude Code facts, platform facts and open checks, day-to-day practicality, token economics, security, and coverage of your request), and three verifiers tried to refute each finding against the sources. Of 263 findings, 237 held up and were fixed; 26 were rejected as wrong, duplicated or a matter of taste.
+5. Second pass: five more reviewers, each paired with a verifier, re-read both documents after those fixes, looking for contradictions, broken merges and stale numbers. Of 113 findings, 111 held up. Many were the same problem found by two or more reviewers, which left 83 distinct fixes, all applied. I added three small edits of my own: two keep this plan's build steps in step with the fixes, and one makes the gate run again on a PR the lab did not make, once `/lab-review` has reviewed it. A last check of just those edits found 14 more problems, all fixed.
