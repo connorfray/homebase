@@ -135,7 +135,7 @@ If the gate or `lab-checks` itself breaks and blocks its own fix, use break-glas
 
 A month of 40 PRs (8 docs, 12 quick, 14 standard, 6 critical) would cost about $71 in plain sessions and $109 with the lab, at list price. Builder costs are guesses until Stage 1 measures them.
 
-**Your plans.** On your Claude Ultra plan these figures are plan usage, not a bill. They draw on your session and weekly limits, which `/usage` shows with their reset times. Past a limit, work goes on only with usage credits, which are billed: `/usage-credits` manages them, and you can cap their monthly spend under **Settings**, **Usage** on claude.ai. If a limit stops a PR midway, nothing is skipped: the PR waits, and `/lab-resume` picks it up after the reset. On GitHub, CI would use about 1,210 Linux minutes a month, roughly $7.30 of the $18 of Actions compute that Pro includes for private repos; Stage 0 step 8 sets a budget so GitHub never bills beyond that.
+**Your plans.** On your Claude Ultra plan these figures are plan usage, not a bill. They draw on your session and weekly limits, which `/usage` shows with their reset times. Past a limit, work goes on only with usage credits, which are billed: `/usage-credits` manages them, and you can cap their monthly spend under **Settings**, **Usage** on claude.ai. If a limit stops a PR midway, nothing is skipped: the PR waits, and `/lab-resume` picks it up after the reset. On GitHub, CI would use about 1,210 Linux minutes a month, roughly $7.30 of the $18 of Actions compute that Pro includes for private repos, but only for an app whose full check run takes minutes. The pilot app's does not: measured on 2026-12-19, one push to a PR starts 17 jobs (one for types, lint, unit tests and builds, and 16 for browser tests), about two hours on the clock and many times that in billed minutes. At that size the lab's three pushes per change would cost far more than Pro includes, so trimming those checks is the first step of the takeover (see "Taking over the pilot app"). Your Actions budget stays where you set it; lower it once a normal month is known.
 
 ## How it stays the same every project
 
@@ -200,6 +200,19 @@ Stage 5 keeps its number but is already decided. The guard goes in right after S
 6. On GitHub, open the pilot app repo, then **Settings**, **General**, and the **Pull Requests** section: keep **Allow squash merging**, untick the other merge types, and tick **Allow auto-merge** and **Automatically delete head branches**. (From Stage 1, `lab.mjs setup` does this step and the next for a repo.)
 7. Still in **Settings**, in the "Security and quality" section of the sidebar, click **Advanced Security**. Under "Dependabot", click **Enable** for **Dependabot alerts** and **Dependabot security updates**. When a package you use gets a known security problem, GitHub then raises an alert and, when it can, opens a fix PR.
 8. Cap GitHub's bill at what Pro includes. Open `https://github.com/settings/billing` and click **Budgets and alerts**. If no budget covers Actions, click **New budget**; under "Budget Type" select **Product-level budget** and choose Actions; under "Budget scope" keep your whole account; under "Budget" enter 0 and select **Stop usage when budget limit is reached**; select **Receive budget threshold alerts**; click **Create budget**. If a budget for Actions is already there, click the menu next to it, click **Edit**, and set the same amount and options. Under "Included usage alerts", select **Receive alerts when my included usage reaches 90% and 100%**. This budget covers Actions only: any other GitHub feature billed by use, such as Codespaces, needs its own budget on the same page. If a busy month ever uses up what Pro includes, checks stop running, and so do merges, until the next month or until you raise the budget.
+
+## Taking over the pilot app
+
+The lab is meant to take over work on your current app. I read its repo on 2026-12-19, and six things must be settled before or during Stage 1. None is done yet.
+
+1. **Trim the checks first.** Every push to a PR runs the whole browser suite in 16 parallel jobs, each of which installs everything and builds the app again, and the unit tests run twice (once plain, once for coverage). Proposed: fast checks on every push (types, lint, unit tests with coverage in one pass, one build); the full browser suite once, when a change is marked ready; browsers cached between runs. This is one PR in the app's repo, and it should cut the bill by most of its size.
+2. **Lint tool.** The app uses Biome; kit 0.1 assumes ESLint. The kit needs a Biome adapter before it can count lint results there.
+3. **Coverage tool.** The app uses Vitest's v8 coverage; the kit's bug-fix check assumes the Istanbul one. Either the kit supports both or the app switches.
+4. **A Claude API key in GitHub.** The repo stores one as a repository secret for a task workflow. The lab's rule is no model keys in GitHub, because a PR can change a workflow and read repository secrets. Remove the secret and that workflow, and rotate the key.
+5. **Deploys.** The app already deploys on merge through Cloudflare's own Git-connected builds, so the lab's deploy workflow is not needed there. Keep Cloudflare's, with preview builds for branches reviewed against the earlier warning about their build token.
+6. **Existing session files.** The app has its own handoff, status and to-do files, Claude settings, skills and agents. The installer merges settings; the handoff and status files map onto the lab's notebook and handoff rules, and that mapping is a decision for the first lab session there.
+
+Until item 1 is done, do not turn on auto-merge for that repo: its merge would wait two hours per push.
 
 ## Decisions
 
