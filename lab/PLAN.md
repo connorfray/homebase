@@ -26,6 +26,14 @@ Still yours: questions Claude cannot settle, one-way doors, `gate change`, `diff
 
 What this costs: from Stage 2, a change to sign-in, payments or data can reach production with no human look. It rests on the tests, two reviewers, the gate and, from Stage 4, another lab's review. A fake receipt or a faked check would now ship instead of waiting for you. The daily audit (Stage 3) tells you afterwards, and rollback undoes a deploy. I recommended against auto-merging standard and critical changes; say the word and those go back to your click.
 
+## Review guides
+
+Whenever there is something for you to check or test (a change waiting for your click, a stage's acceptance list, the Friday check, a rollback test), Claude gives you a Word document that leads you through it step by step. Each step says what to open or run and what you should see, with a blank line right there for your answer or for anything that looks wrong.
+
+- **Laptop session:** the file is saved in the project's `lab-reviews` folder, named by date and subject. Fill it in, save it, and tell Claude it is done; Claude reads your answers from the file.
+- **Cloud session:** if your laptop folder is connected to the session, the file is saved in the same `lab-reviews` folder. If not, Claude gives you the file to download; fill it in and upload it back.
+- **One limit:** the document collects your findings and notes. Replies that unlock something (`go`, `gate change`, `diff-guard ok`, `budget +5`) must still be typed in the session, because a file is something a session could write itself.
+
 ## What you'll do day to day
 
 On your laptop, in PowerShell:
