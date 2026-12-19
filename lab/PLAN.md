@@ -34,6 +34,13 @@ Whenever there is something for you to check or test (a change waiting for your 
 - **Cloud session:** if your laptop folder is connected to the session, the file is saved in the same `lab-reviews` folder. If not, Claude gives you the file to download; fill it in and upload it back.
 - **One limit:** the document collects your findings and notes. Replies that unlock something (`go`, `gate change`, `diff-guard ok`, `budget +5`) must still be typed in the session, because a file is something a session could write itself.
 
+## Session handoffs
+
+A change is handed from one session to the next through its pull request, which holds the task, the spend and Claude's running notes; `/lab-resume` picks up from there, on the laptop or in the cloud. Two rules make that dependable:
+
+- **A note before every stop.** Claude cannot show you a "clear and resume" card until it has saved a handoff note: what is done, what is in progress, what failed and why, and the next step.
+- **Work that is not a pull request gets a handoff file.** Stage setup, a review guide in progress or an investigation is saved to the project's `lab-reviews` folder, and `/lab-resume <subject>` starts from it. In a cloud session without your laptop folder, Claude gives you the file to upload to the next session.
+
 ## What you'll do day to day
 
 On your laptop, in PowerShell:
