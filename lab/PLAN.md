@@ -33,7 +33,7 @@ The default stays a Claude lead. When you want to see what Astra or another lab'
 - **As the lead.** You run `npm run lab -- guest start <model> <task>`, which makes a branch and writes the same task brief a Claude lead would get. You start the other lab's own coding tool there and let it build. `npm run lab -- guest pr` opens the pull request, and the roles flip so the review stays independent: two Claude reviewers check the guest's work, and the tests, the gate and the audit run as usual.
 - **As a specialist beside Claude.** Claude keeps the change and hands the guest one piece on its own branch. Claude takes the result in as unreviewed work, so the reviewers see it before anything merges.
 
-Three limits. A guest's change never merges by itself: you click. The lab's session guard and cost ceiling do not run inside another lab's tool, so cap its spending at its provider and keep it away from sign-in, payment and deploy code unless you are watching. And which coding tool each provider offers, and how to set it up, is not researched yet; I know Astra as an OpenAI model but have no notes on a model called Neon, so tell me which provider it is.
+Three limits. A guest's change never merges by itself: you click. The lab's session guard and cost ceiling do not run inside another lab's tool, so cap its spending at its provider and keep it away from sign-in, payment and deploy code unless you are watching. And which coding tool each provider offers, and how to set it up, is not researched yet. Astra is OpenAI's and Neon is Google's Gemini model, as you told me; my research notes cover neither one's coding tool.
 
 ## Review guides
 
