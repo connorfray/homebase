@@ -109,6 +109,59 @@ export function runDoctor({ root, lock, expected, env, home, probes = {} }) {
   return results;
 }
 
+// The Actions secrets a lab repo may hold at repository level: the two for CI deploys
+// (Stage 5c keeps them in an environment; at repository level they are tolerated).
+export const ALLOWED_SECRETS = ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'];
+
+// The three checks that read GitHub (section 12, "Versions and drift"). Each is "cannot
+// check" when the call fails: a token without the right to read a setting is expected.
+//   api   {secrets(): [name], rulesets(): [{name, target, enforcement}], workflowPermissions(): "read" | "write"}
+//   plan  the project's githubPlan: a Free private repo has no rulesets to expect
+export function githubChecks({ api, plan = 'pro' }) {
+  const results = [];
+  const check = (name, read, judge) => {
+    let value;
+    try {
+      value = read();
+    } catch (error) {
+      results.push({ name, status: 'unknown', detail: `GitHub did not answer (${String(error.message).split('\n')[0].slice(0, 100)})` });
+      return;
+    }
+    results.push({ name, ...judge(value) });
+  };
+  if (api === null) {
+    for (const name of ['Actions secrets', 'ruleset', 'Actions token']) results.push({ name, status: 'unknown', detail: 'origin is not a GitHub repository' });
+    return results;
+  }
+  check('Actions secrets', () => api.secrets(), (names) => {
+    const extra = names.filter((name) => !ALLOWED_SECRETS.includes(name));
+    return extra.length === 0
+      ? { status: 'ok', detail: names.length === 0 ? 'the repository holds none' : `only the deploy secrets: ${names.join(', ')}` }
+      : { status: 'fail', detail: `secrets a PR workflow could be made to read: ${extra.join(', ')}`, fix: 'Connor removes them under Settings, Secrets and variables, Actions, or moves them to a main-only environment.' };
+  });
+  check('ruleset', () => api.rulesets(), (rulesets) => {
+    const active = rulesets.filter((ruleset) => ruleset.target === 'branch' && ruleset.enforcement === 'active');
+    if (active.length > 0) return { status: 'ok', detail: `active: ${active.map((ruleset) => ruleset.name).join(', ')}` };
+    if (plan !== 'pro') return { status: 'ok', detail: 'none, as expected without the Pro plan' };
+    return { status: 'fail', detail: 'no active ruleset protects a branch', fix: 'With every session closed: node <homebase>\\lab\\kit\\bin\\lab.mjs setup' };
+  });
+  check('Actions token', () => api.workflowPermissions(), (permissions) =>
+    permissions === 'read'
+      ? { status: 'ok', detail: 'the default workflow token is read-only' }
+      : { status: 'fail', detail: `the default workflow token is "${permissions}"`, fix: 'Connor sets Settings, Actions, General, Workflow permissions to "Read repository contents and packages permissions".' });
+  return results;
+}
+
+// The real calls, through the `gh` login, for one repository ("owner/name").
+export function githubDoctorApi(slug) {
+  const get = (path) => JSON.parse(execFileSync('gh', ['api', path], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+  return {
+    secrets: () => (get(`repos/${slug}/actions/secrets`).secrets ?? []).map((secret) => secret.name),
+    rulesets: () => get(`repos/${slug}/rulesets`),
+    workflowPermissions: () => get(`repos/${slug}/actions/permissions/workflow`).default_workflow_permissions,
+  };
+}
+
 // The last fire of each hook, and whether it was in this session and on a supported
 // Claude Code version.
 export function canaryReport({ root, env }) {

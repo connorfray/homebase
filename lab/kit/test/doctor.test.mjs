@@ -8,7 +8,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { writeKit } from '../bin/installer.mjs';
-import { canaryReport, doctorLines, HOOK_EVENTS, runDoctor } from '../files/.lab/lib/doctor.mjs';
+import { ALLOWED_SECRETS, canaryReport, doctorLines, githubChecks, HOOK_EVENTS, runDoctor } from '../files/.lab/lib/doctor.mjs';
 import { recordCanary } from '../files/.lab/lib/state.mjs';
 import { makeRepo } from './helpers.mjs';
 
@@ -116,6 +116,37 @@ test('canaries: every hook must have fired in this session, on a supported versi
   assert.ok(report({}).every((r) => r.status === 'unknown'));
 });
 
+test('the three GitHub checks: secrets, ruleset and the default workflow token', () => {
+  const api = (overrides = {}) => ({
+    secrets: () => [],
+    rulesets: () => [{ name: 'lab-main', target: 'branch', enforcement: 'active' }],
+    workflowPermissions: () => 'read',
+    ...overrides,
+  });
+  const run = (overrides, plan = 'pro') => githubChecks({ api: api(overrides), plan });
+  const failed = (overrides, plan) => run(overrides, plan).filter((r) => r.status === 'fail').map((r) => r.name);
+  assert.deepEqual(run().map((r) => [r.name, r.status, r.detail]), [
+    ['Actions secrets', 'ok', 'the repository holds none'],
+    ['ruleset', 'ok', 'active: lab-main'],
+    ['Actions token', 'ok', 'the default workflow token is read-only'],
+  ]);
+  // The two deploy secrets are tolerated; any other is one a PR workflow could be made to read.
+  assert.deepEqual(failed({ secrets: () => [...ALLOWED_SECRETS] }), []);
+  const secrets = run({ secrets: () => ['CLOUDFLARE_API_TOKEN', 'OPENAI_API_KEY', 'NPM_TOKEN'] })[0];
+  assert.deepEqual([secrets.status, secrets.detail], ['fail', 'secrets a PR workflow could be made to read: OPENAI_API_KEY, NPM_TOKEN']);
+  assert.match(secrets.fix, /Connor removes them/);
+  // A ruleset that is off, or one for tags, protects no branch.
+  assert.deepEqual(failed({ rulesets: () => [{ name: 'lab-main', target: 'branch', enforcement: 'disabled' }, { name: 'tags', target: 'tag', enforcement: 'active' }] }), ['ruleset']);
+  assert.deepEqual(failed({ rulesets: () => [] }), ['ruleset']);
+  assert.deepEqual(failed({ rulesets: () => [] }, 'free'), [], 'without Pro a private repo has no ruleset to expect');
+  assert.deepEqual(failed({ workflowPermissions: () => 'write' }), ['Actions token']);
+  // A call GitHub refuses is "cannot check", not a failure, and the others still run.
+  const refused = run({ secrets: () => { throw new Error('gh: Resource not accessible by personal access token (HTTP 403)\nmore'); } });
+  assert.deepEqual(refused.map((r) => r.status), ['unknown', 'ok', 'ok']);
+  assert.equal(refused[0].detail, 'GitHub did not answer (gh: Resource not accessible by personal access token (HTTP 403))');
+  assert.deepEqual(githubChecks({ api: null }).map((r) => [r.name, r.status]), [['Actions secrets', 'unknown'], ['ruleset', 'unknown'], ['Actions token', 'unknown']]);
+});
+
 test('command line: doctor and doctor --canaries', (t) => {
   const { repo } = installed(t);
   const { GITHUB_REPOSITORY: _r, GITHUB_EVENT_PATH: _e, CLAUDECODE: _c, CLAUDE_CODE_SESSION_ID: _s, CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: _a, CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: _m, ...env } = repo.env;
@@ -127,6 +158,8 @@ test('command line: doctor and doctor --canaries', (t) => {
   assert.match(full.out, /^ok {3}kit files: kit 0\.1\.0/);
   assert.match(full.out, /ok {3}project settings: hooks, deny rules and switches are in place/);
   assert.match(full.out, /\nDoctor: /);
+  // The test repo has no GitHub origin, so the GitHub checks say they cannot check.
+  assert.match(full.out, /\n\? {4}Actions secrets: origin is not a GitHub repository\n\? {4}ruleset: origin is not a GitHub repository\n\? {4}Actions token: origin is not a GitHub repository\n/);
   const canaries = lab('doctor', '--canaries');
   assert.equal(canaries.code, 1);
   assert.match(canaries.out, /^FAIL hook SessionStart: has never fired here\n/);

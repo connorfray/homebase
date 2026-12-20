@@ -17,7 +17,7 @@ import { applyChecks, runChecks, runRepro } from '../lib/checks.mjs';
 import { doctorCi, notebookLint, runCiChecks } from '../lib/ci.mjs';
 import { deployProblems, runDeploy } from '../lib/deploy.mjs';
 import { caseProblems, compareArms, labelHash, planLines, summarize, summaryLines } from '../lib/bench.mjs';
-import { canaryReport, doctorLines, runDoctor } from '../lib/doctor.mjs';
+import { canaryReport, doctorLines, githubChecks, githubDoctorApi, runDoctor } from '../lib/doctor.mjs';
 import { readReviewGuide, reviewGuide } from '../lib/docx.mjs';
 import { applyDecisions, checkFinding, confirmFinding, describe, loadFindings } from '../lib/findings.mjs';
 import { addNote, clip, hasHandoff, nextStep, readNotes, runBriefCheck } from '../lib/flow.mjs';
@@ -493,6 +493,9 @@ function doctor(args) {
       env: process.env,
       home: homedir(),
     });
+    // The three checks that read GitHub, with the `gh` login of whoever runs this.
+    const slug = repoSlug(root);
+    results.push(...githubChecks({ api: slug === null ? null : githubDoctorApi(slug), plan: loadConfig(root, 'project', { optional: true })?.githubPlan ?? 'pro' }));
     for (const line of doctorLines(results)) console.log(line);
     return results.some((r) => r.status === 'fail') ? 1 : 0;
   }
