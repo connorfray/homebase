@@ -63,4 +63,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - The last two hooks: `handback.mjs` and `subagent-stop.mjs`, with `lib/capture.mjs`.
   They write the review file of an accepted report, mark a seat INCOMPLETE when capture
   fails twice, and add each subagent's usage to the meter and the PR spend.
+- Session files: the `lab-reviewer` and `lab-scout` agent files, the six skills (`lab`,
+  `lab-resume`, `lab-review`, `lab-status`, `lab-retro`, `lab-doctor`) and the six
+  templates with their renderer, `lib/templates.mjs`.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
