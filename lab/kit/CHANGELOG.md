@@ -1,9 +1,10 @@
 # Lab kit changelog
 
-## 0.1.0 (in progress)
+## 0.1.0
 
-Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not released until
-`release.json` is written and the tag `lab-kit-v0.1.0` exists.
+Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). `release.json` is
+written. The release exists once those pull requests are merged and Connor has made the
+tag `lab-kit-v0.1.0` on main.
 
 - Lane rules: `files/.lab/lanes.json`, with the glob matcher and the lane computation in
   `files/.lab/lib/` (protocol section 2).
@@ -183,3 +184,29 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   to pass on the tree; doctor's version probes no longer print a Node warning.
 - A failed test check names the failed tests and why, from the runner's report.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
+
+### Not in 0.1.0
+
+Parts of the protocol that this release does not build. Each is named in the pull
+request that came nearest to it.
+
+- **Never run for real:** the hooks and the guard inside a live Claude Code session, the
+  review seats, the receipt and `lab pr` against GitHub, `lab-checks` and `lab-gate` on a
+  runner, `setup` (rulesets), `install-managed`, and the cloud path of `lab tools`. Stage 1
+  of the protocol is where they are first tried.
+- **Escalation by red CI heads:** two red `lab-checks` heads in a row should add a seat.
+  Only the confirmed-P0 trigger is built.
+- **Repro coverage:** a builder-written repro should also cover a cited line (the Istanbul
+  coverage flags of section 9), and the installer should add the coverage package.
+- **Dependencies:** `npm audit` and `npm audit signatures`. The lockfile check is built.
+- **Doctor:** the three checks that need GitHub (Actions secrets, the ruleset, the default
+  token), and a check that the managed guard's copy of the kit is current.
+- **Installer:** the prompt for each proposed command, running `npm install` and
+  `lab baseline` itself, and the guard canary before an update's commit.
+- **Lint:** only ESLint's JSON is counted. Biome, which the pilot app uses, needs its own
+  reader.
+- **Bench:** the runner that starts trials, and the build bench. Labels, scoring,
+  comparison and the plan are built.
+- **Live metrics** and the ledger of section 14, the auditor, and the homebase-lab Worker
+  (lessons, outside reviews) are later stages, outside the kit.
+- **`rulesets/lab-main.json`:** downloaded from the pilot repo's ruleset in Stage 5a.
