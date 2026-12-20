@@ -44,14 +44,18 @@ The workspace's own **Monthly spend limit** is still the hard stop: `--max-budge
 stops only at an estimate.
 
 The harness invents no arm. `arms.example.json` shows the shape of the arms file: Connor
-writes each arm's prompt and limits.
+writes each arm's prompt and limits. An arm may also name its `model` and its `effort`
+(low, medium, high, xhigh or max), as arms 7 and 8 of section 14 need. The permission
+mode is one of acceptEdits, auto, manual, dontAsk or plan: never bypassPermissions.
 
 ## What is not built, and what was never run
 
 - **The runner has never started a real trial.** It is tested with a stand-in for
   `claude`. The fields it reads from the real output (`result`, `is_error`, `session_id`,
   `total_cost_usd`) are the ones the research notes name.
-- An arm cannot yet set its model or effort, which arms 7 and 8 of section 14 need.
+- `--max-turns` is not in the `claude --help` of Claude Code 2.1.353, though the protocol
+  cites it from the docs. If that version rejects it, every trial comes back invalid
+  ("the run printed no JSON") at once and at no cost. The smoke run shows which.
 - The build bench (task specs with hidden acceptance tests) is not built.
 
 ## Files

@@ -25,7 +25,7 @@
     ".lab/hooks/subagent-stop.mjs": "149d422abb8fefc1cb73ae8b86746c9aa1aa7d00e5865779582a652080339659",
     ".lab/lanes.json": "da3cce62cfcdea809a4af7f2e64e9a7e4e734437f52fba62432264f36cde5da5",
     ".lab/lib/acceptance.mjs": "d35e8d4e2021615e52ad0b68a403ddf29c81d5172584ab132ae0d27dd0252061",
-    ".lab/lib/bench.mjs": "b30efc0368d45a98d7ad62043d859ed9e4de99561ed8d4e75758bcc200d6fc59",
+    ".lab/lib/bench.mjs": "ea64ad7192446abd86eab331b03a4a70c1ee461b53d8f7261dfa959dffe4aadc",
     ".lab/lib/brief.mjs": "7f8444189534eb52b6db070b1c7314932a506a3046c8a42ad3fd849c96cd6682",
     ".lab/lib/capture.mjs": "60a8999e0b3117046e553c49d6f55742394725fe48ca1edb2bf1ef811191c4c2",
     ".lab/lib/checks.mjs": "ac698bad152fd5202a3f193d6f0d7563332adae6def884b70ac7760f52c2dc2b",

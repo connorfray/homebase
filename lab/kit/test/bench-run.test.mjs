@@ -8,7 +8,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { writeKit } from '../bin/installer.mjs';
-import { armProblems, parseFindings, runBench, runTrial, summarize, summaryLines, worstCaseUsd } from '../files/.lab/lib/bench.mjs';
+import { armProblems, claudeArgs, EFFORTS, parseFindings, PERMISSION_MODES, runBench, runTrial, summarize, summaryLines, worstCaseUsd } from '../files/.lab/lib/bench.mjs';
 import { makeRepo } from './helpers.mjs';
 
 const read = (file) => JSON.parse(readFileSync(new URL(file, import.meta.url), 'utf8'));
@@ -32,6 +32,26 @@ test('the example arms are usable; an arm without its limits is refused', () => 
   ]);
   // The most a run can cost: every trial at its arm's own budget.
   assert.equal(worstCaseUsd({ cases: CASES, arms: ARMS, trials: 3 }), 4 * 3 * (2 + 4));
+});
+
+test('an arm may name its model and effort; the modes and efforts are the real ones', () => {
+  // Read from `claude --help` of Claude Code 2.1.353.
+  assert.deepEqual(EFFORTS, ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(PERMISSION_MODES, ['acceptEdits', 'auto', 'manual', 'dontAsk', 'plan']);
+  const base = { prompt: 'Review.', maxTurns: 40, maxBudgetUsd: 2, permissionMode: 'acceptEdits' };
+  // Arm 7 of section 14 is a Sonnet seat at high effort; arm 8 an Opus seat at medium.
+  assert.deepEqual(claudeArgs({ ...base, model: 'claude-sonnet-5-5', effort: 'high' }).slice(-4), ['--model', 'claude-sonnet-5-5', '--effort', 'high']);
+  assert.deepEqual(claudeArgs({ ...base, model: 'claude-opus-5-5', effort: 'medium' }).slice(-4), ['--model', 'claude-opus-5-5', '--effort', 'medium']);
+  assert.deepEqual(claudeArgs({ ...base, model: 'opus[1m]' }).slice(-2), ['--model', 'opus[1m]']);
+  assert.equal(claudeArgs(base).includes('--model') || claudeArgs(base).includes('--effort'), false, 'without them the defaults apply');
+  assert.throws(() => claudeArgs({ ...base, effort: 'extreme' }), /the effort must be one of low, medium, high, xhigh, max/);
+  assert.throws(() => claudeArgs({ ...base, model: 'opus --bare' }), /the model must be a model name/);
+  assert.throws(() => claudeArgs({ ...base, model: '' }), /the model must be a model name/);
+  // The lab never runs with permissions bypassed, in the bench either.
+  assert.throws(() => claudeArgs({ ...base, permissionMode: 'bypassPermissions' }), /the permission mode must be one of/);
+  assert.throws(() => claudeArgs({ ...base, permissionMode: 'default' }), /the permission mode must be one of/);
+  assert.deepEqual(armProblems([{ ...base, id: '7', model: 'claude-sonnet-5-5', effort: 'high' }]), []);
+  assert.deepEqual(armProblems([{ ...base, id: '7', effort: 'extreme' }]), ['arm 7: the effort must be one of low, medium, high, xhigh, max']);
 });
 
 test('findings are read from the last JSON object in the answer that has a findings list', () => {

@@ -133,11 +133,31 @@ export function planLines({ cases, arms, trials, costPerTrialUsd }) {
 
 // The command line of one trial. Never --bare, which skips hooks: a trial without the
 // lab's hooks measures nothing about the lab.
-export function claudeArgs({ prompt, maxTurns, maxBudgetUsd, permissionMode }) {
+//
+// Read from `claude --help` of Claude Code 2.1.353: --print, --output-format,
+// --max-budget-usd, --permission-mode, --model and --effort are listed, with the values
+// below. --max-turns is not listed there; the protocol cites it from the docs, and
+// whether this version accepts it is for the smoke run to show.
+export const PERMISSION_MODES = ['acceptEdits', 'auto', 'manual', 'dontAsk', 'plan'];
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+export function claudeArgs({ prompt, maxTurns, maxBudgetUsd, permissionMode, model, effort }) {
   if (!Number.isInteger(maxTurns) || maxTurns < 1) throw new Error('a trial needs --max-turns');
   if (!(maxBudgetUsd > 0)) throw new Error('a trial needs --max-budget-usd');
   if (typeof permissionMode !== 'string' || permissionMode === '') throw new Error('a trial needs an explicit --permission-mode');
-  return ['-p', prompt, '--output-format', 'json', '--max-turns', String(maxTurns), '--max-budget-usd', String(maxBudgetUsd), '--permission-mode', permissionMode];
+  // bypassPermissions is a real mode and is left out on purpose: the lab never runs in it.
+  if (!PERMISSION_MODES.includes(permissionMode)) throw new Error(`the permission mode must be one of ${PERMISSION_MODES.join(', ')}`);
+  const args = ['-p', prompt, '--output-format', 'json', '--max-turns', String(maxTurns), '--max-budget-usd', String(maxBudgetUsd), '--permission-mode', permissionMode];
+  // An arm may name its model and effort (arms 7 and 8 of section 14). Without them the
+  // session's own defaults apply.
+  if (model !== undefined) {
+    if (typeof model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._\[\]-]*$/.test(model)) throw new Error('the model must be a model name');
+    args.push('--model', model);
+  }
+  if (effort !== undefined) {
+    if (!EFFORTS.includes(effort)) throw new Error(`the effort must be one of ${EFFORTS.join(', ')}`);
+    args.push('--effort', effort);
+  }
+  return args;
 }
 
 // The environment of one trial: the bench key is set for this process only, so no other
@@ -164,7 +184,7 @@ export function armProblems(arms) {
     seen.add(id);
     if (typeof arm.prompt !== 'string' || arm.prompt.trim() === '') problems.push(`arm ${id}: no prompt`);
     try {
-      claudeArgs({ prompt: 'x', maxTurns: arm.maxTurns, maxBudgetUsd: arm.maxBudgetUsd, permissionMode: arm.permissionMode });
+      claudeArgs({ ...arm, prompt: 'x' });
     } catch (error) {
       problems.push(`arm ${id}: ${error.message}`);
     }
