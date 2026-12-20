@@ -105,4 +105,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - CI checks: `files/.github/workflows/lab-checks.yml` with `lab check --ci` and
   `lab doctor --ci` (`lib/ci.mjs`). The commands and lanes come from the base branch,
   and the job holds a read-only token and no secret.
+- Selftest: `files/.github/workflows/lab-selftest.yml` and `lab selftest`
+  (`lib/selftest.mjs`). Once a week it plants bait for the guard, diff-guard, the
+  secret scan, the lanes, the receipt and the gate, and fails if any gets through.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

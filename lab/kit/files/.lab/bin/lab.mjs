@@ -20,6 +20,7 @@ import { githubApi } from '../lib/github.mjs';
 import { computeLane, LANES } from '../lib/lanes.mjs';
 import { writeReviewBriefs } from '../lib/review-step.mjs';
 import { assertValid } from '../lib/schema.mjs';
+import { runSelftest, selftestLines } from '../lib/selftest.mjs';
 import { beginChange, pendingTask, startProblems } from '../lib/start.mjs';
 import { readState, updateState } from '../lib/state.mjs';
 
@@ -244,6 +245,18 @@ function note(args) {
   return 0;
 }
 
+// lab selftest: plants bait and expects every check to refuse it.
+function selftest() {
+  const root = repoRoot(process.cwd());
+  const results = runSelftest({
+    rules: loadConfig(root, 'rules'),
+    lanes: loadConfig(root, 'lanes'),
+    schemas: { receipt: readJson(join(KIT, 'schemas', 'receipt.schema.json')) },
+  });
+  for (const line of selftestLines(results)) console.log(line);
+  return results.every((r) => r.caught) ? 0 : 1;
+}
+
 // The commit a CI run compares with: the PR's base, or the commit before a push.
 function ciBase(root, flags) {
   const named = flags.base ?? process.env.LAB_BASE_SHA;
@@ -406,7 +419,7 @@ function statusCommand() {
   return 0;
 }
 
-const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr, resume, status: statusCommand, doctor };
+const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr, resume, status: statusCommand, doctor, selftest };
 
 function main(argv) {
   const [name, ...args] = argv;

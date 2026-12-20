@@ -13,7 +13,17 @@ const read = (name) => readFileSync(new URL(name, dir), 'utf8').replace(/\r\n/g,
 const code = (name) => read(name).split('\n').map((line) => line.replace(/(^|\s)#.*$/, '')).join('\n');
 
 // Workflows still to come. This list only shrinks.
-const PENDING = ['lab-selftest.yml'];
+const PENDING = [];
+
+test('lab-selftest: weekly and on request, read-only, and it runs only the selftest', () => {
+  const text = code('lab-selftest.yml');
+  assert.match(text, /^on:\n  schedule:\n    - cron: '[\d* ]+'\n  workflow_dispatch:\n/m);
+  assert.doesNotMatch(text, /pull_request|push:/);
+  assert.match(text, /^permissions:\n  contents: read\n\n/m);
+  assert.doesNotMatch(text, /secrets\.|: write\b|npm ci|npm install/);
+  const runs = text.split('\n').filter((line) => /^\s*(-\s+)?run:/.test(line)).map((line) => line.replace(/^\s*(-\s+)?run:\s*/, ''));
+  assert.deepEqual(runs, ['node .lab/bin/lab.mjs selftest']);
+});
 
 test('lab-checks: runs PR code, so it holds a read-only token, no secret and no credentials', () => {
   const text = code('lab-checks.yml');
