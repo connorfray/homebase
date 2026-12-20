@@ -34,4 +34,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Records: schemas for state, canary, finding, review, review record, receipt, gate
   comment and verdict file, and `files/.lab/lib/receipt.mjs`, which writes and strictly
   reads the records kept in PR text and gives kit files their LF digests.
+- Cost meter: `files/.lab/prices.json`, `lib/prices.mjs` and `lib/meter.mjs`, which
+  prices the new part of a transcript and counts each response once, and guard rule
+  G13, the budget brake (protocol section 8).
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

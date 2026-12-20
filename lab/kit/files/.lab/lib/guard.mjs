@@ -26,6 +26,7 @@ import { decideFileTool, FILE_TOOLS } from './guard-files.mjs';
 import { checkProgram, mentionedPrograms } from './guard-tools.mjs';
 import { changedDir, checkDotNet, checkWrites } from './guard-writes.mjs';
 import { beforeDashes, deny, hasShortFlag, isOption, programName } from './guard-util.mjs';
+import { overCeiling } from './meter.mjs';
 import { parseCommands, tokenize } from './shell.mjs';
 
 const SHELL_DIALECTS = {
@@ -33,7 +34,7 @@ const SHELL_DIALECTS = {
   PowerShell: ['powershell'],
   Monitor: ['bash', 'powershell'],
 };
-const KNOWN_RULES = new Set(['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'G9', 'G10', 'G12', 'G14', 'GC1', 'GC2', 'GC3', 'GC4', 'GC5']);
+const KNOWN_RULES = new Set(['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'G9', 'G10', 'G12', 'G13', 'G14', 'GC1', 'GC2', 'GC3', 'GC4', 'GC5']);
 const ALLOW = Object.freeze({ decision: 'allow' });
 
 // Words that may stand before a command without changing which program runs.
@@ -349,6 +350,11 @@ function decideShell(call, active, context) {
 
 export function decide(call, context, rules) {
   const active = activeRules(rules, call.tool, context.lane);
+  // G13, the budget brake. Its rule names every guarded tool except Read, Grep and Glob,
+  // so reads still work during a pause, and an unknown budget allows (it fails open).
+  if (active.has('G13') && overCeiling(context.budget)) {
+    return deny('G13', 'Budget pause: summarize the state for Connor.');
+  }
   if (SHELL_DIALECTS[call.tool]) return decideShell(call, active, context);
   if (FILE_TOOLS[call.tool]) return decideFileTool(call, active, context) ?? ALLOW;
   if (call.tool === AGENT_TOOL) return decideAgent(call, active, context) ?? ALLOW;

@@ -89,6 +89,14 @@
       "fail": "closed"
     },
     {
+      "id": "G13",
+      "tools": ["Bash", "PowerShell", "Monitor", "Edit", "Write", "NotebookEdit", "Agent", "WebFetch", "WebSearch", "SubagentHandback", "mcp__*"],
+      "pattern": "every matched call except Read, Grep and Glob, once the PR's spend is at or above its ceiling plus Connor's `budget +N` raises",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "open"
+    },
+    {
       "id": "G14",
       "tools": ["mcp__*"],
       "pattern": "GitHub MCP tools that merge, delete, or write files or branches, such as merge_pull_request, create_or_update_file, push_files and delete_file",

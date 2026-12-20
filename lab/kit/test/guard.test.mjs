@@ -71,6 +71,12 @@ const BITES = [
     call: { tool: 'mcp__github__add_issue_comment', input: { body: 'x' } },
   },
   {
+    rule: 'G13',
+    shown: 'a call with the PR over its ceiling ($10.20 spent of $10)',
+    budget: { ceilingUsd: 10, prSpendUsd: 10.2, raisesUsd: [] },
+    call: { tool: 'Bash', input: { command: 'npm test' } },
+  },
+  {
     rule: 'G14',
     shown: 'a merge through a GitHub MCP tool',
     call: { tool: 'mcp__github__merge_pull_request', input: { pullNumber: 1 } },
@@ -119,6 +125,7 @@ test('bite tests: each is denied by its rule and passes once the rule is removed
       ...on(bite.branch ?? 'lab/x'),
       lane: bite.lane ?? 'quick',
       agentType: bite.agentType,
+      budget: bite.budget,
       approvals: bite.approvals ?? {},
     };
     const calls = biteCalls(bite);
