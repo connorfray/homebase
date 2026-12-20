@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { judgeAcceptance } from '../lib/acceptance.mjs';
 import { briefPath, ensureBrief, readBriefFile } from '../lib/brief.mjs';
-import { buildReviewRecord, postReviewRecord, shipKitPr, startOutsideReview } from '../lib/outside.mjs';
+import { buildReviewRecord, OUTSIDE_TASK, postReviewRecord, shipKitPr, startOutsideReview } from '../lib/outside.mjs';
 import { buildReceipt, shipPr } from '../lib/receipt-step.mjs';
 import { isEslint, recordRed, runEslint, writeBaseline } from '../lib/redbase.mjs';
 import { applyChecks, runChecks, runRepro } from '../lib/checks.mjs';
@@ -576,6 +576,18 @@ function reviewBrief(args = []) {
   }
   const change = currentChange();
   if (change.state === null) throw new Error('no change is in progress on this branch: run `npm run lab -- next`');
+  // A seat costs money, so it reads a tree only once that tree's checks have passed. A
+  // review of someone else's PR or commit (/lab-review) has no lab checks to wait for.
+  if (change.state.task.text !== OUTSIDE_TASK) {
+    const tree = treeOf(change.root, 'HEAD');
+    const onTree = change.state.checks.filter((c) => c.tree === tree && !c.name.startsWith('red:'));
+    const failed = onTree.filter((c) => c.exit !== 0 && !c.flaky).map((c) => c.name);
+    if (onTree.length === 0 || failed.length > 0) {
+      console.log(onTree.length === 0 ? 'No check has passed on this tree yet.' : `These checks fail on this tree: ${failed.join(', ')}.`);
+      console.log('Run `npm run lab -- check` first: a reviewer reads code that passes its checks.');
+      return 1;
+    }
+  }
   const result = writeReviewBriefs(change);
   for (const line of clip(result.lines)) console.log(line);
   return result.ok || result.needsConnor ? 0 : 1;

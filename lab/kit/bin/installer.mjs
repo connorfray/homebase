@@ -107,15 +107,21 @@ export function writeKit({ project, kit = KIT, kitCommit, now = new Date(), fres
     write(path, readFileSync(join(kit, 'files', path)));
     result.written.push(path);
   }
-  for (const m of MERGES) {
-    write(m.target, m.merge(read(m.target), readFileSync(join(kit, 'merge', m.source), 'utf8')));
-    result.merged.push(m.target);
-  }
+  // The new-repo files go in before the merges, so that the kit's lines are merged into
+  // the seeded .gitignore and not overwritten by it. A file the repo already has stays.
   if (fresh) {
     for (const path of listTree(join(kit, 'seed', 'new'))) {
+      if (read(path) !== null) {
+        result.kept.push(path);
+        continue;
+      }
       write(path, readFileSync(join(kit, 'seed', 'new', path)));
       result.seeded.push(path);
     }
+  }
+  for (const m of MERGES) {
+    write(m.target, m.merge(read(m.target), readFileSync(join(kit, 'merge', m.source), 'utf8')));
+    result.merged.push(m.target);
   }
   const packageJson = read('package.json') === null ? null : JSON.parse(read('package.json'));
   for (const path of release.seeded) {

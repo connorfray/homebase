@@ -1,0 +1,16 @@
+# Installed packages and build output
+node_modules/
+dist/
+coverage/
+
+# Test output
+test-results/
+playwright-report/
+
+# Cloudflare: local state, and local secrets that must never be committed
+.wrangler/
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+!.env.example

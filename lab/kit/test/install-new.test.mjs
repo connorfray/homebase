@@ -24,8 +24,12 @@ function setup(t) {
   return { repo, homebase, env };
 }
 
-test('seed/new holds the five files section 12 names, and no others', () => {
-  assert.deepEqual(listTree(path.join(KIT, 'seed', 'new')), ['eslint.config.js', 'package.json', 'playwright.config.ts', 'tsconfig.json', 'vitest.config.ts']);
+test('seed/new holds the five files section 12 names and a .gitignore, and no others', () => {
+  assert.deepEqual(listTree(path.join(KIT, 'seed', 'new')), ['.gitignore', 'eslint.config.js', 'package.json', 'playwright.config.ts', 'tsconfig.json', 'vitest.config.ts']);
+  // Without it, the first `git add` in a new repo commits node_modules. It also keeps
+  // local secrets out, as the Secrets check of section 5 expects.
+  const ignored = seedNew('.gitignore').split('\n');
+  for (const line of ['node_modules/', 'dist/', 'test-results/', 'playwright-report/', '.wrangler/', '.dev.vars', '.env', '.env.*']) assert.ok(ignored.includes(line), line);
   // They are not in the release's seeded list: only `install --new` writes them.
   assert.equal(buildRelease().seeded.some((file) => file.startsWith('new/')), false);
 });
@@ -79,6 +83,27 @@ test('install --new writes the new-repo files and starts in enforce mode with re
   assert.deepEqual([project.gateMode, project.reviews], ['enforce', 'on']);
   assert.match(result.lines.join('\n'), /New repo: it starts with the gate enforcing and reviews on\..*setup --enforce/);
   assert.match(result.lines.join('\n'), /Run `npm install`, commit the lockfile/);
+  // The seeded .gitignore keeps its own lines and gets the kit's merged in after them.
+  const ignore = readFileSync(path.join(repo.root, '.gitignore'), 'utf8');
+  assert.ok(ignore.startsWith(seedNew('.gitignore')), 'the seeded lines come first');
+  for (const line of ['node_modules/', '.lab/work/', '.lab/tmp/', 'lab-repro/']) assert.ok(ignore.split('\n').includes(line), line);
+  // So a package install leaves nothing for git to pick up.
+  repo.write('node_modules/left-pad/index.js', 'module.exports = 1;\n');
+  repo.write('.dev.vars', 'TOKEN=x\n');
+  assert.equal(repo.git('status', '--porcelain'), '');
+});
+
+test('install --new keeps a file the repo already has', (t) => {
+  const { repo, homebase, env } = setup(t);
+  repo.write('.gitignore', 'my-own-folder/\n');
+  repo.write('tsconfig.json', '{"compilerOptions": {"strict": false}}\n');
+  repo.commit('own files');
+  const result = runInstall({ project: repo.root, homebase: homebase.root, mode: 'install', env, fresh: true });
+  assert.equal(result.ok, true, result.lines.join('\n'));
+  assert.equal(readFileSync(path.join(repo.root, 'tsconfig.json'), 'utf8'), '{"compilerOptions": {"strict": false}}\n');
+  const ignore = readFileSync(path.join(repo.root, '.gitignore'), 'utf8').split('\n');
+  assert.ok(ignore.includes('my-own-folder/') && ignore.includes('.lab/work/'));
+  assert.equal(ignore.includes('node_modules/'), false, 'its own .gitignore is not replaced');
 });
 
 test('install --new refuses a repo with a package.json, and any mode but install', (t) => {

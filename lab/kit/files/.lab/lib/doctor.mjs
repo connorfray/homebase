@@ -2,7 +2,7 @@
 // installed and live. It reports each check as ok, FAIL or "cannot check", and names the
 // fix. It changes nothing.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -15,7 +15,10 @@ const MIN_NODE = 22;
 
 function versionOf(command, args) {
   try {
-    return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], shell: process.platform === 'win32' }).trim();
+    // On Windows these are .cmd or .exe shims that need a shell. The words are fixed
+    // names from this file, so joining them into one command line is safe.
+    if (process.platform === 'win32') return execSync([command, ...args].join(' '), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch {
     return null;
   }

@@ -178,4 +178,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   follow, on the same budget.
 - Fix: running a reviewer's repro test now writes `lab-repro/vitest.config.ts`, which
   its command names. Without it every such repro failed to start.
+- Fixes from a real end-to-end run: `install --new` seeds a `.gitignore` (a new repo
+  had none, so `node_modules` was committed); `lab review-brief` waits for the checks
+  to pass on the tree; doctor's version probes no longer print a Node warning.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

@@ -45,7 +45,8 @@ function change(t, { lane = 'critical' } = {}) {
     base, phase: 'review',
     lane: { predicted: lane, computed: lane, labeled: null, raised: null, effective: lane, reasons: [] },
     task: { text: 'add a cart total\n\nIt must multiply by quantity.', promptSha256: SHA256 },
-    approvals: [], decisions: [], checks: [], acceptance: [], reviews: [],
+    // The checks have passed on this tree: a reviewer is given nothing less.
+    approvals: [], decisions: [], checks: [passed(repo)], acceptance: [], reviews: [],
     meter: { reliable: false, contextPeak: 0, transcripts: {} },
     budget: { ceilingUsd: 22, prSpendUsd: 0, raisesUsd: [] },
     canaries: {}, outsideText: [],
@@ -64,6 +65,10 @@ function change(t, { lane = 'critical' } = {}) {
     recordReview(repo.root, 'lab/x', capture, 'handback');
   };
   return { repo, lab, report, state: () => readState(repo.root, 'lab/x') };
+}
+// A passing check recorded for the tree the repo is on now.
+function passed(repo, overrides = {}) {
+  return { name: 'unit', cmd: 'npx vitest run', failKind: 'none', exit: 0, testsRun: 3, skipped: 0, tree: repo.git('rev-parse', 'HEAD^{tree}'), flaky: false, ...overrides };
 }
 
 test('review-brief writes the diff and one sealed brief per seat, from Connor\'s words and the base\'s rules', (t) => {
@@ -175,6 +180,13 @@ test('round 2 reviews the new head and re-checks fixed findings; a third round g
   repo.write('.lab/work/lab/x/review-1-1.json', JSON.stringify(review));
   repo.write('src/cart.ts', 'export const total = (qty = 1) => 2 * qty;\n');
   repo.commit('Multiply by quantity');
+  // The new tree has no passing check yet, so no seat is handed out for it.
+  const early = lab('review-brief');
+  assert.deepEqual([early.code, early.out], [1, 'No check has passed on this tree yet.\nRun `npm run lab -- check` first: a reviewer reads code that passes its checks.\n']);
+  assert.equal(listBriefs(repo.root, 'lab/x').some((b) => b.round === 2), false);
+  updateState(repo.root, 'lab/x', (s) => { s.checks = [passed(repo, { exit: 1, failKind: 'assertion' }), passed(repo, { name: 'e2e', flaky: true })]; });
+  assert.match(lab('review-brief').out, /^These checks fail on this tree: unit\.\n/);
+  updateState(repo.root, 'lab/x', (s) => { s.checks = [passed(repo)]; });
   const second = lab('review-brief');
   assert.match(second.out, /^Step 6, review: round 2, 1 seat\./);
   assert.match(second.out, /review-brief-2-1\.md and follow it\./);
@@ -186,6 +198,7 @@ test('round 2 reviews the new head and re-checks fixed findings; a third round g
   // The code changes once more: there is no round 3.
   repo.write('src/cart.ts', 'export const total = (qty = 1) => 3 * qty;\n');
   repo.commit('Change again');
+  updateState(repo.root, 'lab/x', (s) => { s.checks = [passed(repo)]; });
   const third = lab('review-brief');
   assert.equal(third.code, 0);
   assert.match(third.out, /^NEEDS CONNOR: 2 review rounds are done and the code changed again\./);
