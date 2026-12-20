@@ -6,15 +6,16 @@
 //   merge/   merged into the project's own files by key
 //   seed/    written once; the project owns them from then on
 
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { mergeClaudeMd, mergeLines, mergeSettings, unmergeClaudeMd, unmergeLines, unmergeSettings } from '../files/.lab/lib/merge.mjs';
 import { digestText } from '../files/.lab/lib/receipt.mjs';
 import { assertValid } from '../files/.lab/lib/schema.mjs';
-import { MIN_CLAUDE_CODE } from '../files/.lab/lib/start.mjs';
+import { kitDrift, MIN_CLAUDE_CODE } from '../files/.lab/lib/start.mjs';
 
 export const KIT = dirname(dirname(fileURLToPath(import.meta.url)));
 // The release's own pins. dependency-cruiser 18.9.1 is the version section 5 was tested on.
@@ -233,6 +234,40 @@ export function removeKit({ project, kit = KIT }) {
   return { removed, unmerged };
 }
 
+// Before `update` or `repair` overwrites them, saves the project's own edits to kit files
+// as one patch: for each kit file that differs from the lock, the difference between the
+// locked release's copy (read from the homebase clone at the lock's commit) and the
+// project's. Returns {file, paths}, or null when no kit file was edited.
+export function saveLocalEdits({ project, homebase, lock, env = process.env }) {
+  const edited = kitDrift(project, lock).filter((d) => d.problem === 'changed').map((d) => d.path);
+  if (edited.length === 0) return null;
+  const work = mkdtempSync(join(tmpdir(), 'lab-kit-edits-'));
+  const parts = [];
+  try {
+    for (const path of edited) {
+      const shown = spawnSync('git', ['show', `${lock.kitCommit}:lab/kit/files/${path}`], { cwd: homebase, env, encoding: 'buffer' });
+      const known = shown.status === 0;
+      for (const [side, content] of [['old', known ? shown.stdout : Buffer.alloc(0)], ['new', readFileSync(join(project, path))]]) {
+        mkdirSync(dirname(join(work, side, path)), { recursive: true });
+        writeFileSync(join(work, side, path), content);
+      }
+      // `git diff --no-index` exits 1 when the files differ, which is the expected case.
+      const diff = spawnSync('git', ['diff', '--no-index', '--no-color', '--', `old/${path}`, `new/${path}`], { cwd: work, env, encoding: 'utf8' });
+      const text = String(diff.stdout ?? '')
+        .split('\n')
+        .map((line) => (/^(diff --git|---|\+\+\+) /.test(line) ? line.replaceAll('a/old/', 'a/').replaceAll('b/new/', 'b/') : line))
+        .join('\n');
+      parts.push(known ? text : `# ${path}: the locked release's copy could not be read from the homebase clone, so the whole local file follows.\n${text}`);
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+  const file = `.lab/tmp/kit-local-edits-${lock.kitVersion}.patch`;
+  mkdirSync(dirname(join(project, file)), { recursive: true });
+  writeFileSync(join(project, file), parts.join(''));
+  return { file, paths: edited };
+}
+
 // install, update and repair: checks, a branch, the kit files and one commit.
 // Returns {ok, lines, branch?}.
 export function runInstall({ project, homebase, mode, env = process.env, kit = KIT, fresh = false }) {
@@ -257,6 +292,9 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
   const version = kitVersion(kit);
   const branch = { install: `lab/install-kit-${version}`, update: `lab/kit-${version}`, repair: 'lab/repair' }[mode];
   git(project, 'switch', '--quiet', '--create', branch);
+  // The project's own edits to kit files are about to be overwritten: keep them as a patch.
+  const lockPath = join(project, '.lab', 'lock.json');
+  const saved = mode !== 'install' && existsSync(lockPath) ? saveLocalEdits({ project, homebase, lock: readJson(lockPath), env }) : null;
   const result = writeKit({ project, kit, kitCommit: git(homebase, 'rev-parse', 'HEAD'), fresh });
   git(project, 'add', '--all');
   if (git(project, 'status', '--porcelain') === '') {
@@ -269,6 +307,7 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
     branch,
     lines: [
       `Lab kit ${version} written on branch ${branch}: ${result.written.length} kit files, ${result.merged.length} merged, ${result.seeded.length} seeded.`,
+      ...(saved ? [`Your own edits to ${saved.paths.length} kit files were overwritten. They are saved as a patch in ${saved.file}: ${saved.paths.slice(0, 3).join(', ')}${saved.paths.length > 3 ? ', ...' : ''}`] : []),
       ...(fresh ? ['New repo: it starts with the gate enforcing and reviews on. After the merge, add the ruleset with both required checks: `lab.mjs setup --enforce`.'] : []),
       ...(result.seeded.includes('.lab/project.json') ? ['Check the commands in .lab/project.json: a command the lane needs and that is not mapped fails `lab check`.'] : []),
       ...(existsSync(join(project, 'package.json')) ? ['Run `npm install`, commit the lockfile, then:'] : ['Then:']),

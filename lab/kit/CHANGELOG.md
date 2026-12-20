@@ -159,4 +159,6 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - gitleaks in the Secrets check (`lib/gitleaks.mjs`, `.lab/gitleaks/`): the change's
   commits are scanned with the kit's own config and ignore file, with `gitleaks:allow`
   ignored. `lab-checks` gets the pinned gitleaks with `lab tools` and requires it.
+- Installer `update` and `repair` save the project's own edits to kit files as a patch
+  in `.lab/tmp/` before they overwrite them.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
