@@ -50,4 +50,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Merge files: `merge/settings.lab.json`, `merge/CLAUDE.lab.md`, `merge/gitignore.lab`
   and `merge/gitattributes.lab`, with `files/.lab/lib/merge.mjs`, which merges each into
   a project's own file by key and keeps the rest.
+- The prompt hook: `files/.lab/hooks/prompt.mjs` and `lib/replies.mjs`. It copies the
+  task typed with `/lab` and records a reply only when the whole message is one the
+  pending card offers (protocol section 4).
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

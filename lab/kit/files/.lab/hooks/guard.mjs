@@ -13,9 +13,10 @@ import { fileURLToPath } from 'node:url';
 
 import { currentBranch, isIgnored, tryGit } from '../lib/git.mjs';
 import { decide } from '../lib/guard.mjs';
+import { fireCanary } from '../lib/hook-util.mjs';
 import { createPathResolver } from '../lib/paths.mjs';
 import { assertValid } from '../lib/schema.mjs';
-import { approvalsOf, loadSchema, readState, recordCanary, updateState } from '../lib/state.mjs';
+import { approvalsOf, loadSchema, readState, updateState } from '../lib/state.mjs';
 
 const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob']);
@@ -26,20 +27,6 @@ const LIFTED_BY = { G7: 'gate change', G12: 'allow web', G13: 'budget +<N>' };
 function block(reason) {
   process.stderr.write(`${reason}\n`);
   process.exit(2);
-}
-
-// The CLI version, from the transcript (its lines carry it). "unknown" when it cannot be
-// read: the canary is still written, and `lab start` then refuses to count it.
-function cliVersion(transcriptPath) {
-  try {
-    for (const line of readFileSync(transcriptPath, 'utf8').split('\n', 50)) {
-      const version = line && JSON.parse(line).version;
-      if (typeof version === 'string') return version;
-    }
-  } catch {
-    // no transcript yet, or not readable
-  }
-  return 'unknown';
 }
 
 // The branch of the repository a git command names with `cd`, -C, --git-dir or
@@ -86,17 +73,7 @@ function main() {
   const result = decide({ tool, input: input.tool_input }, context, rules);
 
   // The canary shows that this hook ran in this session; it is not part of the decision.
-  try {
-    recordCanary(ROOT, {
-      event: 'PreToolUse',
-      cliVersion: cliVersion(input.transcript_path),
-      permissionMode: typeof input.permission_mode === 'string' ? input.permission_mode : 'unknown',
-      sessionId: typeof input.session_id === 'string' ? input.session_id : 'unknown',
-      at: new Date().toISOString(),
-    });
-  } catch {
-    // `lab doctor` reports a missing canary
-  }
+  fireCanary(ROOT, 'PreToolUse', input);
 
   if (result.decision === 'allow') {
     if (result.log && branch !== null) {
