@@ -1,0 +1,61 @@
+{
+  "rules": [
+    {
+      "id": "G1",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "git push to main: any push without exactly one explicit refspec whose target is a lab/ or claude/ branch on a named remote",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G2",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "--force, -f, --force-with-lease or a + refspec on push; --no-verify; commit -n",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G3",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "git commit, cherry-pick, revert, am or a non-fast-forward merge on main",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "GC1",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "a -c, --config-env or GIT_CONFIG_* setting, a git config write or a git remote change for alias, remote, push, branch, url, include, includeIf, core.hooksPath, core.fsmonitor or credential; GIT_DIR or GIT_WORK_TREE set in a statement of its own",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "GC2",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "a git subcommand that is not built in, such as an alias, or git options the guard cannot read",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "GC3",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "git or gh run through bash -c, sh -c, cmd /c, Start-Process, -EncodedCommand, Invoke-Expression, eval, xargs or inline node -e or python -c",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "GC4",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "a command line with an unclosed quote, bracket or here-document that mentions git or gh",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    }
+  ],
+  "mcpReadOnly": []
+}

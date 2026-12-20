@@ -1,0 +1,59 @@
+{
+  "title": ".lab/rules.json: the guard rules of PROTOCOL.md section 12 and the read-only MCP allowlist",
+  "type": "object",
+  "properties": {
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^GC?[0-9]+$"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "pattern": {
+            "type": "string",
+            "minLength": 1
+          },
+          "lanes": {
+            "anyOf": [
+              {
+                "const": "all"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "enum": ["docs", "quick", "standard", "critical"]
+                },
+                "minItems": 1
+              }
+            ]
+          },
+          "decision": {
+            "enum": ["deny"]
+          },
+          "fail": {
+            "enum": ["closed", "open"]
+          }
+        },
+        "required": ["id", "tools", "pattern", "lanes", "decision", "fail"],
+        "additionalProperties": false
+      }
+    },
+    "mcpReadOnly": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": ["rules", "mcpReadOnly"],
+  "additionalProperties": false
+}

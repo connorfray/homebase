@@ -13,4 +13,8 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Shell reading for the guard: `files/.lab/lib/shell.mjs` splits a Bash or PowerShell
   command line into its simple commands, nested ones included, and says when a quote
   or bracket never closes (protocol section 12).
+- Guard, part 1: `files/.lab/rules.json`, its schema, and the guard's decision function
+  in `files/.lab/lib/guard.mjs` with the git rules G1 to G3 and the always-on git forms
+  (protected settings, aliases, git run through another program, unreadable commands).
+  kit-test prints each bite test and shows it passes through once its rule is removed.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
