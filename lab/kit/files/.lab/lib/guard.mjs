@@ -11,6 +11,8 @@
 // A rule that is not in rules.json is not applied. That is how kit-test shows that each
 // bite test fails once its rule is removed. A rule id this code does not know throws.
 
+import { checkProgram, mentionedPrograms } from './guard-tools.mjs';
+import { beforeDashes, deny, hasShortFlag, isOption, programName } from './guard-util.mjs';
 import { parseCommands, tokenize } from './shell.mjs';
 
 const SHELL_DIALECTS = {
@@ -18,9 +20,8 @@ const SHELL_DIALECTS = {
   PowerShell: ['powershell'],
   Monitor: ['bash', 'powershell'],
 };
-const KNOWN_RULES = new Set(['G1', 'G2', 'G3', 'GC1', 'GC2', 'GC3', 'GC4']);
+const KNOWN_RULES = new Set(['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'GC1', 'GC2', 'GC3', 'GC4']);
 const ALLOW = Object.freeze({ decision: 'allow' });
-const deny = (rule, reason) => ({ decision: 'deny', rule, reason });
 
 // Words that may stand before a command without changing which program runs.
 const KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'time']);
@@ -31,8 +32,7 @@ const LAUNCHERS = new Set([
   'python', 'python3', 'py', 'perl', 'ruby', 'eval', 'iex', 'invoke-expression',
   'start-process', 'saps', 'start', 'invoke-command', 'icm', 'xargs',
 ]);
-const GUARDED = new Set(['git', 'gh']);
-const MENTIONS = /(^|[\s;&|()'"`=/\\])(git|gh)(\.exe)?(?![\w.-])/i;
+const GUARDED = new Set(['git', 'gh', 'wrangler', 'cf', 'claude', 'npx', 'npm']);
 const GIT_ENV = /(^|[^A-Za-z0-9_])GIT_(DIR|WORK_TREE|CONFIG(_[A-Z0-9_]+)?)(?![A-Za-z0-9_])/;
 
 const GIT_FLAGS = new Set([
@@ -71,21 +71,6 @@ export function activeRules(rules, tool, lane) {
     if (inLane && rule.tools.includes(tool)) active.add(rule.id);
   }
   return active;
-}
-
-function programName(token) {
-  return token
-    .replace(/\\/g, '/')
-    .split('/')
-    .pop()
-    .toLowerCase()
-    .replace(/\.(exe|cmd|bat|com)$/, '');
-}
-
-// True when `arg` is the long option `full` or an abbreviation git would accept for it.
-function isOption(arg, full) {
-  const name = arg.split('=')[0];
-  return name.length >= 4 && name.startsWith('--') && full.startsWith(name);
 }
 
 // Drops keywords, env assignments and wrappers from the front of a command.
@@ -146,33 +131,6 @@ function readGit(args, env) {
     i += inline ? 1 : 2;
   }
   return { spec, configKeys, sub: args[i], subArgs: args.slice(i + 1) };
-}
-
-// Arguments before a bare "--", which ends option reading.
-function beforeDashes(args) {
-  const at = args.indexOf('--');
-  return at < 0 ? args : args.slice(0, at);
-}
-
-// True when a short-option cluster such as -anm holds `flag`. `valueFlags` take a value:
-// the rest of their cluster, or else the next argument. `attachedFlags` take one only
-// when it is attached. Values are skipped, so `-m "-n"` is a message, not a flag.
-function hasShortFlag(args, flag, valueFlags, attachedFlags = []) {
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (!/^-[A-Za-z0-9]/.test(arg)) continue;
-    const cluster = arg.slice(1);
-    for (let n = 0; n < cluster.length; n += 1) {
-      const ch = cluster[n];
-      if (ch === flag) return true;
-      if (attachedFlags.includes(ch)) break;
-      if (valueFlags.includes(ch)) {
-        if (n === cluster.length - 1) i += 1;
-        break;
-      }
-    }
-  }
-  return false;
 }
 
 // G1: the push must name a remote and exactly one refspec whose target is a lab/ or
@@ -322,6 +280,8 @@ function checkCommand(rawTokens, active, context) {
     program = 'git';
   }
   if (program === 'git') return checkGit(args, env, active, context);
+  const denial = checkProgram(program, args, active);
+  if (denial) return denial;
 
   if (active.has('GC1') && rawTokens.some((token) => GIT_ENV.test(token))) {
     return deny('GC1', 'GIT_DIR, GIT_WORK_TREE and GIT_CONFIG_* may only be set in front of one git command');
@@ -331,8 +291,9 @@ function checkCommand(rawTokens, active, context) {
     if (isPowerShell && args.some((arg) => /^[-/]e(c|n[a-z]*)?$/i.test(arg))) {
       return deny('GC3', 'an encoded command cannot be read');
     }
-    if (MENTIONS.test(args.join(' '))) {
-      return deny('GC3', `git and gh may not be run through ${program}: run them directly`);
+    const hidden = mentionedPrograms(args.join(' ')).find((mention) => active.has(mention.rule));
+    if (hidden) {
+      return deny(hidden.rule, `${hidden.program} may not be run through ${program}: run it directly`);
     }
   }
   return null;
@@ -344,7 +305,7 @@ function decideShell(call, active, context) {
   if (typeof command !== 'string') return deny('guard', `the ${call.tool} call has no command text`);
   for (const dialect of SHELL_DIALECTS[call.tool]) {
     const { commands, unbalanced } = parseCommands(command, dialect);
-    if (unbalanced && active.has('GC4') && MENTIONS.test(command)) {
+    if (unbalanced && active.has('GC4') && mentionedPrograms(command).length > 0) {
       return deny('GC4', 'this command has an unclosed quote or bracket, so the guard cannot read it');
     }
     for (const simple of commands) {

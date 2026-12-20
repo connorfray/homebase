@@ -25,6 +25,30 @@
       "fail": "closed"
     },
     {
+      "id": "G4",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "every GitHub write the agent issues itself: gh pr merge with any flags; gh api graphql; gh api with any method but GET (fields alone make it a POST); any gh command not on the read-only list, aliases and extensions included; curl, wget, Invoke-WebRequest or Invoke-RestMethod with a write method to api.github.com",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G5",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "any wrangler or cf command except the local allowlist (--version, types, dev without --remote, deploy --dry-run, d1 migrations create, and d1 migrations list, d1 migrations apply or d1 execute with --local); lab deploy in any spelling; npm run deploy*",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G6",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "a nested claude",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
       "id": "GC1",
       "tools": ["Bash", "PowerShell", "Monitor"],
       "pattern": "a -c, --config-env or GIT_CONFIG_* setting, a git config write or a git remote change for alias, remote, push, branch, url, include, includeIf, core.hooksPath, core.fsmonitor or credential; GIT_DIR or GIT_WORK_TREE set in a statement of its own",
@@ -43,7 +67,7 @@
     {
       "id": "GC3",
       "tools": ["Bash", "PowerShell", "Monitor"],
-      "pattern": "git or gh run through bash -c, sh -c, cmd /c, Start-Process, -EncodedCommand, Invoke-Expression, eval, xargs or inline node -e or python -c",
+      "pattern": "git, gh, wrangler or claude run through bash -c, sh -c, cmd /c, Start-Process, -EncodedCommand, Invoke-Expression, eval, xargs or inline node -e or python -c (wrangler counts under G5, claude under G6)",
       "lanes": "all",
       "decision": "deny",
       "fail": "closed"
@@ -51,7 +75,7 @@
     {
       "id": "GC4",
       "tools": ["Bash", "PowerShell", "Monitor"],
-      "pattern": "a command line with an unclosed quote, bracket or here-document that mentions git or gh",
+      "pattern": "a command line with an unclosed quote, bracket or here-document that mentions git, gh, wrangler or claude",
       "lanes": "all",
       "decision": "deny",
       "fail": "closed"

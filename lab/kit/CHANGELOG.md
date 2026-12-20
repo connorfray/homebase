@@ -17,4 +17,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   in `files/.lab/lib/guard.mjs` with the git rules G1 to G3 and the always-on git forms
   (protected settings, aliases, git run through another program, unreadable commands).
   kit-test prints each bite test and shows it passes through once its rule is removed.
+- Guard, part 2: G4 (GitHub writes through gh, curl and the PowerShell web cmdlets),
+  G5 (wrangler and cf beyond a local allowlist, `lab deploy`, `npm run deploy*`) and
+  G6 (a nested claude), in `files/.lab/lib/guard-tools.mjs`.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
