@@ -1,0 +1,91 @@
+// Merging the kit's `merge/` files into a project's own files (PROTOCOL.md section 12).
+// These files belong to the project, so the kit's part is merged in by key and the rest
+// is kept. Each function is pure and idempotent: merging twice gives the same text, which
+// lets the gate recompute what an install or update should have written.
+
+const LAB_HOOK = /\.lab\/hooks\//;
+const BLOCK_OPEN = '<!-- lab-kit -->';
+const BLOCK_CLOSE = '<!-- /lab-kit -->';
+const LINES_OPEN = '# lab-kit: begin';
+const LINES_CLOSE = '# lab-kit: end';
+
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// True for a hook group that runs a kit hook script.
+function isLabGroup(group) {
+  return (group?.hooks ?? []).some((hook) =>
+    [hook?.command, ...(hook?.args ?? [])].some((part) => typeof part === 'string' && LAB_HOOK.test(part)),
+  );
+}
+
+// .claude/settings.json: the project's settings with the kit's merged in.
+//   hooks             the project's own groups are kept; the kit's groups replace any kit
+//                     groups from an older release
+//   permissions.deny  the union: the project's rules, then the kit's that are missing
+//   env               the kit's values win, key by key
+//   everything else   the kit's top-level values win; the project's other keys are kept
+export function mergeSettings(existing, lab) {
+  if (!isPlainObject(existing) || !isPlainObject(lab)) throw new TypeError('settings must be objects');
+  const merged = { ...existing };
+  for (const [key, value] of Object.entries(lab)) {
+    if (!['hooks', 'permissions', 'env'].includes(key)) merged[key] = value;
+  }
+
+  const hooks = { ...(isPlainObject(existing.hooks) ? existing.hooks : {}) };
+  for (const event of new Set([...Object.keys(hooks), ...Object.keys(lab.hooks ?? {})])) {
+    const own = (Array.isArray(hooks[event]) ? hooks[event] : []).filter((group) => !isLabGroup(group));
+    const groups = [...own, ...(lab.hooks?.[event] ?? [])];
+    if (groups.length > 0) hooks[event] = groups;
+    else delete hooks[event];
+  }
+  merged.hooks = hooks;
+
+  const permissions = { ...(isPlainObject(existing.permissions) ? existing.permissions : {}) };
+  const deny = Array.isArray(permissions.deny) ? permissions.deny : [];
+  permissions.deny = [...deny, ...(lab.permissions?.deny ?? []).filter((rule) => !deny.includes(rule))];
+  merged.permissions = permissions;
+
+  merged.env = { ...(isPlainObject(existing.env) ? existing.env : {}), ...(lab.env ?? {}) };
+  return merged;
+}
+
+// CLAUDE.md: the kit's marked block replaces the block that is there, or is added at the
+// end. The project's own text is kept as it is.
+export function mergeClaudeMd(existing, block) {
+  const text = String(existing ?? '').replace(/\r\n/g, '\n');
+  const kit = String(block).replace(/\r\n/g, '\n').trim();
+  if (!kit.startsWith(BLOCK_OPEN) || !kit.endsWith(BLOCK_CLOSE)) {
+    throw new Error('the kit block must start and end with its markers');
+  }
+  const open = text.indexOf(BLOCK_OPEN);
+  const close = text.indexOf(BLOCK_CLOSE, open);
+  if (open >= 0 && close > open) {
+    return text.slice(0, open) + kit + text.slice(close + BLOCK_CLOSE.length);
+  }
+  if (open >= 0 || text.includes(BLOCK_CLOSE)) {
+    throw new Error('CLAUDE.md holds half a lab-kit block: fix it by hand first');
+  }
+  return text.trim() === '' ? `${kit}\n` : `${text.replace(/\s+$/, '')}\n\n${kit}\n`;
+}
+
+// .gitignore and .gitattributes: the kit's lines sit in a marked section, which replaces
+// the section that is there or is added at the end.
+export function mergeLines(existing, labLines) {
+  const text = String(existing ?? '').replace(/\r\n/g, '\n');
+  const lines = String(labLines)
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .filter((line) => line.trim() !== '');
+  const section = [LINES_OPEN, ...lines, LINES_CLOSE].join('\n');
+  const open = text.indexOf(LINES_OPEN);
+  const close = text.indexOf(LINES_CLOSE, open);
+  if (open >= 0 && close > open) {
+    return text.slice(0, open) + section + text.slice(close + LINES_CLOSE.length);
+  }
+  if (open >= 0 || text.includes(LINES_CLOSE)) {
+    throw new Error('the file holds half a lab-kit section: fix it by hand first');
+  }
+  return text.trim() === '' ? `${section}\n` : `${text.replace(/\s+$/, '')}\n\n${section}\n`;
+}

@@ -47,4 +47,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - The guard hook: `files/.lab/hooks/guard.mjs`, the script Claude Code runs before each
   matched tool call, and `lib/state.mjs`, which reads and writes `state.json` and the
   hook canaries under a lock. Tested end to end in a real repository.
+- Merge files: `merge/settings.lab.json`, `merge/CLAUDE.lab.md`, `merge/gitignore.lab`
+  and `merge/gitattributes.lab`, with `files/.lab/lib/merge.mjs`, which merges each into
+  a project's own file by key and keeps the rest.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
