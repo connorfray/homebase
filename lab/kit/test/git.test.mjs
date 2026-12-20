@@ -205,9 +205,11 @@ test('laneInputs supplies both versions of each changed package.json', (t) => {
 
 // The command line, run from a repository that has the kit's files, as an install leaves it.
 function lab(repo, ...args) {
+  // kit-test itself runs in GitHub Actions: its event is not this test repo's.
+  const { GITHUB_REPOSITORY: _r, GITHUB_EVENT_PATH: _e, ...env } = repo.env;
   const result = spawnSync(process.execPath, [path.join(repo.root, '.lab', 'bin', 'lab.mjs'), ...args], {
     cwd: repo.root,
-    env: repo.env,
+    env,
     encoding: 'utf8',
   });
   return { code: result.status, out: result.stdout, err: result.stderr };
@@ -244,7 +246,11 @@ test('lab: unknown commands, missing values and broken rule files fail', (t) => 
   assert.equal(lab(repo, 'frobnicate').code, 2);
   assert.equal(lab(repo, 'size', '--base').code, 2);
   assert.equal(lab(repo).code, 0);
-  assert.match(lab(repo, 'help').out, /Commands: size/);
+  assert.match(lab(repo, 'help').out, /Commands: size, /);
+  // The gate runs only in GitHub Actions.
+  const gate = lab(repo, 'gate');
+  assert.equal(gate.code, 2);
+  assert.match(gate.err, /runs in GitHub Actions/);
   // A rules file with a key the schema does not know is refused, not half-read.
   const lanesPath = path.join(repo.root, '.lab', 'lanes.json');
   repo.write('.lab/lanes.json', JSON.stringify({ ...JSON.parse(readFileSync(lanesPath, 'utf8')), quickMax: { files: 99, lines: 9999 }, extra: true }));

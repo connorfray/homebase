@@ -69,4 +69,8 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Gate logic: `lib/gate.mjs`, the gate's verdict as a pure function (PASS,
   PASS-WITH-WARNINGS, FAIL, NO-RECEIPT; observe and enforce modes), and the text of the
   gate comment.
+- The gate in CI: `files/.github/workflows/lab-gate.yml`, the `lab gate` command,
+  `lib/gate-run.mjs` (gathers the facts from git and GitHub, posts the sticky comment,
+  writes the verdict file, checks a kit receipt) and `lib/github.mjs` (REST calls
+  through `gh api`).
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

@@ -6,7 +6,10 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { laneInputs, repoRoot, resolveCommit } from '../lib/git.mjs';
+import { headline } from '../lib/gate.mjs';
+import { runGate } from '../lib/gate-run.mjs';
+import { git, laneInputs, repoRoot, resolveCommit } from '../lib/git.mjs';
+import { githubApi } from '../lib/github.mjs';
 import { computeLane, LANES } from '../lib/lanes.mjs';
 import { assertValid } from '../lib/schema.mjs';
 
@@ -83,7 +86,64 @@ function size(args) {
   console.log('Local and advisory: lab-gate computes the lane that counts.');
 }
 
-const COMMANDS = { size };
+// lab gate: the CI gate, run by lab-gate.yml from main's checkout for a pull_request_target
+// event. It fetches the PR's commit, reads it through git only, posts the sticky gate
+// comment and writes the verdict file. It exits 1 only on FAIL in enforce mode, or when
+// the gate itself cannot run.
+function gate(args) {
+  const { flags } = parseArgs(args, ['verdict-file']);
+  const repo = process.env.GITHUB_REPOSITORY;
+  const eventPath = process.env.GITHUB_EVENT_PATH;
+  if (!repo || !eventPath) throw new UsageError('lab gate runs in GitHub Actions (GITHUB_REPOSITORY and GITHUB_EVENT_PATH)');
+  const event = readJson(eventPath);
+  const number = event.pull_request?.number;
+  const headSha = event.pull_request?.head?.sha;
+  if (!Number.isInteger(number) || !/^[0-9a-f]{40}$/.test(headSha ?? '')) {
+    throw new Error('the event names no pull request head');
+  }
+  const root = repoRoot(process.cwd());
+  // The token goes to git through the environment, never on the command line.
+  const env = { ...process.env };
+  if (process.env.GH_TOKEN) {
+    const basic = Buffer.from(`x-access-token:${process.env.GH_TOKEN}`).toString('base64');
+    Object.assign(env, {
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
+      GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basic}`,
+    });
+  }
+  git(['fetch', '--quiet', '--no-tags', 'origin', `refs/pull/${number}/head`], { cwd: root, env });
+  const fetched = resolveCommit(root, 'FETCH_HEAD');
+  if (fetched !== headSha) throw new Error('the fetched pull request head is not the commit this event is for');
+
+  const schemas = Object.fromEntries(
+    ['receipt', 'review-record', 'gate-comment', 'verdict-file', 'release'].map((name) => [
+      name,
+      readJson(join(KIT, 'schemas', `${name}.schema.json`)),
+    ]),
+  );
+  const outcome = runGate({
+    root,
+    base: resolveCommit(root, 'HEAD'),
+    number,
+    eventHeadSha: headSha,
+    api: githubApi(repo, { releaseSchema: schemas.release }),
+    config: {
+      lanes: loadConfig(root, 'lanes'),
+      project: loadConfig(root, 'project'),
+      lock: loadConfig(root, 'lock', { optional: true }),
+    },
+    schemas,
+    verdictPath: flags['verdict-file'],
+  });
+  const { comment } = outcome.result;
+  console.log(`lab-gate: ${headline(comment)} for ${comment.head} (lane ${comment.ciLane})`);
+  for (const fail of outcome.result.fails) console.log(`- fail: ${fail}`);
+  if (!outcome.posted) console.log('The pull request has a newer head: this verdict was not posted.');
+  return outcome.exitCode;
+}
+
+const COMMANDS = { size, gate };
 
 function main(argv) {
   const [name, ...args] = argv;
@@ -97,8 +157,7 @@ function main(argv) {
     return 2;
   }
   try {
-    command(args);
-    return 0;
+    return command(args) ?? 0;
   } catch (error) {
     console.error(`lab ${name}: ${error.message}`);
     return error instanceof UsageError ? 2 : 1;
