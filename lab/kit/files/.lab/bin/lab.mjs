@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { ensureBrief, readBriefFile } from '../lib/brief.mjs';
+import { buildReviewRecord, postReviewRecord, shipKitPr, startOutsideReview } from '../lib/outside.mjs';
 import { buildReceipt, shipPr } from '../lib/receipt-step.mjs';
 import { applyChecks, runChecks, runRepro } from '../lib/checks.mjs';
 import { doctorCi, notebookLint, runCiChecks } from '../lib/ci.mjs';
@@ -366,7 +367,35 @@ function check(args = []) {
 }
 
 // lab review-brief: step 6. Writes the sealed briefs and prints the exact dispatch.
-function reviewBrief() {
+function reviewBrief(args = []) {
+  const { flags } = parseArgs(args, ['pr', 'commit']);
+  // /lab-review: a PR or a merged commit the lab did not make.
+  if (flags.pr !== undefined || flags.commit !== undefined) {
+    const root = repoRoot(process.cwd());
+    const project = loadConfig(root, 'project');
+    if (status(root).length > 0) throw new Error('commit or remove your uncommitted files first');
+    let target;
+    let base;
+    if (flags.pr !== undefined) {
+      const slug = repoSlug(root);
+      if (slug === null) throw new Error('origin is not a GitHub repository');
+      const number = Number.parseInt(flags.pr, 10);
+      const found = number > 0 ? githubApi(slug).getPrByNumber(number) : null;
+      if (found === null) throw new UsageError(`there is no PR #${flags.pr}`);
+      git(['fetch', '--quiet', 'origin', found.headRef], { cwd: root });
+      if (tryGit(['switch', '--quiet', found.headRef], { cwd: root }) === null) git(['switch', '--quiet', '--track', `origin/${found.headRef}`], { cwd: root });
+      target = { kind: 'pr', number };
+      base = defaultBase(root);
+    } else {
+      const sha = resolveCommit(root, flags.commit);
+      const branch = `lab/review-${sha.slice(0, 10)}`;
+      if (tryGit(['switch', '--quiet', branch], { cwd: root }) === null) git(['switch', '--quiet', '--create', branch, sha], { cwd: root });
+      target = { kind: 'commit', sha };
+      base = `${sha}^`;
+    }
+    const branch = currentBranch(root);
+    if (readState(root, branch) === null) startOutsideReview({ root, branch, target, base, project });
+  }
   const change = currentChange();
   if (change.state === null) throw new Error('no change is in progress on this branch: run `npm run lab -- next`');
   const result = writeReviewBriefs(change);
@@ -426,9 +455,40 @@ function receipt() {
 function pr(args) {
   const { flags } = parseArgs(args);
   const change = currentChange();
-  if (change.state === null) throw new Error('no change is in progress on this branch: run `npm run lab -- next`');
   const slug = repoSlug(change.root);
   if (slug === null) throw new Error('origin is not a GitHub repository');
+  const pushBranch = (branch) => git(['push', '--quiet', '--set-upstream', 'origin', `${branch}:${branch}`], { cwd: change.root });
+  // A kit PR: made by the installer, with a kit receipt and no change in progress.
+  if (flags['kit-install'] || flags['kit-update']) {
+    const result = shipKitPr({
+      branch: change.branch,
+      lock: loadConfig(change.root, 'lock', { optional: true }),
+      kind: flags['kit-install'] ? 'kit-install' : 'kit-update',
+      api: githubApi(slug),
+      push: pushBranch,
+    });
+    for (const line of result.lines) console.log(line);
+    return 0;
+  }
+  if (change.state === null) throw new Error('no change is in progress on this branch: run `npm run lab -- next`');
+  // The end of an outside review: the sticky review record.
+  if (flags['review-record']) {
+    const label = change.state.decisions[0]?.choice ?? '';
+    const prMatch = /^PR #(\d+)$/.exec(label);
+    const commitMatch = /^commit ([0-9a-f]{40})$/.exec(label);
+    if (!prMatch && !commitMatch) throw new Error('this branch is not an outside review: start one with `/lab-review pr <number>`');
+    const api = githubApi(slug);
+    const target = prMatch ? { kind: 'pr', number: Number(prMatch[1]) } : { kind: 'commit', sha: commitMatch[1] };
+    const number = prMatch ? target.number : api.prForCommit(target.sha);
+    if (number === null) throw new Error(`no PR merged the commit ${target.sha}`);
+    const built = buildReviewRecord({ ...change, target });
+    if (built.problems) {
+      for (const problem of built.problems) console.log(`- ${problem}`);
+      return 1;
+    }
+    for (const line of postReviewRecord({ number, target, built, api }).lines) console.log(line);
+    return 0;
+  }
   const result = shipPr({
     change,
     lock: loadConfig(change.root, 'lock', { optional: true }),
@@ -437,7 +497,7 @@ function pr(args) {
     hasHandoff: hasHandoff(change.root, change.branch),
     api: githubApi(slug),
     // One explicit refspec to this branch: the only push the guard allows.
-    push: (branch) => git(['push', '--quiet', '--set-upstream', 'origin', `${branch}:${branch}`], { cwd: change.root }),
+    push: pushBranch,
   });
   for (const line of clip(result.lines)) console.log(line);
   if (result.phase) {

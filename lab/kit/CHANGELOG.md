@@ -118,4 +118,8 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - `lab notebook lint` (`lib/notebook.mjs`): page budgets, citations checked against the
   code, decision records immutable once accepted, each pitfall with its enforcer, and
   no imported notebook pages. Files a pitfall cites are now a lane input.
+- PRs outside the loop (`lib/outside.mjs`): `lab pr --kit-install` and `--kit-update`
+  open the kit PR with its kit receipt; `lab review-brief --pr <n>` or `--commit <sha>`
+  starts a two-seat review with a fixed task line, and `lab pr --review-record` posts
+  the sticky review record.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

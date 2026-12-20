@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { applyBrief, briefPath, checkBrief, ensureBrief, readBriefFile } from './brief.mjs';
 import { applyDecisions, describe, loadFindings, standing } from './findings.mjs';
 import { resolveCommit, status, treeOf } from './git.mjs';
+import { OUTSIDE_TASK } from './outside.mjs';
 import { SEATS } from './review-step.mjs';
 import { branchDir, updateState } from './state.mjs';
 
@@ -196,6 +197,10 @@ export function nextStep({ root, branch, state, lanes, project }) {
       return nextStep({ root, branch, state: next, lanes, project });
     }
     case 'receipt':
+      // An outside review ends with a review record on the PR, not with a receipt.
+      if (state.task.text === OUTSIDE_TASK) {
+        return { lines: ['The review is done.', `Run ${run('pr --review-record')}. It posts the result on the PR.`], stop: false };
+      }
       return {
         lines: [
           `Step 8, receipt (lane ${state.lane.effective}). The checks${SEATS[state.lane.effective] > 0 && project.reviews === 'on' ? ' and reviews' : ''} are done.`,

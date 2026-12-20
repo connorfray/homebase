@@ -94,6 +94,30 @@ export function githubApi(repo, { releaseSchema } = {}) {
     enableAutoMerge(number) {
       execFileSync('gh', ['pr', 'merge', String(number), '--auto', '--squash', '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
     },
+    // The sticky review record: the owner's comment that holds one is updated, or a new
+    // comment is posted.
+    upsertReviewRecord(number, body) {
+      const mine = getAll(`repos/${repo}/issues/${number}/comments?per_page=100`).find(
+        (comment) => comment.author_association === 'OWNER' && (comment.body ?? '').includes('<!-- lab-review:v1 '),
+      );
+      const input = JSON.stringify({ body });
+      if (mine) gh(['--method', 'PATCH', `repos/${repo}/issues/comments/${mine.id}`, '--input', '-'], { input });
+      else gh(['--method', 'POST', `repos/${repo}/issues/${number}/comments`, '--input', '-'], { input });
+    },
+    // Removes the label if it is there, then adds it: the `labeled` event re-runs the gate.
+    relabel(number, label) {
+      try {
+        gh(['--method', 'DELETE', `repos/${repo}/issues/${number}/labels/${encodeURIComponent(label)}`]);
+      } catch {
+        // it was not there
+      }
+      gh(['--method', 'POST', `repos/${repo}/issues/${number}/labels`, '--input', '-'], { input: JSON.stringify({ labels: [label] }) });
+    },
+    // The PR that merged a commit, or null.
+    prForCommit(sha) {
+      const [pr] = getJson(`repos/${repo}/commits/${sha}/pulls`);
+      return pr ? pr.number : null;
+    },
     // The workflow runs for a commit: [{name, status, conclusion}]. Read through the
     // Actions API, which a fine-grained token can call (the Checks API it cannot).
     mainRuns(sha) {
