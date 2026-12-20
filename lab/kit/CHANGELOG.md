@@ -53,4 +53,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - The prompt hook: `files/.lab/hooks/prompt.mjs` and `lib/replies.mjs`. It copies the
   task typed with `/lab` and records a reply only when the whole message is one the
   pending card offers (protocol section 4).
+- Three small hooks: `session-start.mjs` (canary, and `npm ci` in a cloud session when
+  the lockfile changed), `stop.mjs` (one nudge when checks have not passed on the
+  current tree) and `config-change.mjs` (blocks a settings reload during a session).
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

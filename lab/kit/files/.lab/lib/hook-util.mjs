@@ -1,8 +1,21 @@
 // Helpers shared by the kit's hook scripts.
 
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { recordCanary } from './state.mjs';
+
+// Whether `npm ci` should run at the start of a cloud session: packages are missing, or
+// the lockfile is not the one the last install used (its sha256 is kept in `record`).
+// A project without a lockfile needs none.
+export function needsInstall(root, record) {
+  const lockfile = join(root, 'package-lock.json');
+  if (!existsSync(lockfile)) return { needed: false };
+  const digest = createHash('sha256').update(readFileSync(lockfile)).digest('hex');
+  const recorded = existsSync(record) ? readFileSync(record, 'utf8').trim() : null;
+  return { needed: !existsSync(join(root, 'node_modules')) || recorded !== digest, digest };
+}
 
 // The CLI version, from the transcript (its lines carry it). "unknown" when it cannot be
 // read: the canary is still written, and `lab start` then refuses to count it.
