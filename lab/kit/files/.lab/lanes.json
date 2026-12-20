@@ -1,0 +1,58 @@
+{
+  "riskGlobs": [
+    "**/*auth*",
+    "**/*session*",
+    "**/*permission*",
+    "**/*payment*",
+    "**/*billing*",
+    "**/*crypto*",
+    "**/*secret*",
+    "**/migrations/**",
+    "**/wrangler.*",
+    ".github/**",
+    ".lab/**",
+    "**/.claude/**",
+    ".mcp.json",
+    "**/CLAUDE.md",
+    "**/CLAUDE.local.md",
+    "**/AGENTS.md",
+    ".npmrc",
+    "**/.gitattributes",
+    "**/.gitleaks.toml",
+    "**/.gitleaksignore"
+  ],
+  "docsGlobs": [
+    "**/*.md",
+    "**/*.png",
+    "**/*.jpg",
+    "**/*.gif",
+    "**/*.webp"
+  ],
+  "buildConfigGlobs": [
+    "**/vite.config.*",
+    "**/vitest.config.*",
+    "**/vitest.workspace.*",
+    "**/playwright.config.*",
+    "**/tsconfig.json",
+    "**/tsconfig.*.json",
+    "**/eslint.config.*",
+    "**/.eslintrc",
+    "**/.eslintrc.*",
+    "**/.dependency-cruiser.*"
+  ],
+  "ignoreForSize": [
+    "**/package-lock.json",
+    "**/npm-shrinkwrap.json",
+    "**/*.snap",
+    "**/__snapshots__/**",
+    "**/worker-configuration.d.ts"
+  ],
+  "dependencyFields": [
+    "dependencies",
+    "devDependencies",
+    "peerDependencies",
+    "optionalDependencies"
+  ],
+  "quickMax": { "files": 3, "lines": 120 },
+  "criticalOver": { "files": 10, "lines": 400 }
+}

@@ -1,0 +1,47 @@
+# Tests the lab kit (lab/kit) on Windows and Linux. See lab/PROTOCOL.md sections 14 and 15.
+# No path filter: a required check that a filter skips stays "Pending" and blocks merging.
+name: kit-test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kit-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        # 22 is the kit's minimum (cloud sessions ship it); 26 is what homebase uses.
+        node: [22, 26]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node lab/kit/test/run.mjs
+
+  # The one check the homebase ruleset requires: a matrix reports one check per leg,
+  # so this job gathers them under a fixed name.
+  kit-test:
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULT" = "success"
+        env:
+          RESULT: ${{ needs.test.result }}
