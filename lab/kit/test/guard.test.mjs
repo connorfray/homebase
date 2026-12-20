@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { activeRules, decide } from '../files/.lab/lib/guard.mjs';
+import { sealBrief } from '../files/.lab/lib/review.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
 import { fakeResolver } from './helpers.mjs';
 
@@ -58,6 +59,22 @@ const BITES = [
     rule: 'G10',
     shown: 'Agent: a general-purpose dispatch',
     call: { tool: 'Agent', input: { subagent_type: 'general-purpose', prompt: 'look around' } },
+  },
+  {
+    rule: 'G11',
+    shown: 'a lab-reviewer report with the wrong INPUT hash',
+    lane: 'standard',
+    agentType: 'lab-reviewer',
+    capture: () => ({
+      briefs: [{ round: 1, seat: 1, text: sealBrief(`Head tree: ${'c'.repeat(40)}\nReview this change.\n`) }],
+      headTree: 'c'.repeat(40),
+      clean: true,
+      schema: readJson('../files/.lab/schemas/review-report.schema.json'),
+    }),
+    call: {
+      tool: 'SubagentHandback',
+      input: { message: `INPUT ${'0'.repeat(64)}\n{"verdict":"NO_FINDINGS","findings":[]}` },
+    },
   },
   {
     rule: 'G12',
@@ -126,6 +143,7 @@ test('bite tests: each is denied by its rule and passes once the rule is removed
       lane: bite.lane ?? 'quick',
       agentType: bite.agentType,
       budget: bite.budget,
+      capture: bite.capture,
       approvals: bite.approvals ?? {},
     };
     const calls = biteCalls(bite);

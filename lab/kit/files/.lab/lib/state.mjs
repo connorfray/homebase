@@ -4,7 +4,7 @@
 // schema, and writes go through a lock and a rename, so two hooks running at once cannot
 // leave half a file or lose each other's update.
 
-import { mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -137,6 +137,25 @@ export function recordCanary(root, entry) {
     const next = [...canaries.filter((c) => c.event !== entry.event), entry];
     writeJsonFile(canaryPath(root), 'canary', '.lab/work/canary.json', next);
   });
+}
+
+// The review briefs of a branch, as `lab review-brief` wrote them:
+// [{round, seat, text}] from .lab/work/<branch>/review-brief-<round>-<seat>.md.
+export function listBriefs(root, branch) {
+  const dir = branchDir(root, branch);
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  const briefs = [];
+  for (const name of names.sort()) {
+    const m = /^review-brief-([1-9]\d*)-([1-9]\d*)\.md$/.exec(name);
+    if (m) briefs.push({ round: Number(m[1]), seat: Number(m[2]), text: readFileSync(join(dir, name), 'utf8') });
+  }
+  return briefs;
 }
 
 // What the guard needs from a change's state.

@@ -56,4 +56,8 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Three small hooks: `session-start.mjs` (canary, and `npm ci` in a cloud session when
   the lockfile changed), `stop.mjs` (one nudge when checks have not passed on the
   current tree) and `config-change.mjs` (blocks a settings reload during a session).
+- Review capture: `lib/review.mjs` seals a review brief with the sha256 of its body and
+  checks a reviewer's report against its brief, the current tree and the report
+  schema; guard rule G11 applies those checks to SubagentHandback (protocol section 9).
+  With it, every guard rule G1 to G14 has a bite test in the kit-test log.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

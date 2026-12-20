@@ -1,6 +1,7 @@
 // Guard rules for subagents, outside text and MCP tools (PROTOCOL.md sections 9 and 12):
 //   G10  the Agent tool starts only lab-reviewer, with the exact brief prompt and no
 //        model, or lab-scout
+//   G11  a lab-reviewer's report must match its brief, the current tree and the schema
 //   G12  WebFetch, WebSearch and MCP tools: outside text is logged, denied on critical
 //        changes unless Connor typed `allow web`; an MCP tool that is not on the read-only
 //        allowlist is denied in every lane
@@ -9,6 +10,7 @@
 //        lead leaves there can coach it
 
 import { deny } from './guard-util.mjs';
+import { checkCapture } from './review.mjs';
 
 export const AGENT_TOOL = 'Agent';
 export const WEB_TOOLS = new Set(['WebFetch', 'WebSearch']);
@@ -76,6 +78,22 @@ export function decideOutside(call, active, context, rules) {
   }
   // Allowed, and the hook records it as outside text.
   return { decision: 'allow', log: 'G12' };
+}
+
+// G11: a lab-reviewer's report, delivered through SubagentHandback, must pass the capture
+// checks of section 9. A denial names the reason, and Claude Code asks the reviewer to
+// call again. Reports from other agents are not the lab's to judge.
+//   context.capture()  returns {briefs, headTree, clean, schema} for the current branch
+export function decideHandback(call, active, context) {
+  if (!active.has('G11') || context.agentType !== 'lab-reviewer') return null;
+  let inputs;
+  try {
+    inputs = context.capture();
+  } catch (error) {
+    return deny('G11', `the report cannot be checked (${error.message})`);
+  }
+  const result = checkCapture({ message: call.input?.message, ...inputs });
+  return result.ok ? null : deny('G11', `${result.reason}. Call SubagentHandback again with the corrected report`);
 }
 
 const NODE_MODULES = /(^|\/)node_modules(\/|$)/i;

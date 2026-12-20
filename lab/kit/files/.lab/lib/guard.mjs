@@ -16,6 +16,7 @@
 import {
   AGENT_TOOL,
   decideAgent,
+  decideHandback,
   decideOutside,
   decideRead,
   isMcpTool,
@@ -34,7 +35,7 @@ const SHELL_DIALECTS = {
   PowerShell: ['powershell'],
   Monitor: ['bash', 'powershell'],
 };
-const KNOWN_RULES = new Set(['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'G9', 'G10', 'G12', 'G13', 'G14', 'GC1', 'GC2', 'GC3', 'GC4', 'GC5']);
+const KNOWN_RULES = new Set(['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'G9', 'G10', 'G11', 'G12', 'G13', 'G14', 'GC1', 'GC2', 'GC3', 'GC4', 'GC5']);
 const ALLOW = Object.freeze({ decision: 'allow' });
 
 // Words that may stand before a command without changing which program runs.
@@ -358,6 +359,7 @@ export function decide(call, context, rules) {
   if (SHELL_DIALECTS[call.tool]) return decideShell(call, active, context);
   if (FILE_TOOLS[call.tool]) return decideFileTool(call, active, context) ?? ALLOW;
   if (call.tool === AGENT_TOOL) return decideAgent(call, active, context) ?? ALLOW;
+  if (call.tool === 'SubagentHandback') return decideHandback(call, active, context) ?? ALLOW;
   if (WEB_TOOLS.has(call.tool) || isMcpTool(call.tool)) {
     return decideOutside(call, active, context, rules) ?? ALLOW;
   }

@@ -81,6 +81,14 @@
       "fail": "closed"
     },
     {
+      "id": "G11",
+      "tools": ["SubagentHandback"],
+      "pattern": "a lab-reviewer report failing the capture checks: its INPUT hash must be a review brief's of this branch, the tree and git status must be unchanged since that brief, and its JSON must fit the report schema",
+      "lanes": ["standard", "critical"],
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
       "id": "G12",
       "tools": ["WebFetch", "WebSearch", "mcp__*"],
       "pattern": "outside text. WebFetch, WebSearch and MCP tools on the read-only allowlist: logged in every lane, and denied in critical unless Connor typed `allow web`. Any other MCP tool, except homebase-lab's lab_* tools and G14's GitHub write tools: denied in every lane, and `allow web` does not lift it",

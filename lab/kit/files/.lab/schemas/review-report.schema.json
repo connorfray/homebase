@@ -1,0 +1,69 @@
+{
+  "title": "What a lab-reviewer reports: the JSON object after its INPUT line. The script adds ids, the seat and the status",
+  "type": "object",
+  "properties": {
+    "verdict": {
+      "enum": ["FINDINGS", "NO_FINDINGS"]
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "severity": {
+            "enum": ["P0", "P1", "P2"]
+          },
+          "category": {
+            "enum": ["correctness", "security", "data", "concurrency", "contract", "test-gap", "performance", "config", "supply-chain", "scope"]
+          },
+          "file": {
+            "type": "string",
+            "minLength": 1
+          },
+          "line_start": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "line_end": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "claim": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "evidence": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "repro": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": ["test", "command", "none"]
+              },
+              "command": {
+                "type": "string"
+              },
+              "test_body": {
+                "type": "string"
+              }
+            },
+            "required": ["kind"],
+            "additionalProperties": false
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "required": ["severity", "category", "file", "line_start", "line_end", "claim", "evidence", "repro", "confidence"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["verdict", "findings"],
+  "additionalProperties": false
+}
