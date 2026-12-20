@@ -181,4 +181,5 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Fixes from a real end-to-end run: `install --new` seeds a `.gitignore` (a new repo
   had none, so `node_modules` was committed); `lab review-brief` waits for the checks
   to pass on the tree; doctor's version probes no longer print a Node warning.
+- A failed test check names the failed tests and why, from the runner's report.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

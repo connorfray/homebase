@@ -137,8 +137,42 @@ function runOnce(root, name, mapped, tree) {
       }
     }
   }
-  const tail = `${result.stdout ?? ''}${result.stderr ?? ''}`.trimEnd().split('\n').slice(-6);
+  // What to show under a failed check: the failed tests by name when the report has
+  // them, since the end of a runner's own output is mostly decoration.
+  const named = isTest && check.exit !== 0 && existsSync(reportFile) ? failedTests(reportFile) : [];
+  const tail = named.length > 0 ? named.slice(0, 3) : `${result.stdout ?? ''}${result.stderr ?? ''}`.trimEnd().split('\n').slice(-6);
   return { check, tail };
+}
+
+// The failed tests of a Vitest or Playwright JSON report, one line each: the test's name
+// and the first line of why it failed. Empty when the report cannot be read.
+export function failedTests(path) {
+  let report;
+  try {
+    report = JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return [];
+  }
+  const plain = (text) => String(text ?? '').replace(/\u001b\[[0-9;]*m/g, '').split('\n').find((line) => line.trim() !== '')?.trim() ?? '';
+  const lines = [];
+  if (Array.isArray(report?.testResults)) {
+    for (const file of report.testResults) {
+      for (const result of file.assertionResults ?? []) {
+        if (result.status === 'failed') lines.push(`${result.fullName ?? result.title ?? 'a test'}: ${plain(result.failureMessages?.[0])}`);
+      }
+    }
+  } else if (Array.isArray(report?.suites)) {
+    const walk = (suite) => {
+      for (const spec of suite.specs ?? []) {
+        for (const test of spec.tests ?? []) {
+          if (test.status === 'unexpected') lines.push(`${spec.title}: ${plain(test.results?.at(-1)?.error?.message)}`);
+        }
+      }
+      for (const child of suite.suites ?? []) walk(child);
+    };
+    for (const suite of report.suites) walk(suite);
+  }
+  return lines.map((line) => line.slice(0, 200));
 }
 
 // Runs a finding's repro (findings.mjs) and says whether it failed on an assertion.

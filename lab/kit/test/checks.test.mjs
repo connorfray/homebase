@@ -6,7 +6,7 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { readReport } from '../files/.lab/lib/checks.mjs';
+import { failedTests, readReport } from '../files/.lab/lib/checks.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
 import { loadSchema, readState, updateState, writeState } from '../files/.lab/lib/state.mjs';
 import { makeRepo } from './helpers.mjs';
@@ -105,13 +105,41 @@ test('the checks run on a committed tree, and only when something changed', (t) 
   assert.deepEqual(state().checks, []);
 });
 
-test('a failing test fails the step, with the reason and the tail of the output', (t) => {
+test('failedTests names each failed test with the first line of why', (t) => {
+  const repo = makeRepo(t);
+  const file = path.join(repo.root, 'report.json');
+  const read = (value) => {
+    writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
+    return failedTests(file);
+  };
+  // Shaped as Vitest 5.1.2 and Playwright 1.66.1 write them.
+  const vitest = {
+    numTotalTests: 3,
+    testResults: [{ assertionResults: [
+      { fullName: 'cart > multiplies by quantity', status: 'failed', failureMessages: ['AssertionError: expected 5 to be 6 // Object.is equality\n    at file.ts:6:21'] },
+      { fullName: 'cart > is a number', status: 'passed', failureMessages: [] },
+      { fullName: 'cart > crashes', status: 'failed', failureMessages: ["\n\nTypeError: Cannot read properties of undefined (reading 'call')\n    at x"] },
+    ] }],
+  };
+  assert.deepEqual(read(vitest), ['cart > multiplies by quantity: AssertionError: expected 5 to be 6 // Object.is equality', "cart > crashes: TypeError: Cannot read properties of undefined (reading 'call')"]);
+  const playwright = { stats: { expected: 1, unexpected: 1 }, suites: [{ specs: [{ title: 'passes', tests: [{ status: 'expected', results: [{ status: 'passed' }] }] }], suites: [{ specs: [{ title: 'checkout shows the total', tests: [{ status: 'unexpected', results: [{ status: 'failed', error: { message: '\u001b[2mError: expect(\u001b[22mreceived\u001b[2m).toBe(expected)\n\nExpected: 3' } }] }] }] }] }] };
+  assert.deepEqual(read(playwright), ['checkout shows the total: Error: expect(received).toBe(expected)']);
+  assert.deepEqual(read({ numTotalTests: 1, testResults: [{ assertionResults: [{ status: 'failed' }] }] }), ['a test: ']);
+  assert.equal(read({ numTotalTests: 1, testResults: [{ assertionResults: [{ fullName: 'x'.repeat(300), status: 'failed', failureMessages: ['y'] }] }] })[0].length, 200);
+  assert.deepEqual(read('not json'), []);
+  assert.deepEqual(read({ tests: 5 }), []);
+  assert.deepEqual(failedTests(path.join(repo.root, 'missing.json')), []);
+});
+
+test('a failing test fails the step, with the reason and the failed test', (t) => {
   const { repo, lab, state } = change(t, { outcome: { passed: 4, failed: 1, skipped: 0 } });
   repo.write('src/cart.ts', 'x\n');
   repo.commit('Add the total');
   const run = lab('check');
   assert.equal(run.code, 1);
-  assert.match(run.out, /- unit: FAIL \(a test failed\)\n\s+fake runner: 1 failed/);
+  // The failed test and why, from the report, not the end of the runner's own output.
+  assert.match(run.out, /- unit: FAIL \(a test failed\)\n {4}a test: AssertionError: expected 2 to be 6\n/);
+  assert.doesNotMatch(run.out, /fake runner: 1 failed/);
   const now = state();
   assert.deepEqual([now.phase, now.checks.find((c) => c.name === 'unit').failKind], ['check', 'assertion']);
   assert.match(lab('next').out, /^Step 5, check \(lane quick\)\. A check failed/);
