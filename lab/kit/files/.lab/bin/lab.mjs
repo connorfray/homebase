@@ -30,6 +30,7 @@ import { computeLane, LANES } from '../lib/lanes.mjs';
 import { writeReviewBriefs } from '../lib/review-step.mjs';
 import { assertValid } from '../lib/schema.mjs';
 import { runSelftest, selftestLines } from '../lib/selftest.mjs';
+import { retroLines } from '../lib/retro.mjs';
 import { raiseLane, readHandoff, writeHandoff, writeScoutBrief } from '../lib/small-steps.mjs';
 import { downloadBytes, extractTarGz, installGitleaks } from '../lib/tools.mjs';
 import { beginChange, pendingTask, startProblems } from '../lib/start.mjs';
@@ -737,8 +738,16 @@ function resume(args) {
 }
 
 // lab status: where the current change stands. --retro lists what /lab-retro looks at.
-function statusCommand() {
+function statusCommand(args = []) {
+  const { flags } = parseArgs(args, ['limit']);
   const root = repoRoot(process.cwd());
+  if (flags.retro) {
+    // What /lab-retro reads: recent changes with what went wrong in each.
+    const limit = flags.limit === undefined ? 10 : Number.parseInt(flags.limit, 10);
+    if (!Number.isInteger(limit) || limit < 1) throw new UsageError('--limit takes a number of changes');
+    for (const line of retroLines({ root, limit })) console.log(line);
+    return 0;
+  }
   const branch = currentBranch(root);
   const state = branch === null ? null : readState(root, branch);
   for (const line of clip(statusLines({ branch, state, notes: branch === null ? '' : readNotes(root, branch) }))) console.log(line);

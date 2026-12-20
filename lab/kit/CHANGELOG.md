@@ -166,4 +166,6 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   the head.
 - The report reader now tells a Playwright assertion failure from a crash or a timeout,
   so `lab red` and strict red-first work for Playwright specs.
+- `lab status --retro` (`lib/retro.mjs`): recent changes with their failed and flaky
+  checks, findings, replies, decisions, spend and notes, for `/lab-retro`.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
