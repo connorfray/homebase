@@ -19,7 +19,11 @@ const G7_GLOBS = [
   '**/AGENTS.md',
 ];
 const G9_GLOBS = ['**/.claude/settings.local.json'];
-const isUnder = (path, folder) => path.toLowerCase().startsWith(`${folder}/`);
+// True for the folder itself and for everything in it.
+const isUnder = (path, folder) => {
+  const lower = path.toLowerCase();
+  return lower === folder || lower.startsWith(`${folder}/`);
+};
 
 // Which rule protects a resolved path ({repo, userClaude} from the path resolver), given
 // the rules that are active. Returns a denial or null.

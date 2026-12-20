@@ -15,6 +15,7 @@
 
 import { decideFileTool, FILE_TOOLS } from './guard-files.mjs';
 import { checkProgram, mentionedPrograms } from './guard-tools.mjs';
+import { changedDir, checkDotNet, checkWrites } from './guard-writes.mjs';
 import { beforeDashes, deny, hasShortFlag, isOption, programName } from './guard-util.mjs';
 import { parseCommands, tokenize } from './shell.mjs';
 
@@ -207,6 +208,8 @@ function checkGit(args, env, active, context) {
     return deny('GC1', 'GIT_CONFIG_* variables can set git options the guard cannot see');
   }
   const git = readGit(args, env);
+  // Folders that `cd` commands earlier in the line moved to come before git's own -C.
+  if (git.spec) git.spec.dirs.unshift(...(context.dirs ?? []));
   if (git.unreadable !== undefined) {
     return active.has('GC2') ? deny('GC2', `cannot read the git option ${git.unreadable}`) : null;
   }
@@ -282,7 +285,13 @@ function checkCommand(rawTokens, active, context) {
     args = [program.slice(4), ...args]; // dashed form: git-push is `git push`
     program = 'git';
   }
-  if (program === 'git') return checkGit(args, env, active, context);
+  const writes = () => {
+    const denied = checkWrites({ program, args, tokens, launcher: LAUNCHERS.has(program) }, active, context);
+    const dir = changedDir(program, args);
+    if (dir !== null) context.dirs.push(dir);
+    return denied;
+  };
+  if (program === 'git') return checkGit(args, env, active, context) ?? writes();
   const denial = checkProgram(program, args, active);
   if (denial) return denial;
 
@@ -299,7 +308,7 @@ function checkCommand(rawTokens, active, context) {
       return deny(hidden.rule, `${hidden.program} may not be run through ${program}: run it directly`);
     }
   }
-  return null;
+  return writes();
 }
 
 function decideShell(call, active, context) {
@@ -311,8 +320,14 @@ function decideShell(call, active, context) {
     if (unbalanced && active.has('GC4') && mentionedPrograms(command).length > 0) {
       return deny('GC4', 'this command has an unclosed quote or bracket, so the guard cannot read it');
     }
+    // `dirs` collects the folders that `cd` commands in this line move to.
+    const scoped = { ...context, dirs: [] };
     for (const simple of commands) {
-      const denial = checkCommand(tokenize(simple, dialect), active, context);
+      const denial = checkCommand(tokenize(simple, dialect), active, scoped);
+      if (denial) return denial;
+    }
+    if (dialect === 'powershell') {
+      const denial = checkDotNet(command, active, context);
       if (denial) return denial;
     }
   }

@@ -50,23 +50,23 @@
     },
     {
       "id": "G7",
-      "tools": ["Edit", "Write", "NotebookEdit"],
-      "pattern": ".lab/** outside work/ and tmp/, **/.claude/**, .github/**, .mcp.json, **/CLAUDE.md, **/CLAUDE.local.md, **/AGENTS.md, with every path resolved to its real path before matching; denied unless Connor typed `gate change` for this PR",
+      "tools": ["Edit", "Write", "NotebookEdit", "Bash", "PowerShell", "Monitor"],
+      "pattern": ".lab/** outside work/ and tmp/, **/.claude/**, .github/**, .mcp.json, **/CLAUDE.md, **/CLAUDE.local.md, **/AGENTS.md, with every path resolved to its real path before matching; denied unless Connor typed `gate change` for this PR. Covers Edit, Write, NotebookEdit and shell writes: redirects, cp, mv, rm, sed -i, tee, Set-Content, Add-Content, Out-File, Copy-Item, Move-Item, Remove-Item, New-Item, git checkout, git restore or git apply onto a protected path, and inline code that names one. Creating a link is denied and `gate change` does not lift that",
       "lanes": "all",
       "decision": "deny",
       "fail": "closed"
     },
     {
       "id": "G8",
-      "tools": ["Edit", "Write", "NotebookEdit"],
-      "pattern": ".lab/work/** except brief.md, since scripts write state",
+      "tools": ["Edit", "Write", "NotebookEdit", "Bash", "PowerShell", "Monitor"],
+      "pattern": ".lab/work/** except brief.md, since scripts write state; a command that runs a .lab/hooks/ script, since Claude Code runs hooks itself",
       "lanes": "all",
       "decision": "deny",
       "fail": "closed"
     },
     {
       "id": "G9",
-      "tools": ["Edit", "Write", "NotebookEdit"],
+      "tools": ["Edit", "Write", "NotebookEdit", "Bash", "PowerShell", "Monitor"],
       "pattern": ".claude/settings.local.json and the user's ~/.claude/ folder; `gate change` does not lift it",
       "lanes": "all",
       "decision": "deny",

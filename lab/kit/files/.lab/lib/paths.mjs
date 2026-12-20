@@ -27,19 +27,22 @@ function isInside(path, parent, child) {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-// Returns resolve(raw) -> {repo, userClaude}:
+// Returns resolve(raw, dirs?) -> {repo, userClaude}:
 //   repo        the repo-relative POSIX path ("" for the root), or null outside the repo
 //   userClaude  true when the path is in the user's ~/.claude folder
 export function createPathResolver({ root, cwd, home, path = nodePath, realpath = realpathSync.native }) {
   const realRoot = realpathNearest(path.resolve(root), path, realpath);
   const realUserClaude = realpathNearest(path.resolve(home, '.claude'), path, realpath);
   const windows = path.sep === '\\';
-  return function resolve(raw) {
+  const expand = (raw) => {
     let p = String(raw);
     if (p === '~' || p.startsWith('~/') || p.startsWith('~\\')) p = path.join(home, p.slice(1));
     // Git Bash spells C:\Users as /c/Users.
-    if (windows) p = p.replace(/^\/([A-Za-z])(\/|$)/, '$1:/');
-    const real = realpathNearest(path.resolve(cwd, p), path, realpath);
+    return windows ? p.replace(/^\/([A-Za-z])(\/|$)/, '$1:/') : p;
+  };
+  // `dirs` are folders that `cd` commands moved to, in order, before the path is read.
+  return function resolve(raw, dirs = []) {
+    const real = realpathNearest(path.resolve(cwd, ...dirs.map(expand), expand(raw)), path, realpath);
     const inRepo = isInside(path, realRoot, real);
     return {
       repo: inRepo ? path.relative(realRoot, real).split(path.sep).join('/') : null,

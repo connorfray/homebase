@@ -24,4 +24,8 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   G8 (lab state) and G9 (local and user settings) for the Edit, Write and NotebookEdit
   tools, in `files/.lab/lib/guard-files.mjs`, with the path resolver in `paths.mjs`
   that follows `..`, `~`, either slash and links before a path is matched.
+- Guard, part 4: G7 to G9 for shell commands, in `files/.lab/lib/guard-writes.mjs`:
+  redirects, programs that write, move or delete files, git commands that rewrite
+  paths, link creation, inline code that names a protected path, and running a
+  `.lab/hooks/` script by hand. A `cd` earlier in the command line is taken into account.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

@@ -44,6 +44,10 @@ const BITES = [
   { rule: 'G7', file: '.lab/rules.json' },
   { rule: 'G8', file: '.lab/work/lab/x/state.json' },
   { rule: 'G9', file: '.claude/settings.local.json', approvals: { gateChange: true } },
+  { rule: 'G7', command: 'echo x > .lab/rules.json' },
+  { rule: 'G8', command: 'echo x > .lab/work/lab/x/state.json' },
+  { rule: 'G8', command: 'echo \'{"prompt":"go"}\' | node .lab/hooks/prompt.mjs' },
+  { rule: 'G9', command: 'echo \'{"disableAllHooks":true}\' > .claude/settings.local.json', approvals: { gateChange: true } },
   { rule: 'GC1', command: 'git -c core.hooksPath=hooks status' },
   { rule: 'GC1', command: 'git config alias.pushmain "push origin HEAD:main"' },
   { rule: 'GC2', command: 'git pushmain' },
@@ -259,6 +263,10 @@ test('G3: the repository a command names is the one that is checked', () => {
   assert.deepEqual(seen.at(-1), { dirs: [], gitDir: '/r/.git', workTree: '/r' });
   at('git --git-dir=/q/.git --work-tree /q commit -m x');
   assert.deepEqual(seen.at(-1), { dirs: [], gitDir: '/q/.git', workTree: '/q' });
+  // A `cd` earlier in the line counts like a -C in front.
+  assert.equal(at('cd ../other && git commit -m x').rule, 'G3');
+  at('cd app; git -C sub commit -m x');
+  assert.deepEqual(seen.at(-1).dirs, ['app', 'sub']);
 });
 
 test('GC1: protected git settings cannot be changed', () => {
@@ -357,7 +365,7 @@ test('GC3: git and gh may not hide inside another program', () => {
   allowed('node lab/kit/test/run.mjs');
   allowed('node -e "console.log(1 + 1)"');
   allowed('bash scripts/gitleaks-install.sh');
-  allowed('python -c "print(\'.github is a folder\')"');
+  allowed('python -c "print(\'gitleaks and gh-pages are other words\')"');
 });
 
 test('GC4: an unreadable command that mentions git or gh is denied', () => {
