@@ -56,7 +56,24 @@ mode is one of acceptEdits, auto, manual, dontAsk or plan: never bypassPermissio
 - `--max-turns` is not in the `claude --help` of Claude Code 2.1.353, though the protocol
   cites it from the docs. If that version rejects it, every trial comes back invalid
   ("the run printed no JSON") at once and at no cost. The smoke run shows which.
-- The build bench (task specs with hidden acceptance tests) is not built.
+- There are no real cases yet: no private repo of snapshots, labels or hidden tests.
+
+## The build bench
+
+`lab bench build` asks each arm to build each case's task, in a fresh copy of the case's
+snapshot. The **hidden tests** are copied in only after the run, and the count of them
+that pass is the score. A run that hit a limit is recorded as a stop, and what it built
+up to then is still scored.
+
+- A build case is `{ "id", "task", "testCommand" }`. The test command must be
+  `npx vitest run <file>` or `npx playwright test <file>`.
+- A build arm's prompt holds `{{task}}`: arm 1, plain Claude Code, is just `{{task}}`.
+- An arm marked `"kit": true` must show a lab hook from its session, as a review trial
+  must. A plain arm has no kit and no canary.
+- `lab bench build-score <trials.json> --compare 1,2` prints hidden tests passed, stops
+  and cost per arm, and what arm 2 cost over arm 1 (the overhead ratio).
+
+It has the same guards as `run`, and it too has never started a real trial.
 
 ## Files
 

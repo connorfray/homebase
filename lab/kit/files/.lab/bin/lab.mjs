@@ -3,7 +3,7 @@
 // Commands are added as the kit is built. Each prints at most 15 lines for a session.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,10 +13,10 @@ import { briefPath, ensureBrief, readBriefFile } from '../lib/brief.mjs';
 import { buildReviewRecord, OUTSIDE_TASK, postReviewRecord, shipKitPr, startOutsideReview } from '../lib/outside.mjs';
 import { buildReceipt, shipPr } from '../lib/receipt-step.mjs';
 import { isCountable, recordRed, runLint, writeBaseline } from '../lib/redbase.mjs';
-import { applyChecks, runChecks, runRepro } from '../lib/checks.mjs';
+import { applyChecks, runChecks, runForCounts, runRepro } from '../lib/checks.mjs';
 import { doctorCi, notebookLint, runCiChecks } from '../lib/ci.mjs';
 import { deployProblems, runDeploy } from '../lib/deploy.mjs';
-import { armProblems, caseProblems, compareArms, labelHash, planLines, runBench, summarize, summaryLines, worstCaseUsd } from '../lib/bench.mjs';
+import { armProblems, buildCaseProblems, buildSummaryLines, caseProblems, compareArms, labelHash, planLines, runBench, runBuildBench, summarize, summarizeBuild, summaryLines, worstCaseUsd } from '../lib/bench.mjs';
 import { canaryReport, doctorLines, githubChecks, githubDoctorApi, runDoctor } from '../lib/doctor.mjs';
 import { readReviewGuide, reviewGuide } from '../lib/docx.mjs';
 import { applyDecisions, checkFinding, confirmFinding, describe, loadFindings } from '../lib/findings.mjs';
@@ -403,9 +403,16 @@ function baseline() {
 // lab bench score <cases.json> <trials.json> [--compare 4,5]
 // The parts of lab-bench that need no model: nothing here starts a run or spends money.
 async function bench(args) {
-  const { flags, positionals } = parseArgs(args, ['arms', 'trials', 'cost', 'compare', 'snapshots', 'out', 'spend-limit', 'cooldown']);
+  const { flags, positionals } = parseArgs(args, ['arms', 'trials', 'cost', 'compare', 'snapshots', 'out', 'spend-limit', 'cooldown', 'hidden', 'work']);
   const [action, casesFile, trialsFile] = positionals;
   if (action === 'run') return benchRun(flags, positionals.slice(1));
+  if (action === 'build') return benchBuild(flags, positionals.slice(1));
+  if (action === 'build-score') {
+    if (!casesFile) throw new UsageError('build-score needs the trials file');
+    const [plain, kit] = String(flags.compare ?? '').split(',');
+    for (const line of buildSummaryLines(summarizeBuild(readJson(casesFile)), flags.compare ? { plain, kit } : {})) console.log(line);
+    return 0;
+  }
   if (!['plan', 'score'].includes(action) || !casesFile) throw new UsageError('use `lab bench plan <cases.json> --arms <a,b> --trials <n> --cost <usd>`, `lab bench score <cases.json> <trials.json> [--compare <a,b>]` or `lab bench run <cases.json> <arms.json> --trials <n> --snapshots <folder> --out <trials.json> --spend-limit <usd>`');
   const cases = readJson(casesFile);
   const problems = caseProblems(cases);
@@ -478,6 +485,58 @@ async function benchRun(flags, [casesFile, armsFile]) {
     },
   });
   console.log(`Trials written to ${flags.out}. Score them with: npm run lab -- bench score ${casesFile} ${flags.out}`);
+  return 0;
+}
+
+// lab bench build <cases.json> <arms.json> --trials <n> --snapshots <folder>
+//   --hidden <folder> --work <folder> --out <file> --spend-limit <usd>
+// The build bench: each arm builds each task in a fresh copy of the case's snapshot,
+// and the hidden tests, copied in afterwards, say how far it got. Same guards as `run`.
+// lab bench build-score <trials.json> [--compare <plain>,<kit>]
+async function benchBuild(flags, [casesFile, armsFile]) {
+  if (!casesFile || !armsFile) throw new UsageError('build needs the cases file and the arms file');
+  const refuse = (...lines) => {
+    for (const line of lines) console.log(line);
+    return 1;
+  };
+  if (process.env.CLAUDECODE === '1') return refuse('This is a Claude Code shell. The bench starts its own `claude` processes: run it in a plain PowerShell window.');
+  const [cases, arms] = [readJson(casesFile), readJson(armsFile)];
+  const problems = [...buildCaseProblems(cases), ...armProblems(arms)];
+  for (const arm of Array.isArray(arms) ? arms : []) if (typeof arm?.prompt === 'string' && !arm.prompt.includes('{{task}}')) problems.push(`arm ${arm.id}: a build arm's prompt must hold {{task}}`);
+  if (problems.length > 0) return refuse('The bench cannot run:', ...problems.map((problem) => `- ${problem}`));
+  const trials = Number(flags.trials);
+  const limit = Number(flags['spend-limit']);
+  if (!Number.isInteger(trials) || trials < 1 || !(limit > 0) || !flags.snapshots || !flags.hidden || !flags.work || !flags.out) throw new UsageError('build needs --trials, --snapshots, --hidden, --work, --out and --spend-limit');
+  const key = process.env.LAB_BENCH_API_KEY ?? '';
+  if (key === '') return refuse('Set LAB_BENCH_API_KEY to the API key of the bench\'s own Claude Console workspace, for this window only.');
+  const worst = worstCaseUsd({ cases, arms, trials });
+  console.log(`${cases.length} cases x ${arms.length} arms x ${trials} trials = ${cases.length * arms.length * trials} runs, at most $${worst.toFixed(2)}.`);
+  if (worst > limit) return refuse(`That is over the limit of $${limit.toFixed(2)} you gave. Nothing was started.`);
+  const missing = cases.filter((c) => !existsSync(join(flags.snapshots, c.id)) || !existsSync(join(flags.hidden, c.id))).map((c) => c.id);
+  if (missing.length > 0) return refuse(`These cases lack a snapshot folder under ${flags.snapshots} or hidden tests under ${flags.hidden}: ${missing.join(', ')}. Nothing was started.`);
+  const done = [];
+  await runBuildBench({
+    cases, arms, trials, env: process.env, benchKey: key,
+    cooldownMs: (flags.cooldown === undefined ? 30 : Number(flags.cooldown)) * 1000,
+    // A build trial changes its folder, so each one gets its own copy.
+    freshCopy: (id, arm, trial) => {
+      const target = join(flags.work, `${id}-arm${arm}-trial${trial}`);
+      rmSync(target, { recursive: true, force: true });
+      cpSync(join(flags.snapshots, id), target, { recursive: true });
+      return target;
+    },
+    spawn: (argv, { cwd, env }) => spawnSync('claude', argv, { cwd, env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 2 * 60 * 60 * 1000, stdio: ['ignore', 'pipe', 'pipe'] }),
+    readCanary: (cwd) => readCanaries(cwd),
+    addHidden: (cwd, id) => cpSync(join(flags.hidden, id), cwd, { recursive: true }),
+    runTests: (cwd, command) => runForCounts(cwd, command),
+    sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+    onTrial: (record) => {
+      done.push(record);
+      writeFileSync(flags.out, `${JSON.stringify(done, null, 2)}\n`);
+      console.log(`arm ${record.arm}, ${record.caseId}, trial ${record.trial}: ${record.valid ? `${record.passed} of ${record.total} hidden tests` : `INVALID (${record.why})`}${record.stopped ? ', stopped' : ''}, $${record.costUsd.toFixed(2)}`);
+    },
+  });
+  console.log(`Trials written to ${flags.out}. Score them with: npm run lab -- bench build-score ${flags.out}`);
   return 0;
 }
 

@@ -210,6 +210,16 @@ export function runRepro(root, repro, finding) {
   return { ...result, covers };
 }
 
+// Runs a test command in a folder and returns what its report says:
+// {testsRun, failed, skipped}, or null when it left no readable report. Used by the
+// build bench to count hidden acceptance tests.
+export function runForCounts(root, command) {
+  const { check } = runOnce(root, 'unit', command, 'bench');
+  if (check.failKind === 'no-report') return null;
+  const report = readReport(join(root, '.lab', 'tmp', 'report-unit.json'));
+  return report === null ? null : { testsRun: report.testsRun, failed: report.failed, skipped: report.skipped };
+}
+
 // Where a measured repro leaves its coverage report.
 export const COVERAGE_DIR = '.lab/tmp/coverage';
 // The Vitest flags of section 9. Istanbul, because Worker tests have no V8 coverage;

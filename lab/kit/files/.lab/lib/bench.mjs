@@ -4,6 +4,8 @@
 
 import { createHash } from 'node:crypto';
 
+import { isAllowedRepro } from './findings.mjs';
+
 export const CATCH_SEVERITIES = ['P0', 'P1'];
 // A catch is a P0 or P1 on the planted file within this many lines of the hunk.
 export const CATCH_DISTANCE = 3;
@@ -267,6 +269,130 @@ export async function runBench({ cases, arms, trials, snapshotOf, env, benchKey,
     }
   }
   return records;
+}
+
+// ---- The build bench: task specs with hidden acceptance tests (section 14) ----
+
+// Why a set of build cases cannot be used: a list of reasons. Empty means it can.
+//   cases  [{id, task, testCommand}]: the task is what the arm is asked to build, and
+//          testCommand runs the hidden tests, which are copied in only after the run
+export function buildCaseProblems(cases) {
+  if (!Array.isArray(cases) || cases.length === 0) return ['there are no cases'];
+  const problems = [];
+  const seen = new Set();
+  for (const c of cases) {
+    const id = typeof c?.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(c.id) ? c.id : null;
+    if (id === null) {
+      problems.push('a case has no id of letters, digits, - and _');
+      continue;
+    }
+    if (seen.has(id)) problems.push(`${id}: the id is used twice`);
+    seen.add(id);
+    if (typeof c.task !== 'string' || c.task.trim() === '') problems.push(`${id}: no task`);
+    if (!isAllowedRepro(c.testCommand) || c.testCommand.trim() === 'npx tsc -b') problems.push(`${id}: testCommand must be \`npx vitest run <file>\` or \`npx playwright test <file>\``);
+  }
+  return problems;
+}
+
+// The prompt of a build trial: the arm's own, with the case's task put where it says
+// {{task}}. Arm 1 (plain Claude Code) is just "{{task}}"; a kit arm wraps it.
+export function buildPrompt(arm, c) {
+  if (!String(arm.prompt).includes('{{task}}')) throw new Error(`arm ${arm.id}: a build arm's prompt must hold {{task}}`);
+  return arm.prompt.replaceAll('{{task}}', c.task);
+}
+
+// Runs one build trial. Returns {arm, caseId, trial, valid, why?, costUsd, passed, total,
+// stopped}.
+//   cwd        a fresh copy of the case's snapshot: a build trial changes it
+//   addHidden  (cwd, caseId) => void: copies the hidden tests in, after the run
+//   runTests   (cwd, command) => {testsRun, failed} or null
+// An arm marked `kit: true` must show a lab hook from that session, as a review trial
+// must; a plain arm has no kit, so it has no canary to show.
+export function runBuildTrial({ arm, c, trial, cwd, env, spawn, readCanary, addHidden, runTests }) {
+  const record = { arm: arm.id, caseId: c.id, trial, valid: false, costUsd: 0, passed: 0, total: 0, stopped: false };
+  const run = spawn(claudeArgs({ ...arm, prompt: buildPrompt(arm, c) }), { cwd, env });
+  let output;
+  try {
+    output = JSON.parse(run.stdout);
+  } catch {
+    return { ...record, why: `the run printed no JSON (exit ${run.status})` };
+  }
+  record.costUsd = Number(output.total_cost_usd) || 0;
+  // A run that ended in an error (a turn or budget limit, say) is a stop. What it built
+  // up to then is still scored: the hidden tests say how far it got.
+  record.stopped = output.is_error === true || run.status !== 0;
+  if (arm.kit === true) {
+    let canaries = [];
+    try {
+      canaries = readCanary(cwd);
+    } catch {
+      // none
+    }
+    const canary = canaries.find((entry) => entry.event === 'PreToolUse' && entry.sessionId === output.session_id);
+    if (!canary) return { ...record, why: 'no lab hook fired in this session: the snapshot has no kit, or hooks were off' };
+    record.cliVersion = canary.cliVersion;
+  }
+  addHidden(cwd, c.id);
+  const counts = runTests(cwd, c.testCommand);
+  if (counts === null || counts.testsRun === 0) return { ...record, why: 'the hidden tests left no report, or none ran' };
+  return { ...record, valid: true, passed: counts.testsRun - counts.failed, total: counts.testsRun };
+}
+
+// Runs every build case in every arm, `trials` times, each in a fresh copy.
+//   freshCopy  (caseId, armId, trial) => the folder of a new copy of the case's snapshot
+export async function runBuildBench({ cases, arms, trials, freshCopy, env, benchKey, spawn, readCanary, addHidden, runTests, sleep, cooldownMs = 30_000, onTrial = () => {} }) {
+  const trialEnvironment = trialEnv(env, benchKey);
+  const records = [];
+  let first = true;
+  for (let trial = 1; trial <= trials; trial += 1) {
+    for (const c of cases) {
+      for (const arm of arms) {
+        if (!first) await sleep(cooldownMs);
+        first = false;
+        const record = runBuildTrial({ arm, c, trial, cwd: freshCopy(c.id, arm.id, trial), env: trialEnvironment, spawn, readCanary, addHidden, runTests });
+        records.push(record);
+        onTrial(record);
+      }
+    }
+  }
+  return records;
+}
+
+// Sums up build trials by arm: {arm: {trials, invalid, passed, total, passRate, costUsd,
+// stops}}. The pass rate is hidden tests passed over hidden tests run.
+export function summarizeBuild(records) {
+  const arms = {};
+  for (const record of records) {
+    const arm = (arms[record.arm] ??= { trials: 0, invalid: 0, passed: 0, total: 0, costUsd: 0, stops: 0 });
+    arm.costUsd += Number(record.costUsd) || 0;
+    if (record.stopped) arm.stops += 1;
+    if (record.valid === false) {
+      arm.invalid += 1;
+      continue;
+    }
+    arm.trials += 1;
+    arm.passed += record.passed;
+    arm.total += record.total;
+  }
+  for (const arm of Object.values(arms)) {
+    arm.costUsd = Math.round(arm.costUsd * 100) / 100;
+    arm.passRate = arm.total === 0 ? null : arm.passed / arm.total;
+  }
+  return arms;
+}
+
+export function buildSummaryLines(summary, { plain, kit } = {}) {
+  const lines = Object.entries(summary)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, arm]) => {
+      const rate = arm.passRate === null ? 'no hidden test ran' : `${arm.passed} of ${arm.total} hidden tests passed (${Math.round(arm.passRate * 100)}%)`;
+      return `Arm ${name}: ${rate} over ${arm.trials} trials; ${arm.stops} stops; $${arm.costUsd.toFixed(2)}${arm.invalid > 0 ? `; ${arm.invalid} invalid trials, not scored` : ''}`;
+    });
+  // Arms 1 and 2 give the overhead ratio: what the kit floor costs over plain Claude Code.
+  if (plain !== undefined && kit !== undefined && summary[plain]?.costUsd > 0 && summary[kit]) {
+    lines.push(`Overhead: arm ${kit} cost ${(summary[kit].costUsd / summary[plain].costUsd).toFixed(2)} times arm ${plain}.`);
+  }
+  return lines;
 }
 
 export function summaryLines(summary) {
