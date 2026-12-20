@@ -45,6 +45,17 @@ test('the ruleset is the one Stage 5a describes', () => {
   assert.deepEqual(rulesetBody(['lab-checks', 'lab-gate']).rules[3].parameters.required_status_checks.map((c) => c.context), ['lab-checks', 'lab-gate']);
 });
 
+test('rulesets/lab-main.json is the ruleset setup applies with both checks required', () => {
+  // The file for importing by hand into a later repo (Stage 5a). It is held equal to
+  // what `setup --enforce` sends, so the two cannot drift apart.
+  const file = JSON.parse(read('../rulesets/lab-main.json'));
+  assert.deepEqual(file, rulesetBody(['lab-checks', 'lab-gate']));
+  assert.deepEqual(file.bypass_actors, []);
+  assert.deepEqual(file.rules.at(-1).parameters.required_status_checks.map((check) => check.context), ['lab-checks', 'lab-gate']);
+  // Only what an import needs: no id, dates or links from one repository's copy.
+  assert.deepEqual(Object.keys(file), ['name', 'target', 'enforcement', 'bypass_actors', 'conditions', 'rules']);
+});
+
 test('setup: merge options, Dependabot, and a new ruleset requiring lab-checks', () => {
   const api = fakeApi();
   const lines = setupRepo({ api });

@@ -201,6 +201,7 @@ tag `lab-kit-v0.1.0` on main.
   a dash leaves it UNMAPPED, text replaces it. `--yes` takes the proposals as they are.
 - Biome's JSON is counted per file and rule like ESLint's, so a project on Biome gets
   the lint baseline too.
+- `rulesets/lab-main.json`: the ruleset with both required checks, for import by hand.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
 
 ### Not in 0.1.0
@@ -218,4 +219,5 @@ request that came nearest to it.
   comparison and the plan are built.
 - **Live metrics** and the ledger of section 14, the auditor, and the homebase-lab Worker
   (lessons, outside reviews) are later stages, outside the kit.
-- **`rulesets/lab-main.json`:** downloaded from the pilot repo's ruleset in Stage 5a.
+- **`rulesets/lab-main.json`** is what `setup --enforce` sends, not yet a download from a
+  real repo's ruleset. Replace it with the pilot repo's export in Stage 5a if they differ.
