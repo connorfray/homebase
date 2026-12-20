@@ -1,0 +1,132 @@
+// The file side of review capture and of the meter (PROTOCOL.md sections 8 and 9): what
+// the hooks read from and write to .lab/work/<branch>/.
+
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+import { status, treeOf } from './git.mjs';
+import { meterChunk, TOKEN_TYPES } from './meter.mjs';
+import { readBrief, toReviewFile } from './review.mjs';
+import { assertValid } from './schema.mjs';
+import { branchDir, listBriefs, loadSchema, updateState } from './state.mjs';
+
+// The lab-reviewer agent file pins these (section 3).
+export const REVIEWER = { family: 'anthropic', model: 'claude-opus-5-5', effort: 'high', where: 'session' };
+
+export const reviewPath = (root, branch, round, seat) =>
+  join(branchDir(root, branch), `review-${round}-${seat}.json`);
+
+// What checkCapture() needs, from the real repository.
+export function captureInputs(root, branch) {
+  return {
+    briefs: branch === null ? [] : listBriefs(root, branch),
+    headTree: treeOf(root, 'HEAD'),
+    clean: status(root).length === 0,
+    schema: loadSchema('review-report'),
+  };
+}
+
+// Writes the review file of an accepted report and notes the seat in the state.
+//   via  "handback" or "subagent-stop": which hook captured it
+export function recordReview(root, branch, capture, via) {
+  const file = assertValid(loadSchema('review'), toReviewFile(capture, REVIEWER), 'the review file');
+  const path = reviewPath(root, branch, capture.round, capture.seat);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(`${path}.tmp`, `${JSON.stringify(file, null, 2)}\n`);
+  renameSync(`${path}.tmp`, path);
+  noteSeat(root, branch, capture.round, capture.seat, {
+    briefSha256: capture.inputSha,
+    reviewedTree: capture.headTree,
+    verdict: file.verdict,
+    via,
+  });
+}
+
+function noteSeat(root, branch, round, seat, entry) {
+  updateState(root, branch, (state) => {
+    state.reviews = state.reviews.filter((r) => !(r.round === round && r.seat === seat));
+    state.reviews.push({ round, seat, model: REVIEWER.model, effort: REVIEWER.effort, ...entry });
+  });
+}
+
+// The briefs written for the current tree that have no review file yet.
+export function seatsWithoutReview(root, branch, headTree) {
+  const missing = [];
+  for (const brief of listBriefs(root, branch)) {
+    let read;
+    try {
+      read = readBrief(brief.text);
+    } catch {
+      continue;
+    }
+    if (read.headTree === headTree && !existsSync(reviewPath(root, branch, brief.round, brief.seat))) {
+      missing.push({ round: brief.round, seat: brief.seat, inputSha: read.inputSha });
+    }
+  }
+  return missing;
+}
+
+// Marks a seat whose report could not be captured.
+export function recordIncomplete(root, branch, seat, headTree) {
+  noteSeat(root, branch, seat.round, seat.seat, {
+    briefSha256: seat.inputSha,
+    reviewedTree: headTree,
+    verdict: 'INCOMPLETE',
+    via: 'subagent-stop',
+  });
+}
+
+export const MAX_READ_BYTES = 16 * 1024 * 1024;
+
+// Reads a file from a byte offset, up to MAX_READ_BYTES.
+function readFrom(path, offset) {
+  const fd = openSync(path, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    // A transcript that shrank was replaced: start over.
+    const from = offset > size ? 0 : offset;
+    // At most 16 MB per call, so a hook that meters on every tool call stays fast. What
+    // is left is read on the next call.
+    const buffer = Buffer.alloc(Math.min(size - from, MAX_READ_BYTES));
+    readSync(fd, buffer, 0, buffer.length, from);
+    return { buffer, from };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// Prices the new part of a transcript and adds it to the change's meter and PR spend.
+// Returns the dollars added, or null when there is no change in progress. A transcript
+// that cannot be read marks the meter unreliable: unknown, never zero.
+export function meterTranscript(root, branch, transcriptPath, sessionId, prices) {
+  let added = null;
+  updateState(root, branch, (state) => {
+    const { meter } = state;
+    const prior = meter.transcripts[transcriptPath];
+    let result;
+    try {
+      const { buffer, from } = readFrom(transcriptPath, prior?.offset ?? 0);
+      result = meterChunk(buffer, prices, from === 0 ? {} : { offset: from, lastMessageId: prior?.lastMessageId });
+      // A full read without one whole line cannot be priced: step over it, and say so.
+      if (result.offset === from && buffer.length === MAX_READ_BYTES) {
+        result = { ...result, offset: from + buffer.length, reliable: false };
+      }
+    } catch {
+      meter.reliable = false;
+      return;
+    }
+    const first = meter.tokens === undefined;
+    meter.tokens ??= Object.fromEntries(TOKEN_TYPES.map((type) => [type, 0]));
+    for (const type of TOKEN_TYPES) meter.tokens[type] = (meter.tokens[type] ?? 0) + result.tokens[type];
+    meter.costUsdEst = (meter.costUsdEst ?? 0) + result.costUsd;
+    // One unreliable reading makes the total unreliable; it never becomes reliable again.
+    meter.reliable = (first ? true : meter.reliable) && result.reliable;
+    meter.contextPeak = Math.max(meter.contextPeak, result.contextPeak);
+    const entry = { sessionId, offset: result.offset, costUsd: (prior?.costUsd ?? 0) + result.costUsd };
+    if (result.lastMessageId !== undefined) entry.lastMessageId = result.lastMessageId;
+    meter.transcripts[transcriptPath] = entry;
+    state.budget.prSpendUsd += result.costUsd;
+    added = result.costUsd;
+  });
+  return added;
+}

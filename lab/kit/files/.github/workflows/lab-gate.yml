@@ -1,0 +1,54 @@
+# lab-gate: compares a pull request with its receipt and posts the verdict.
+# It runs main's copy of this file and of the kit (pull_request_target), with a token that
+# can read the repo and write PR comments. It never checks out or runs the PR's code: the
+# script fetches the PR's commit and reads it through git only.
+# Thin on purpose: the logic is in .lab/lib/gate-run.mjs and .lab/lib/gate.mjs.
+name: lab-gate
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled, edited]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: lab-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # No `ref`: for pull_request_target this is the default branch, with full history
+      # so the script can find the merge base.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: node .lab/bin/lab.mjs gate --verdict-file "$RUNNER_TEMP/lab-gate/verdict.json"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lab-gate-verdict
+          path: ${{ runner.temp }}/lab-gate/verdict.json
+          if-no-files-found: ignore
+
+  # The check a ruleset requires: one fixed name for this workflow.
+  lab-gate:
+    needs: gate
+    if: always() && github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULT" = "success"
+        env:
+          RESULT: ${{ needs.gate.result }}

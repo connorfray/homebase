@@ -1,0 +1,10 @@
+{
+  "name": "@fixture/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@fixture/core": "*",
+    "react": "19.3.1"
+  }
+}

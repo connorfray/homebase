@@ -1,0 +1,3 @@
+# Kit files are fingerprinted as LF text, so keep them LF on every system.
+lab/kit/** text=auto eol=lf
+.github/workflows/** text=auto eol=lf

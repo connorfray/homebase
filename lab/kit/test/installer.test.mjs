@@ -1,0 +1,254 @@
+// The installer and the release step (PROTOCOL.md sections 12 and 14).
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+
+import { buildRelease, installProblems, KIT, kitVersion, listTree, proposeCommands, runInstall, writeKit } from '../bin/installer.mjs';
+import { checkKitReceipt } from '../files/.lab/lib/gate-run.mjs';
+import { MERGE_TARGETS } from '../files/.lab/lib/merge.mjs';
+import { validate } from '../files/.lab/lib/schema.mjs';
+import { kitDrift, MIN_CLAUDE_CODE } from '../files/.lab/lib/start.mjs';
+import { makeRepo } from './helpers.mjs';
+
+const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
+const schema = (name) => readJson(path.join(KIT, 'files', '.lab', 'schemas', `${name}.schema.json`));
+const lab = readJson(path.join(KIT, 'merge', 'settings.lab.json'));
+const NOW = new Date('2026-12-19T17:31:36.123Z');
+const COMMIT = 'a'.repeat(40);
+const PACKAGE = {
+  name: 'pilot',
+  private: true,
+  scripts: { typecheck: 'tsc -b', lint: 'eslint .', build: 'vite build', test: 'vitest' },
+  devDependencies: { vitest: '5.1.2', '@playwright/test': '1.60.0' },
+};
+
+// An existing project: its own settings, CLAUDE.md and .gitignore, on main.
+function project(t, { packageJson = PACKAGE } = {}) {
+  const repo = makeRepo(t);
+  if (packageJson) repo.write('package.json', `${JSON.stringify(packageJson, null, 2)}\n`);
+  repo.write('.gitignore', 'node_modules/\ndist/\n');
+  repo.write('CLAUDE.md', '# Pilot\n\nUse npm.\n');
+  repo.write('.claude/settings.json', JSON.stringify({ permissions: { allow: ['Bash(npm test)'], deny: ['Bash(rm -rf /*)'] }, disableAllHooks: true }));
+  repo.commit('the app');
+  return repo;
+}
+// A stand-in for the homebase clone: on main, at origin/main, with nothing changed.
+function homebaseClone(t) {
+  const repo = makeRepo(t);
+  repo.git('update-ref', 'refs/remotes/origin/main', 'main');
+  return repo;
+}
+const plainEnv = (repo) => {
+  const { CLAUDECODE: _c, ...env } = repo.env;
+  return env;
+};
+
+test('buildRelease describes the kit as it is in this folder', () => {
+  const release = buildRelease();
+  assert.deepEqual(validate(schema('release'), release), []);
+  assert.equal(release.kitVersion, kitVersion());
+  assert.equal(release.minClaudeCode, MIN_CLAUDE_CODE);
+  assert.deepEqual(Object.keys(release.files), listTree(path.join(KIT, 'files')));
+  for (const file of ['.lab/bin/lab.mjs', '.lab/hooks/guard.mjs', '.lab/rules.json', '.lab/lanes.json', '.claude/agents/lab-reviewer.md', '.claude/skills/lab/SKILL.md', '.github/workflows/lab-gate.yml']) {
+    assert.match(release.files[file], /^[0-9a-f]{64}$/, file);
+  }
+  assert.deepEqual(Object.keys(release.merged), ['.claude/settings.json', 'CLAUDE.md', '.gitignore', '.gitattributes']);
+  assert.ok(release.seeded.includes('.lab/project.json') && release.seeded.includes('docs/lab/index.md'));
+  assert.ok(release.workflows.every((file) => file.startsWith('.github/workflows/')) && release.workflows.includes('.github/workflows/lab-gate.yml'));
+  assert.deepEqual(release.devDependencies, { 'dependency-cruiser': '18.9.1' });
+});
+
+test('a committed release.json is never stale', () => {
+  // release.json is written by `lab.mjs release` in the release PR. Once it exists, any
+  // later change to a kit file without a new release fails here.
+  const file = path.join(KIT, 'release.json');
+  if (existsSync(file)) assert.deepEqual(readJson(file), buildRelease());
+});
+
+test('proposeCommands maps what the project has, and tests straight to their runners', () => {
+  assert.deepEqual(proposeCommands(PACKAGE), {
+    typecheck: 'npm run typecheck', lint: 'npm run lint', build: 'npm run build', unit: 'npx vitest run', e2e: 'npx playwright test',
+  });
+  assert.deepEqual(proposeCommands({ scripts: { check: 'tsc -p .' } }), { typecheck: 'npm run check' });
+  assert.deepEqual(proposeCommands({}), {});
+  assert.deepEqual(proposeCommands(null), {});
+});
+
+test('writeKit copies, merges and seeds, and the lock matches what is on disk', (t) => {
+  const repo = project(t);
+  const result = writeKit({ project: repo.root, kitCommit: COMMIT, now: NOW });
+  const at = (file) => path.join(repo.root, file);
+  // Kit files: copied as they are, and none drifts from the lock.
+  const lock = readJson(at('.lab/lock.json'));
+  assert.deepEqual(validate(schema('lock'), lock), []);
+  assert.deepEqual([lock.kitVersion, lock.kitCommit, lock.installedAt], [kitVersion(), COMMIT, '2026-12-19T17:31:36Z']);
+  assert.deepEqual(kitDrift(repo.root, lock), []);
+  assert.deepEqual(result.written, Object.keys(lock.files));
+  // Merged files keep the project's own content and gain the kit's.
+  const settings = readJson(at('.claude/settings.json'));
+  assert.deepEqual(settings.permissions.allow, ['Bash(npm test)']);
+  assert.equal(settings.permissions.deny[0], 'Bash(rm -rf /*)');
+  for (const rule of lab.permissions.deny) assert.ok(settings.permissions.deny.includes(rule), rule);
+  assert.deepEqual([settings.disableAllHooks, settings.includeGitInstructions], [false, false]);
+  assert.deepEqual(settings.hooks, lab.hooks);
+  assert.match(readFileSync(at('CLAUDE.md'), 'utf8'), /^# Pilot\n\nUse npm\.\n\n<!-- lab-kit -->\n## Lab\n/);
+  assert.match(readFileSync(at('.gitignore'), 'utf8'), /^node_modules\/\ndist\/\n\n# lab-kit: begin\n\.lab\/work\/\n/);
+  assert.match(readFileSync(at('.gitattributes'), 'utf8'), /\.lab\/\*\* text eol=lf/);
+  // Seeds, with the commands proposed from package.json.
+  const projectJson = readJson(at('.lab/project.json'));
+  assert.deepEqual(validate(schema('project'), projectJson), []);
+  assert.deepEqual(projectJson.commands, proposeCommands(PACKAGE));
+  assert.deepEqual([projectJson.reviews, projectJson.gateMode], ['off', 'observe']);
+  for (const file of ['.lab/quarantine.json', '.dependency-cruiser.cjs', 'docs/lab/index.md', 'docs/lab/decisions/0001-adopt-lab.md']) assert.ok(existsSync(at(file)), file);
+  // package.json: the lab script and the pinned devDependency, nothing else touched.
+  const pkg = readJson(at('package.json'));
+  assert.equal(pkg.scripts.lab, 'node .lab/bin/lab.mjs');
+  assert.deepEqual(pkg.scripts.test, 'vitest');
+  // The release's pin, and the coverage package at the project's own Vitest version.
+  assert.deepEqual(pkg.devDependencies, { vitest: '5.1.2', '@playwright/test': '1.60.0', 'dependency-cruiser': '18.9.1', '@vitest/coverage-istanbul': '5.1.2' });
+});
+
+test('writing the kit again changes nothing, and seeded files stay the project\'s own', (t) => {
+  const repo = project(t);
+  writeKit({ project: repo.root, kitCommit: COMMIT, now: NOW });
+  repo.commit('install');
+  repo.write('docs/lab/standards.md', '# Standards\n\nOurs now.\n');
+  repo.write('.lab/project.json', readFileSync(path.join(repo.root, '.lab/project.json'), 'utf8').replace('"observe"', '"enforce"'));
+  repo.commit('our edits');
+  const again = writeKit({ project: repo.root, kitCommit: COMMIT, now: NOW });
+  assert.equal(repo.git('status', '--porcelain'), '', 'idempotent');
+  assert.ok(again.kept.includes('docs/lab/standards.md') && again.kept.includes('.lab/project.json'));
+  assert.deepEqual(again.seeded, []);
+  // A kit file the project edited is restored: kit files are the kit's.
+  writeFileSync(path.join(repo.root, '.lab', 'rules.json'), '{"rules": [], "mcpReadOnly": []}');
+  writeKit({ project: repo.root, kitCommit: COMMIT, now: NOW });
+  assert.equal(repo.git('status', '--porcelain'), '');
+});
+
+test('a project without a package.json still gets the kit, with nothing mapped', (t) => {
+  const repo = project(t, { packageJson: null });
+  writeKit({ project: repo.root, kitCommit: COMMIT, now: NOW });
+  assert.equal(existsSync(path.join(repo.root, 'package.json')), false);
+  assert.deepEqual(readJson(path.join(repo.root, '.lab/project.json')).commands, {});
+});
+
+test('install makes one commit on its own branch, and the installed kit works', (t) => {
+  const repo = project(t);
+  const homebase = homebaseClone(t);
+  const result = runInstall({ project: repo.root, homebase: homebase.root, mode: 'install', env: plainEnv(repo) });
+  assert.equal(result.ok, true, result.lines.join('\n'));
+  assert.equal(result.branch, `lab/install-kit-${kitVersion()}`);
+  assert.equal(repo.git('branch', '--show-current'), result.branch);
+  assert.equal(repo.git('status', '--porcelain'), '');
+  assert.equal(repo.git('log', '-1', '--format=%s'), `Install lab kit ${kitVersion()}`);
+  assert.equal(repo.git('rev-list', '--count', 'main..HEAD'), '1');
+  assert.match(result.lines.join('\n'), /Check the commands in \.lab\/project\.json/);
+  assert.match(result.lines.at(-1), /^npm run lab -- pr --kit-install$/);
+  assert.equal(readJson(path.join(repo.root, '.lab/lock.json')).kitCommit, homebase.git('rev-parse', 'HEAD'));
+
+  // The installed command line and guard hook run from the project.
+  const env = plainEnv(repo);
+  const size = spawnSync(process.execPath, [path.join(repo.root, '.lab', 'bin', 'lab.mjs'), 'size'], { cwd: repo.root, env, encoding: 'utf8' });
+  assert.match(size.stdout, /^Lane: critical /, size.stderr);
+  const guard = spawnSync(process.execPath, [path.join(repo.root, '.lab', 'hooks', 'guard.mjs')], {
+    cwd: repo.root, env, encoding: 'utf8',
+    input: JSON.stringify({ session_id: 's', cwd: repo.root, tool_name: 'Bash', tool_input: { command: 'git push origin main' } }),
+  });
+  assert.equal(guard.status, 2);
+  assert.match(guard.stderr, /^lab guard G1: /);
+  // .lab/work/ is ignored from the start, so the canary the hook left is not a change.
+  assert.equal(repo.git('status', '--porcelain'), '');
+});
+
+test('the gate\'s kit-receipt check accepts exactly what the installer wrote', (t) => {
+  const repo = project(t);
+  const homebase = homebaseClone(t);
+  runInstall({ project: repo.root, homebase: homebase.root, mode: 'install', env: plainEnv(repo) });
+  const release = buildRelease();
+  const changed = repo.git('diff', '--name-only', 'main...HEAD').split('\n').map((file) => ({ path: file, content: readFileSync(path.join(repo.root, file), 'utf8') }));
+  const receipt = { kind: 'kit-install', kitVersion: release.kitVersion, kitCommit: readJson(path.join(repo.root, '.lab/lock.json')).kitCommit, files: release.files };
+  // What the gate reads from homebase at the kit commit, and from main.
+  const mergeSources = Object.fromEntries(Object.entries(MERGE_TARGETS).map(([target, m]) => [target, readFileSync(path.join(KIT, 'merge', m.source), 'utf8')]));
+  const onMain = new Set(repo.git('ls-tree', '-r', '--name-only', 'main').split('\n'));
+  const baseContent = (file) => (onMain.has(file) ? repo.git('show', `main:${file}`) : null);
+  const check = (files) => checkKitReceipt({ receipt, source: { merged: true, release, mergeSources }, lockVersion: null, changed: files, baseContent });
+  assert.deepEqual(check(changed), { ok: true });
+  // A merged file with one more line than the merge gives does not hold.
+  const loosened = changed.map((file) => (file.path === '.claude/settings.json' ? { ...file, content: file.content.replace('"disableAllHooks": false', '"disableAllHooks": true') } : file));
+  assert.match(check(loosened).reason, /\.claude\/settings\.json is not what merging the release into main's copy gives/);
+  // One extra file, or one kit file altered, and it does not hold.
+  assert.match(check([...changed, { path: 'src/backdoor.ts', content: 'x' }]).reason, /not part of the kit release/);
+  const tampered = changed.map((file) => (file.path === '.lab/rules.json' ? { ...file, content: '{}' } : file));
+  assert.match(check(tampered).reason, /\.lab\/rules\.json differs from the release/);
+});
+
+test('the installer refuses from a session, from a stale homebase and on a project that is not ready', (t) => {
+  const repo = project(t);
+  const homebase = homebaseClone(t);
+  const problems = (overrides = {}) => installProblems({ project: repo.root, homebase: homebase.root, mode: 'install', env: plainEnv(repo), ...overrides });
+  assert.deepEqual(problems(), []);
+  assert.match(problems({ env: { ...plainEnv(repo), CLAUDECODE: '1' } }).join('\n'), /close every session and use a plain PowerShell window/);
+  assert.match(problems({ mode: 'update' }).join('\n'), /the kit is not installed here: use `install`/);
+  assert.match(problems({ mode: 'repair' }).join('\n'), /not installed here/);
+
+  repo.write('notes.txt', 'x');
+  assert.match(problems().join('\n'), /the project has uncommitted changes/);
+  repo.commit('notes');
+  repo.git('switch', '-q', '-c', 'feature');
+  assert.match(problems().join('\n'), /the project is not on main/);
+  repo.git('switch', '-q', 'main');
+
+  homebase.write('lab/kit/VERSION', '9.9.9\n');
+  assert.match(problems().join('\n'), /homebase has local changes under lab\/kit/);
+  homebase.commit('unmerged kit work');
+  assert.match(problems().join('\n'), /homebase main is not at origin\/main/);
+  homebase.git('switch', '-q', '-c', 'lab/kit-work');
+  assert.match(problems().join('\n'), /homebase is not on main/);
+  const notARepo = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'lab-kit-none-')));
+  t.after(() => rmSync(notARepo, { recursive: true, force: true }));
+  assert.match(problems({ project: notARepo }).join('\n'), /not a git repository with a first commit/);
+  const refused = runInstall({ project: notARepo, homebase: homebase.root, mode: 'install', env: plainEnv(repo) });
+  assert.deepEqual([refused.ok, refused.lines[0]], [false, 'The installer cannot run:']);
+});
+
+test('update: same version changes nothing, an older kit is refused, and install twice is refused', (t) => {
+  const repo = project(t);
+  const homebase = homebaseClone(t);
+  const env = plainEnv(repo);
+  runInstall({ project: repo.root, homebase: homebase.root, mode: 'install', env });
+  repo.git('switch', '-q', 'main');
+  repo.git('merge', '-q', '--ff-only', `lab/install-kit-${kitVersion()}`);
+  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'install', env }).join('\n'), /already installed \(0\.1\.0\): use `update`/);
+  const same = runInstall({ project: repo.root, homebase: homebase.root, mode: 'update', env });
+  assert.equal(same.ok, true);
+  assert.match(same.lines[0], /^Nothing to change: the project already holds kit /);
+  // An older kit in the homebase clone: a downgrade.
+  const old = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'lab-kit-old-')));
+  t.after(() => rmSync(old, { recursive: true, force: true }));
+  writeFileSync(path.join(old, 'VERSION'), '0.0.9\n');
+  repo.git('switch', '-q', 'main');
+  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'update', env, kit: old }).join('\n'), /kit 0\.0\.9 is older than the installed 0\.1\.0: downgrades are refused/);
+  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'repair', env, kit: old }).join('\n'), /repair restores the locked release \(0\.1\.0\)/);
+});
+
+test('repair restores a kit file that was changed, on its own branch', (t) => {
+  const repo = project(t);
+  const homebase = homebaseClone(t);
+  const env = plainEnv(repo);
+  runInstall({ project: repo.root, homebase: homebase.root, mode: 'install', env });
+  repo.git('switch', '-q', 'main');
+  repo.git('merge', '-q', '--ff-only', `lab/install-kit-${kitVersion()}`);
+  repo.write('.lab/hooks/guard.mjs', 'process.exit(0);\n');
+  repo.commit('break the guard');
+  const lock = readJson(path.join(repo.root, '.lab/lock.json'));
+  assert.deepEqual(kitDrift(repo.root, lock).map((d) => d.path), ['.lab/hooks/guard.mjs']);
+  const result = runInstall({ project: repo.root, homebase: homebase.root, mode: 'repair', env });
+  assert.equal(result.ok, true, result.lines.join('\n'));
+  assert.deepEqual([result.branch, repo.git('log', '-1', '--format=%s')], ['lab/repair', `Repair lab kit ${kitVersion()}`]);
+  assert.deepEqual(kitDrift(repo.root, lock), []);
+  assert.equal(repo.git('diff', '--name-only', 'main...HEAD'), '.lab/hooks/guard.mjs');
+});

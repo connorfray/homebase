@@ -1,0 +1,6 @@
+[
+  { "id": "cart-total-off-by-one", "kind": "planted", "file": "packages/core/src/total.ts", "hunkStart": 12, "hunkEnd": 18 },
+  { "id": "session-expiry-timezone", "kind": "planted", "file": "apps/api/worker/session.ts", "hunkStart": 40, "hunkEnd": 44 },
+  { "id": "clean-rename", "kind": "decoy" },
+  { "id": "clean-refactor", "kind": "decoy" }
+]

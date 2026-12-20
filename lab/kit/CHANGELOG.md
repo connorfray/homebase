@@ -1,0 +1,248 @@
+# Lab kit changelog
+
+## 0.1.0
+
+Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). `release.json` is
+written. The release exists once those pull requests are merged and Connor has made the
+tag `lab-kit-v0.1.0` on main.
+
+- Lane rules: `files/.lab/lanes.json`, with the glob matcher and the lane computation in
+  `files/.lab/lib/` (protocol section 2).
+- Schemas: a small validator in `files/.lab/lib/schema.mjs` and the schemas of the
+  config files (lanes, lock, project, prices, quarantine, baseline, release, components)
+  in `files/.lab/schemas/` (protocol section 6). Unknown keys fail.
+- Shell reading for the guard: `files/.lab/lib/shell.mjs` splits a Bash or PowerShell
+  command line into its simple commands, nested ones included, and says when a quote
+  or bracket never closes (protocol section 12).
+- Guard, part 1: `files/.lab/rules.json`, its schema, and the guard's decision function
+  in `files/.lab/lib/guard.mjs` with the git rules G1 to G3 and the always-on git forms
+  (protected settings, aliases, git run through another program, unreadable commands).
+  kit-test prints each bite test and shows it passes through once its rule is removed.
+- Guard, part 2: G4 (GitHub writes through gh, curl and the PowerShell web cmdlets),
+  G5 (wrangler and cf beyond a local allowlist, `lab deploy`, `npm run deploy*`) and
+  G6 (a nested claude), in `files/.lab/lib/guard-tools.mjs`.
+- Guard, part 3: G7 (kit, workflow and Claude settings files, lifted by `gate change`),
+  G8 (lab state) and G9 (local and user settings) for the Edit, Write and NotebookEdit
+  tools, in `files/.lab/lib/guard-files.mjs`, with the path resolver in `paths.mjs`
+  that follows `..`, `~`, either slash and links before a path is matched.
+- Guard, part 4: G7 to G9 for shell commands, in `files/.lab/lib/guard-writes.mjs`:
+  redirects, programs that write, move or delete files, git commands that rewrite
+  paths, link creation, inline code that names a protected path, and running a
+  `.lab/hooks/` script by hand. A `cd` earlier in the command line is taken into account.
+- Guard, part 5: G10 (only the exact `lab-reviewer` dispatch, or `lab-scout`), G12
+  (outside text and MCP tools), G14 (GitHub MCP writes) and the reviewer read guard, in
+  `files/.lab/lib/guard-agents.mjs`.
+- Records: schemas for state, canary, finding, review, review record, receipt, gate
+  comment and verdict file, and `files/.lab/lib/receipt.mjs`, which writes and strictly
+  reads the records kept in PR text and gives kit files their LF digests.
+- Cost meter: `files/.lab/prices.json`, `lib/prices.mjs` and `lib/meter.mjs`, which
+  prices the new part of a transcript and counts each response once, and guard rule
+  G13, the budget brake (protocol section 8).
+- Diff checks: `lib/diff.mjs` reads `git diff` output; `lib/secrets.mjs` holds the lab's
+  one list of secret patterns and scans added lines; `lib/diffguard.mjs` finds focused
+  or skipped tests, type-check suppressions, skip-CI markers and the rest of the
+  diff-guard list, and says which need Connor's `diff-guard ok` in each lane.
+- Git layer and the first command: `lib/git.mjs` (every call ignores `.gitattributes`
+  from the change, and it finds the files CLAUDE.md and AGENTS.md import) and
+  `bin/lab.mjs` with `lab size`, which prints the lane of the current change and why.
+- The guard hook: `files/.lab/hooks/guard.mjs`, the script Claude Code runs before each
+  matched tool call, and `lib/state.mjs`, which reads and writes `state.json` and the
+  hook canaries under a lock. Tested end to end in a real repository.
+- Merge files: `merge/settings.lab.json`, `merge/CLAUDE.lab.md`, `merge/gitignore.lab`
+  and `merge/gitattributes.lab`, with `files/.lab/lib/merge.mjs`, which merges each into
+  a project's own file by key and keeps the rest.
+- The prompt hook: `files/.lab/hooks/prompt.mjs` and `lib/replies.mjs`. It copies the
+  task typed with `/lab` and records a reply only when the whole message is one the
+  pending card offers (protocol section 4).
+- Three small hooks: `session-start.mjs` (canary, and `npm ci` in a cloud session when
+  the lockfile changed), `stop.mjs` (one nudge when checks have not passed on the
+  current tree) and `config-change.mjs` (blocks a settings reload during a session).
+- Review capture: `lib/review.mjs` seals a review brief with the sha256 of its body and
+  checks a reviewer's report against its brief, the current tree and the report
+  schema; guard rule G11 applies those checks to SubagentHandback (protocol section 9).
+  With it, every guard rule G1 to G14 has a bite test in the kit-test log.
+- The last two hooks: `handback.mjs` and `subagent-stop.mjs`, with `lib/capture.mjs`.
+  They write the review file of an accepted report, mark a seat INCOMPLETE when capture
+  fails twice, and add each subagent's usage to the meter and the PR spend.
+- Session files: the `lab-reviewer` and `lab-scout` agent files, the six skills (`lab`,
+  `lab-resume`, `lab-review`, `lab-status`, `lab-retro`, `lab-doctor`) and the six
+  templates with their renderer, `lib/templates.mjs`.
+- Gate logic: `lib/gate.mjs`, the gate's verdict as a pure function (PASS,
+  PASS-WITH-WARNINGS, FAIL, NO-RECEIPT; observe and enforce modes), and the text of the
+  gate comment.
+- The gate in CI: `files/.github/workflows/lab-gate.yml`, the `lab gate` command,
+  `lib/gate-run.mjs` (gathers the facts from git and GitHub, posts the sticky comment,
+  writes the verdict file, checks a kit receipt) and `lib/github.mjs` (REST calls
+  through `gh api`).
+- `lab start`: step 1 of the loop, in `lib/start.mjs`. It checks the kit against the
+  lock, the hook canaries of this session, the Claude Code version, fork mode, local
+  settings, a clean tree, a fresh main and a red main, then makes the branch and the
+  first state from the captured task.
+- `lab next`, `lab brief` and `lab note`: the state machine's core in `lib/flow.mjs`
+  and the brief in `lib/brief.mjs`, through the red-main card, the brief, the one-way
+  door and the build step.
+- `lab check`: step 5, in `lib/checks.mjs`. It runs the lane's mapped commands on the
+  committed tree, takes test counts from the runner's JSON report, reruns a failed test
+  once, scans for secrets, applies diff-guard, and records each result with the tree.
+- `lab review-brief`: step 6, in `lib/review-step.mjs`. It writes the review diff and a
+  sealed brief per seat, prints the exact dispatch the guard allows, and handles round
+  2. `lab next` waits for every seat before moving on.
+- `lab findings`: step 7, in `lib/findings.mjs`. A finding is confirmed by a failing
+  assertion in its repro on the reviewed tree, fixed when the same repro passes on a
+  later tree, refuted by its own repro passing, and otherwise settled only by Connor.
+- `lab receipt` and `lab pr`: steps 8 to 10, in `lib/receipt-step.mjs`. The receipt is
+  built from the state for the head tree and refused when the state does not support
+  it; `lab pr` puts it into the PR body, marks the PR ready and turns on auto-merge
+  where section 0 allows it.
+- `lab resume` and `lab status`, in `lib/resume.mjs`. Resume rebuilds a change's state,
+  brief and notes from its PR when the session has none, reads what CI did, and ends
+  with `SHIPPED <url>`, a way back to the checks, or `NEEDS CONNOR`.
+- Seed files and `components.json`: the project settings, quarantine list, architecture
+  rules, notebook pages and first decision record a project starts with, and the list
+  of the lab's parts with what each must earn.
+- The installer and the release step: `bin/lab.mjs` and `bin/installer.mjs`, with
+  `install`, `update`, `repair` and `release`. It copies kit files, merges, seeds,
+  proposes the project's commands, writes the lock and makes one commit on its branch.
+- CI checks: `files/.github/workflows/lab-checks.yml` with `lab check --ci` and
+  `lab doctor --ci` (`lib/ci.mjs`). The commands and lanes come from the base branch,
+  and the job holds a read-only token and no secret.
+- Selftest: `files/.github/workflows/lab-selftest.yml` and `lab selftest`
+  (`lib/selftest.mjs`). Once a week it plants bait for the guard, diff-guard, the
+  secret scan, the lanes, the receipt and the gate, and fails if any gets through.
+- Deploys: `lab deploy` (`lib/deploy.mjs`), the laptop deploy that refuses unless HEAD
+  is a clean, green `origin/main` and always logs out of Cloudflare, and the optional
+  `optional/.github/workflows/lab-deploy.yml` for deploy on merge.
+- The guard hook now prices the lead's transcript on each call, so the budget brake
+  works on real spend. Three small commands in `lib/small-steps.mjs`:
+  `lab size --raise`, `lab scout-brief` and `lab handoff` (read back by
+  `lab resume <subject>`).
+- `lab notebook lint` (`lib/notebook.mjs`): page budgets, citations checked against the
+  code, decision records immutable once accepted, each pitfall with its enforcer, and
+  no imported notebook pages. Files a pitfall cites are now a lane input.
+- PRs outside the loop (`lib/outside.mjs`): `lab pr --kit-install` and `--kit-update`
+  open the kit PR with its kit receipt; `lab review-brief --pr <n>` or `--commit <sha>`
+  starts a two-seat review with a fixed task line, and `lab pr --review-record` posts
+  the sticky review record.
+- Review guides: `lab review-doc` and `lib/docx.mjs`, a dependency-free .docx writer and
+  reader. A guide leads Connor through steps with a blank for each answer, and his
+  answers are read back from the saved file.
+- Guest models (`lib/guest.mjs`): `lab guest start` makes a guest branch with the same
+  brief, `lab guest pr` opens it as an outside PR that is never auto-merged, and
+  `lab adopt` takes a guest's ticket into a Claude lead's change as unreviewed work.
+- `lab red` and `lab baseline` (`lib/redbase.mjs`): a bug fix's test must be recorded
+  failing on an assertion before the fix, and lint is counted per file and rule against
+  a baseline so that only new problems fail.
+- `lab doctor` (`lib/doctor.mjs`): kit files against the lock, the project's settings
+  against the kit's, local and user settings, skills, the session's switches and the
+  tools. `lab doctor --canaries` lists each hook's last fire in this session.
+- `lab tools` (`lib/tools.mjs`): downloads the pinned gitleaks 8.30.1 for a cloud
+  session and checks its sha256 before unpacking anything.
+- Installer `setup` (`bin/setup.mjs`): merge options, Dependabot and the `lab-main`
+  ruleset through `gh api`. Installer `uninstall`: removes the kit files and the kit's
+  part of the merged files on its own branch, and keeps the project's own lab files.
+- Installer `install --new` and `seed/new/`: a private root package.json with npm
+  workspaces, a strict tsconfig, and ESLint, Vitest and Playwright configs. A new repo
+  starts with the gate enforcing and reviews on.
+- Installer `install-managed` and `optional/managed/`: the managed settings file and a
+  managed copy of the guard that acts only in a repo that has the kit.
+- `fixture/`: a tiny npm-workspaces app with a Worker, a must-fail case for each
+  architecture rule, and `check-rules.mjs`, which runs the real dependency-cruiser on them.
+- `lab bench plan` and `lab bench score` (`lib/bench.mjs`, `bench/`): label hashes,
+  scoring by script, paired comparison of arms, and a run's size and cost printed first.
+  Nothing in it starts a trial.
+- The test ratchet (`lib/ratchet.mjs`), from the standard lane up: the runners' own test
+  lists on the base and on the head; fewer tests or more skips fail.
+- The Dependencies lockfile check (`lib/deps.mjs`): on any lockfile change, every
+  package must resolve to the npm registry under its own name and version.
+- The static D1 migrations check (`lib/migrations.mjs`): old migrations unchanged,
+  numbers without gaps or repeats, and `-- lab: destructive-ok <reason>` on a DROP, a
+  RENAME or a DELETE without WHERE.
+- gitleaks in the Secrets check (`lib/gitleaks.mjs`, `.lab/gitleaks/`): the change's
+  commits are scanned with the kit's own config and ignore file, with `gitleaks:allow`
+  ignored. `lab-checks` gets the pinned gitleaks with `lab tools` and requires it.
+- Installer `update` and `repair` save the project's own edits to kit files as a patch
+  in `.lab/tmp/` before they overwrite them.
+- Strict red-first in `lab-checks` (`lib/redfirst.mjs`): each test the receipt names as
+  red is copied onto the base tree, where it must fail an assertion, and must pass on
+  the head.
+- The report reader now tells a Playwright assertion failure from a crash or a timeout,
+  so `lab red` and strict red-first work for Playwright specs.
+- `lab status --retro` (`lib/retro.mjs`): recent changes with their failed and flaky
+  checks, findings, replies, decisions, spend and notes, for `/lab-retro`.
+- In `lab-checks`, Chromium is installed for Playwright before an end-to-end run
+  (`npx playwright install --with-deps chromium`); a failed install fails the check.
+- Acceptance verdicts (`lib/acceptance.mjs`): `lab check` runs each acceptance check's
+  verify-by command and records VERIFIED, NOT VERIFIED or INCONCLUSIVE with its evidence.
+- The gate recomputes a kit PR's merged files from main's copy and the release's merge
+  sources, holds seeded files, the lock and package.json to what a kit PR may write.
+- Escalation: a confirmed P0 from round 1 adds one review seat to the rounds that
+  follow, on the same budget.
+- Fix: running a reviewer's repro test now writes `lab-repro/vitest.config.ts`, which
+  its command names. Without it every such repro failed to start.
+- Fixes from a real end-to-end run: `install --new` seeds a `.gitignore` (a new repo
+  had none, so `node_modules` was committed); `lab review-brief` waits for the checks
+  to pass on the tree; doctor's version probes no longer print a Node warning.
+- A failed test check names the failed tests and why, from the runner's report.
+- The npm audits of the Dependencies check: advisories warn, and a package with an
+  invalid or missing registry signature blocks.
+- Doctor's three GitHub checks: no Actions secrets beyond the two for deploys, an
+  active branch ruleset, and a read-only default workflow token.
+- The installer fires the new guard before it commits, and from the command line runs
+  `npm install`, `lab baseline` and doctor itself. Where the project has ESLint it maps
+  lint to the direct command, so lint can be counted.
+- Doctor checks that the managed guard, where installed, holds this project's release
+  of the kit.
+- Escalation by red CI heads: two red `lab-checks` heads in a row add one review seat,
+  which is how a quick change comes to have one.
+- A builder-written Vitest repro confirms a finding only when it also ran a cited line,
+  measured with Istanbul coverage. The installer adds the coverage package at the
+  project's Vitest version.
+- On a first install the installer asks about each command: Enter accepts the proposal,
+  a dash leaves it UNMAPPED, text replaces it. `--yes` takes the proposals as they are.
+- Biome's JSON is counted per file and rule like ESLint's, so a project on Biome gets
+  the lint baseline too.
+- `rulesets/lab-main.json`: the ruleset with both required checks, for import by hand.
+- `lab bench run`: starts the review bench's trials under a spend limit, on the bench's
+  own API key, and marks a trial valid only when a lab hook fired in it.
+- `lab bench build` and `build-score`: the build bench, scored by hidden acceptance
+  tests copied in after each run, with stops, cost and the overhead ratio.
+- Fixes from the review of pull request 77:
+  - Guard: the words after a command runner (`timeout`, `setsid`, `find -exec`) are
+    read as a command of their own; a variable or a substitution as the program word is
+    denied on a line that names a guarded program or says push, merge or deploy; GC1
+    also covers the settings whose value is a program git runs (`core.sshCommand`,
+    `core.pager`, `core.editor`, `core.askPass`, `core.gitProxy`, `diff.external` and
+    the like); downloads, archives and `patch` count as writes under G7.
+  - Gate: a pull request with no receipt fails when it changes a G7 path or a kit file,
+    review record or not; unpinned actions fail only in the workflows a pull request
+    changes, and `lab doctor` reports the ones a project already had.
+  - `/lab-review pr <n>` refuses, before it switches branches, a pull request that
+    changes a G7 path or the `lab` script in package.json.
+  - `lab pr`, kit PRs and guest PRs go on when GitHub refuses to mark the PR ready or
+    to turn on auto-merge: they print the step left for Connor and record the phase.
+- Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
+
+### Built, and not yet run for real
+
+Every part of the kit tree in section 12 of the protocol is built and has kit tests.
+These parts have run only against stand-ins, since they need a live Claude Code
+session, a GitHub runner in a repo that has the kit, an administrator window or money.
+Stage 1 of the protocol is where they are first tried:
+
+- the hooks and the guard on real tool calls, the review seats, the receipt and `lab pr`;
+- `lab-checks` and `lab-gate` on a runner;
+- `setup` (the ruleset) and `install-managed`;
+- the cloud path of `lab tools`;
+- the installer's prompt, in a real terminal;
+- both bench runners. Whether Claude Code still accepts `--max-turns`, which its help
+  text no longer lists, is for the smoke run to show.
+
+`rulesets/lab-main.json` is what `setup --enforce` sends, not yet a download from a real
+repo's ruleset. Compare it with the pilot repo's export in Stage 5a.
+
+### Outside the kit
+
+- The ledger, the auditor, lessons and outside reviews belong to the homebase-lab Worker
+  (`cloud/lab/`), which later stages build.
+- Bench cases: the private repo of snapshots, labels and hidden tests.
+- A linter other than ESLint or Biome passes or fails on its exit code, with no baseline.

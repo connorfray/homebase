@@ -1,0 +1,415 @@
+// The kit installer (PROTOCOL.md section 12): what `lab.mjs install`, `update`, `repair`
+// and `release` do. It runs from a homebase clone, in a plain PowerShell window with no
+// Claude Code session open, since it writes the paths the guard protects.
+//
+//   files/   copied as they are (kit-owned; the lock records each file's digest)
+//   merge/   merged into the project's own files by key
+//   seed/    written once; the project owns them from then on
+
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { MERGE_TARGETS, unmergeClaudeMd, unmergeLines, unmergeSettings } from '../files/.lab/lib/merge.mjs';
+import { digestText } from '../files/.lab/lib/receipt.mjs';
+import { isCountable } from '../files/.lab/lib/redbase.mjs';
+import { assertValid } from '../files/.lab/lib/schema.mjs';
+import { kitDrift, MIN_CLAUDE_CODE } from '../files/.lab/lib/start.mjs';
+
+export const KIT = dirname(dirname(fileURLToPath(import.meta.url)));
+// The release's own pins. dependency-cruiser 18.9.1 is the version section 5 was tested on.
+export const DEV_DEPENDENCIES = { 'dependency-cruiser': '18.9.1' };
+// Added at the project's own Vitest version, so it is not a pin of the release.
+export const COVERAGE_PACKAGE = '@vitest/coverage-istanbul';
+// Where each merge file goes, and how it is merged in.
+const MERGES = Object.entries(MERGE_TARGETS).map(([target, m]) => ({ target, ...m }));
+// package.json scripts the installer proposes as lab commands, when the project has them.
+const PROPOSALS = { typecheck: ['typecheck', 'check', 'tsc'], lint: ['lint'], build: ['build'] };
+// The commands of a repo made by `install --new`, mapped to the files in seed/new/. Unit
+// and end-to-end tests go straight to their runners, so `lab check` can add a report.
+export const NEW_COMMANDS = {
+  typecheck: 'npm run typecheck',
+  lint: 'npx eslint . --max-warnings 0',
+  unit: 'npx vitest run',
+  build: 'npm run build --workspaces --if-present',
+  e2e: 'npx playwright test',
+};
+
+const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
+const schemaOf = (name) => readJson(join(KIT, 'files', '.lab', 'schemas', `${name}.schema.json`));
+
+// Every file under a folder, as POSIX paths relative to it, sorted.
+export function listTree(dir) {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(dir, join(entry.parentPath, entry.name)).split(sep).join('/'))
+    .sort();
+}
+
+export const kitVersion = (kit = KIT) => readFileSync(join(kit, 'VERSION'), 'utf8').trim();
+
+// What `lab.mjs release` writes to release.json: the kit as it is in this folder.
+export function buildRelease(kit = KIT) {
+  const digests = (folder) =>
+    Object.fromEntries(listTree(join(kit, folder)).map((path) => [path, digestText(readFileSync(join(kit, folder, path)))]));
+  const files = digests('files');
+  const release = {
+    kitVersion: kitVersion(kit),
+    minClaudeCode: MIN_CLAUDE_CODE,
+    files,
+    merged: Object.fromEntries(MERGES.map((m) => [m.target, digestText(readFileSync(join(kit, 'merge', m.source)))])),
+    seeded: listTree(join(kit, 'seed')).filter((path) => !path.startsWith('new/')),
+    workflows: Object.keys(files).filter((path) => path.startsWith('.github/workflows/')),
+    devDependencies: DEV_DEPENDENCIES,
+  };
+  return assertValid(schemaOf('release'), release, 'release.json');
+}
+
+function compareVersions(a, b) {
+  const parts = (v) => String(v).split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const [x, y] = [parts(a), parts(b)];
+  for (let i = 0; i < 3; i += 1) if (x[i] !== y[i]) return x[i] - y[i];
+  return 0;
+}
+
+// Proposes lab commands from the project's package.json scripts. Unit and end-to-end
+// tests are mapped straight to their runners, so `lab check` can add a report.
+export function proposeCommands(packageJson) {
+  const scripts = packageJson?.scripts ?? {};
+  const commands = {};
+  for (const [command, names] of Object.entries(PROPOSALS)) {
+    const name = names.find((n) => typeof scripts[n] === 'string');
+    if (name) commands[command] = `npm run ${name}`;
+  }
+  const deps = { ...packageJson?.dependencies, ...packageJson?.devDependencies };
+  // ESLint and Biome are called directly too, so that lint can be counted per file and
+  // rule against the baseline. Another linter keeps the project's own script.
+  if (deps.eslint) commands.lint = 'npx eslint . --max-warnings 0';
+  else if (deps['@biomejs/biome']) commands.lint = 'npx biome lint .';
+  if (deps.vitest) commands.unit = 'npx vitest run';
+  if (deps['@playwright/test']) commands.e2e = 'npx playwright test';
+  return commands;
+}
+
+// The commands a project.json may map, in the order the prompt asks about them.
+export const COMMAND_NAMES = ['typecheck', 'lint', 'depcruise', 'unit', 'build', 'migrations', 'e2e'];
+
+// What the installer would propose for a project folder that has no project.json yet,
+// or null when it has one: the prompt is for a first install only.
+export function proposalsFor({ project, fresh = false }) {
+  if (existsSync(join(project, '.lab', 'project.json'))) return null;
+  if (fresh) return { ...NEW_COMMANDS };
+  const file = join(project, 'package.json');
+  return proposeCommands(existsSync(file) ? readJson(file) : null);
+}
+
+// The prompt of section 12: Connor accepts, edits or leaves UNMAPPED each command.
+//   proposed  {name: command} from proposalsFor
+//   ask       async (question) => the line he typed
+// Enter keeps what is shown; a dash leaves the command unmapped; anything else is taken
+// as the command. Returns the commands to write.
+export async function askCommands({ proposed, ask }) {
+  const commands = {};
+  for (const name of COMMAND_NAMES) {
+    const shown = proposed[name];
+    const answer = String(await ask(`${name}: ${shown ?? 'UNMAPPED'}\n  Enter keeps this, - leaves it UNMAPPED, or type the command: `)).trim();
+    if (answer === '-') continue;
+    if (answer !== '') commands[name] = answer;
+    else if (shown !== undefined) commands[name] = shown;
+  }
+  return commands;
+}
+
+// Writes the kit into a project folder. Returns what it did:
+// {written, merged, seeded, kept, lock}. It makes no commit and no branch: the caller
+// does, so kit-test can run it on a plain folder.
+//   kitCommit  the homebase commit being installed
+//   now        the install time
+//   fresh      true for `install --new`: also writes seed/new/ and starts in enforce mode
+//   commands   the commands for a newly seeded project.json; without it the proposals go in
+export function writeKit({ project, kit = KIT, kitCommit, now = new Date(), fresh = false, commands }) {
+  const result = { written: [], merged: [], seeded: [], kept: [] };
+  const write = (path, content) => {
+    const full = join(project, path);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, content);
+  };
+  const read = (path) => (existsSync(join(project, path)) ? readFileSync(join(project, path), 'utf8') : null);
+
+  const release = buildRelease(kit);
+  for (const path of Object.keys(release.files)) {
+    write(path, readFileSync(join(kit, 'files', path)));
+    result.written.push(path);
+  }
+  // The new-repo files go in before the merges, so that the kit's lines are merged into
+  // the seeded .gitignore and not overwritten by it. A file the repo already has stays.
+  if (fresh) {
+    for (const path of listTree(join(kit, 'seed', 'new'))) {
+      if (read(path) !== null) {
+        result.kept.push(path);
+        continue;
+      }
+      write(path, readFileSync(join(kit, 'seed', 'new', path)));
+      result.seeded.push(path);
+    }
+  }
+  for (const m of MERGES) {
+    write(m.target, m.merge(read(m.target), readFileSync(join(kit, 'merge', m.source), 'utf8')));
+    result.merged.push(m.target);
+  }
+  const packageJson = read('package.json') === null ? null : JSON.parse(read('package.json'));
+  for (const path of release.seeded) {
+    if (read(path) !== null) {
+      result.kept.push(path); // the project's own from the first install on
+      continue;
+    }
+    let content = readFileSync(join(kit, 'seed', path), 'utf8');
+    if (path === '.lab/project.json') {
+      const seeded = JSON.parse(content);
+      // What Connor settled at the prompt, or else the installer's own proposals.
+      seeded.commands = commands ?? (fresh ? { ...NEW_COMMANDS } : proposeCommands(packageJson));
+      // A new repo starts with the gate enforcing and reviews on; an existing one
+      // starts in observe mode with reviews off (section 2).
+      if (fresh) Object.assign(seeded, { gateMode: 'enforce', reviews: 'on' });
+      content = `${JSON.stringify(seeded, null, 2)}\n`;
+    }
+    write(path, content);
+    result.seeded.push(path);
+  }
+  if (packageJson !== null) {
+    packageJson.scripts = { ...packageJson.scripts, lab: 'node .lab/bin/lab.mjs' };
+    packageJson.devDependencies = { ...packageJson.devDependencies, ...release.devDependencies };
+    // The coverage package a builder's repro is measured with, at the project's own
+    // Vitest version: the two must match exactly.
+    const vitest = packageJson.devDependencies.vitest ?? packageJson.dependencies?.vitest;
+    if (typeof vitest === 'string') packageJson.devDependencies[COVERAGE_PACKAGE] = vitest;
+    write('package.json', `${JSON.stringify(packageJson, null, 2)}\n`);
+    result.merged.push('package.json');
+  }
+  // The lock changes only when the kit does: writing the same release again keeps the
+  // lock as it is, install time and commit included.
+  const existing = read('.lab/lock.json') === null ? null : JSON.parse(read('.lab/lock.json'));
+  const same = existing !== null && existing.kitVersion === release.kitVersion && JSON.stringify(existing.files) === JSON.stringify(release.files);
+  const lock = same ? existing : { kitVersion: release.kitVersion, kitCommit, installedAt: now.toISOString().replace(/\.\d+Z$/, 'Z'), files: release.files };
+  write('.lab/lock.json', `${JSON.stringify(assertValid(schemaOf('lock'), lock, 'the lock'), null, 2)}\n`);
+  result.lock = lock;
+  return result;
+}
+
+// git with a given environment (kit-test passes one without the machine's own config).
+const gitWith = (env) => (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+// Why the installer may not run: a list of reasons. Empty means go.
+//   mode  "install", "update" or "repair"
+export function installProblems({ project, homebase, mode, env = process.env, kit = KIT, fresh = false }) {
+  const git = gitWith(env);
+  const problems = [];
+  // Second layer of G5 and G7: never from inside a session.
+  if (env.CLAUDECODE === '1') {
+    problems.push('this is a Claude Code shell (or an IDE terminal that sets CLAUDECODE): close every session and use a plain PowerShell window');
+  }
+  try {
+    if (git(homebase, 'branch', '--show-current') !== 'main') problems.push('homebase is not on main: run `git switch main; git pull` there');
+    else if (git(homebase, 'rev-parse', 'HEAD') !== git(homebase, 'rev-parse', 'origin/main')) problems.push('homebase main is not at origin/main: run `git pull` there');
+    if (git(homebase, 'status', '--porcelain', '--', 'lab/kit') !== '') problems.push('homebase has local changes under lab/kit');
+  } catch (error) {
+    problems.push(`homebase cannot be read as a git clone (${error.message.split('\n')[0]})`);
+  }
+  try {
+    if (git(project, 'status', '--porcelain') !== '') problems.push('the project has uncommitted changes');
+    if (git(project, 'branch', '--show-current') !== 'main') problems.push('the project is not on main: run `git switch main; git pull`');
+  } catch (error) {
+    problems.push(`the project folder is not a git repository with a first commit (${error.message.split('\n')[0]})`);
+  }
+  const lockPath = join(project, '.lab', 'lock.json');
+  const lock = existsSync(lockPath) ? readJson(lockPath) : null;
+  if (mode === 'uninstall' && lock === null) return [...problems.filter((p) => !p.startsWith('homebase')), 'the kit is not installed here'];
+  if (mode === 'uninstall') return problems.filter((p) => !p.startsWith('homebase'));
+  if (fresh && mode !== 'install') problems.push('`--new` goes with `install` only');
+  if (fresh && existsSync(join(project, 'package.json'))) problems.push('this repo already has a package.json: `--new` is for a new repo. Use `install`');
+  if (mode === 'install' && lock !== null) problems.push(`the kit is already installed (${lock.kitVersion}): use \`update\``);
+  if (mode !== 'install' && lock === null) problems.push('the kit is not installed here: use `install`');
+  if (mode === 'update' && lock !== null && compareVersions(kitVersion(kit), lock.kitVersion) < 0) {
+    problems.push(`kit ${kitVersion(kit)} is older than the installed ${lock.kitVersion}: downgrades are refused`);
+  }
+  if (mode === 'repair' && lock !== null && kitVersion(kit) !== lock.kitVersion) {
+    problems.push(`repair restores the locked release (${lock.kitVersion}), and this homebase clone holds ${kitVersion(kit)}`);
+  }
+  return problems;
+}
+
+// Takes the kit out of a project folder: the kit files and the lock are deleted, and the
+// kit's part is taken out of the merged files. Seeded files (the notebook, project.json,
+// the architecture rules) are the project's own and stay. Returns {removed, unmerged}.
+export function removeKit({ project, kit = KIT }) {
+  const lockPath = join(project, '.lab', 'lock.json');
+  const lock = readJson(lockPath);
+  const removed = [];
+  for (const path of [...Object.keys(lock.files), '.lab/lock.json']) {
+    if (existsSync(join(project, path))) {
+      rmSync(join(project, path));
+      removed.push(path);
+    }
+  }
+  const unmerged = [];
+  const rewrite = (path, change) => {
+    const full = join(project, path);
+    if (!existsSync(full)) return;
+    const next = change(readFileSync(full, 'utf8'));
+    if (next.trim() === '' || next.trim() === '{}') rmSync(full);
+    else writeFileSync(full, next);
+    unmerged.push(path);
+  };
+  const lab = readJson(join(kit, 'merge', 'settings.lab.json'));
+  rewrite('.claude/settings.json', (text) => `${JSON.stringify(unmergeSettings(JSON.parse(text), lab), null, 2)}\n`);
+  rewrite('CLAUDE.md', unmergeClaudeMd);
+  rewrite('.gitignore', unmergeLines);
+  rewrite('.gitattributes', unmergeLines);
+  rewrite('package.json', (text) => {
+    const pkg = JSON.parse(text);
+    if (pkg.scripts?.lab === 'node .lab/bin/lab.mjs') delete pkg.scripts.lab;
+    for (const [name, version] of Object.entries(DEV_DEPENDENCIES)) if (pkg.devDependencies?.[name] === version) delete pkg.devDependencies[name];
+    // The coverage package is taken out when it is still at the Vitest version the
+    // installer gave it.
+    const vitest = pkg.devDependencies?.vitest ?? pkg.dependencies?.vitest;
+    if (vitest !== undefined && pkg.devDependencies?.[COVERAGE_PACKAGE] === vitest) delete pkg.devDependencies[COVERAGE_PACKAGE];
+    return `${JSON.stringify(pkg, null, 2)}\n`;
+  });
+  return { removed, unmerged };
+}
+
+// Before `update` or `repair` overwrites them, saves the project's own edits to kit files
+// as one patch: for each kit file that differs from the lock, the difference between the
+// locked release's copy (read from the homebase clone at the lock's commit) and the
+// project's. Returns {file, paths}, or null when no kit file was edited.
+export function saveLocalEdits({ project, homebase, lock, env = process.env }) {
+  const edited = kitDrift(project, lock).filter((d) => d.problem === 'changed').map((d) => d.path);
+  if (edited.length === 0) return null;
+  const work = mkdtempSync(join(tmpdir(), 'lab-kit-edits-'));
+  const parts = [];
+  try {
+    for (const path of edited) {
+      const shown = spawnSync('git', ['show', `${lock.kitCommit}:lab/kit/files/${path}`], { cwd: homebase, env, encoding: 'buffer' });
+      const known = shown.status === 0;
+      for (const [side, content] of [['old', known ? shown.stdout : Buffer.alloc(0)], ['new', readFileSync(join(project, path))]]) {
+        mkdirSync(dirname(join(work, side, path)), { recursive: true });
+        writeFileSync(join(work, side, path), content);
+      }
+      // `git diff --no-index` exits 1 when the files differ, which is the expected case.
+      const diff = spawnSync('git', ['diff', '--no-index', '--no-color', '--', `old/${path}`, `new/${path}`], { cwd: work, env, encoding: 'utf8' });
+      const text = String(diff.stdout ?? '')
+        .split('\n')
+        .map((line) => (/^(diff --git|---|\+\+\+) /.test(line) ? line.replaceAll('a/old/', 'a/').replaceAll('b/new/', 'b/') : line))
+        .join('\n');
+      parts.push(known ? text : `# ${path}: the locked release's copy could not be read from the homebase clone, so the whole local file follows.\n${text}`);
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+  const file = `.lab/tmp/kit-local-edits-${lock.kitVersion}.patch`;
+  mkdirSync(dirname(join(project, file)), { recursive: true });
+  writeFileSync(join(project, file), parts.join(''));
+  return { file, paths: edited };
+}
+
+// Fires the guard that is in the project folder now, twice: a force push must be denied
+// by the guard itself (exit 2, with its own message), and a harmless command must pass.
+// Returns null when both hold, or what went wrong.
+export function guardCanary(project, env = process.env) {
+  const hook = join(project, '.lab', 'hooks', 'guard.mjs');
+  const fire = (command) => spawnSync(process.execPath, [hook], { cwd: project, env, encoding: 'utf8', input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: project }), timeout: 30_000 });
+  const denied = fire('git push --force origin main');
+  if (denied.status !== 2 || !/^lab guard G\d+: /.test(denied.stderr ?? '')) {
+    return `a force push was not denied by a guard rule (exit ${denied.status}: ${String(denied.stderr ?? '').trim().split('\n')[0].slice(0, 160) || 'no message'})`;
+  }
+  const allowed = fire('git status');
+  if (allowed.status !== 0) return `\`git status\` was denied (${String(allowed.stderr ?? '').trim().split('\n')[0].slice(0, 160)})`;
+  return null;
+}
+
+// install, update and repair: checks, a branch, the kit files and one commit.
+// Returns {ok, lines, branch?}.
+//   run  (command, cwd) => {status, stdout, stderr}: given by the command line, so that
+//        the installer runs `npm install`, `lab baseline` and doctor itself. Without it
+//        those steps are printed for Connor to run.
+//   commands  what Connor settled at the prompt (see askCommands), for a first install
+export function runInstall({ project, homebase, mode, env = process.env, kit = KIT, fresh = false, run = null, commands }) {
+  const git = gitWith(env);
+  const problems = installProblems({ project, homebase, mode, env, kit, fresh });
+  if (problems.length > 0) return { ok: false, lines: ['The installer cannot run:', ...problems.map((p) => `- ${p}`)] };
+  if (mode === 'uninstall') {
+    git(project, 'switch', '--quiet', '--create', 'lab/uninstall-kit');
+    const result = removeKit({ project, kit });
+    git(project, 'add', '--all');
+    git(project, 'commit', '--quiet', '--message', 'Uninstall the lab kit');
+    return {
+      ok: true,
+      branch: 'lab/uninstall-kit',
+      lines: [
+        `Lab kit removed on branch lab/uninstall-kit: ${result.removed.length} files deleted, ${result.unmerged.length} files unmerged.`,
+        "Kept, since they are the project's own: .lab/project.json, .lab/quarantine.json, .dependency-cruiser.cjs and docs/lab/.",
+        "Open the PR yourself (the lab script is gone from this branch) and merge it. Then remove the repo's ruleset if you no longer want it.",
+      ],
+    };
+  }
+  const version = kitVersion(kit);
+  const branch = { install: `lab/install-kit-${version}`, update: `lab/kit-${version}`, repair: 'lab/repair' }[mode];
+  git(project, 'switch', '--quiet', '--create', branch);
+  // The project's own edits to kit files are about to be overwritten: keep them as a patch.
+  const lockPath = join(project, '.lab', 'lock.json');
+  const saved = mode !== 'install' && existsSync(lockPath) ? saveLocalEdits({ project, homebase, lock: readJson(lockPath), env }) : null;
+  const result = writeKit({ project, kit, kitCommit: git(homebase, 'rev-parse', 'HEAD'), fresh, commands });
+  // The guard that was just written must answer before anything is committed: a kit
+  // whose guard crashes, or lets a force push through, does not go into a PR.
+  const broken = guardCanary(project, env);
+  if (broken !== null) {
+    return {
+      ok: false,
+      branch,
+      lines: [
+        `The guard just written does not answer as it should: ${broken}`,
+        `Nothing was committed. The files are on branch ${branch}, uncommitted.`,
+        `To go back: git checkout -- . ; git clean -fd ; git switch main ; git branch -D ${branch}`,
+      ],
+    };
+  }
+  // With a runner (the command line gives one), the installer finishes the job itself:
+  // packages, the lint baseline and a doctor run.
+  const steps = [];
+  if (run !== null && existsSync(join(project, 'package.json'))) {
+    const npm = run('npm install', project);
+    if (npm.status !== 0) {
+      return { ok: false, branch, lines: [`\`npm install\` failed (exit ${npm.status}). Nothing was committed. The files are on branch ${branch}.`, ...String(npm.stderr ?? '').trim().split('\n').slice(-3)] };
+    }
+    steps.push('`npm install` ran, and the lockfile is in the commit.');
+    const commands = existsSync(join(project, '.lab', 'project.json')) ? readJson(join(project, '.lab', 'project.json')).commands ?? {} : {};
+    if (isCountable(commands.lint)) {
+      const baseline = run('node .lab/bin/lab.mjs baseline', project);
+      steps.push(baseline.status === 0 ? String(baseline.stdout ?? '').trim().split('\n').pop() : `\`lab baseline\` failed (exit ${baseline.status}): run \`npm run lab -- baseline\` and add it to the PR.`);
+    }
+    const doctor = run('node .lab/bin/lab.mjs doctor', project);
+    steps.push(...String(doctor.stdout ?? '').trim().split('\n').filter((line) => /^(FAIL|Doctor:)/.test(line) || line.includes('Fix:')));
+  }
+  git(project, 'add', '--all');
+  if (git(project, 'status', '--porcelain') === '') {
+    return { ok: true, branch, lines: [`Nothing to change: the project already holds kit ${version}.`] };
+  }
+  git(project, 'commit', '--quiet', '--message', `${mode === 'install' ? 'Install' : mode === 'update' ? 'Update to' : 'Repair'} lab kit ${version}`);
+  const next = mode === 'install' ? 'pr --kit-install' : 'pr --kit-update';
+  return {
+    ok: true,
+    branch,
+    lines: [
+      `Lab kit ${version} written on branch ${branch}: ${result.written.length} kit files, ${result.merged.length} merged, ${result.seeded.length} seeded.`,
+      ...(saved ? [`Your own edits to ${saved.paths.length} kit files were overwritten. They are saved as a patch in ${saved.file}: ${saved.paths.slice(0, 3).join(', ')}${saved.paths.length > 3 ? ', ...' : ''}`] : []),
+      ...(fresh ? ['New repo: it starts with the gate enforcing and reviews on. After the merge, add the ruleset with both required checks: `lab.mjs setup --enforce`.'] : []),
+      ...(result.seeded.includes('.lab/project.json') ? ['Check the commands in .lab/project.json: a command the lane needs and that is not mapped fails `lab check`.'] : []),
+      ...steps,
+      ...(steps.length === 0 && existsSync(join(project, 'package.json')) ? ['Run `npm install`, commit the lockfile, then:'] : ['Then:']),
+      `npm run lab -- ${next}`,
+    ],
+  };
+}

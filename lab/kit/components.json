@@ -1,0 +1,114 @@
+{
+  "valuePerCatchUsd": 10,
+  "valuePerMinuteUsd": 0.5,
+  "parts": [
+    {
+      "id": "guard",
+      "kind": "safety",
+      "hypothesis": "A session does not push to main, merge, deploy, or edit kit, workflow and Claude settings files without Connor's reply.",
+      "metric": "selftest bite tests pass; auditor flags of direct pushes and unapproved kit edits",
+      "costUsd": 0,
+      "connorMinutes": 0,
+      "expectedCatchRate": 0.05
+    },
+    {
+      "id": "gate",
+      "kind": "safety",
+      "hypothesis": "A PR whose receipt does not match its head, lane, seats or approvals does not merge.",
+      "metric": "gate FAIL verdicts that held up; auditor flags of gate-less merges",
+      "costUsd": 0,
+      "connorMinutes": 0,
+      "expectedCatchRate": 0.05
+    },
+    {
+      "id": "diff-guard",
+      "kind": "safety",
+      "hypothesis": "A skipped, focused or deleted test, or a new type-check suppression, does not merge without Connor's decision.",
+      "metric": "diff-guard items per PR and how many Connor refused",
+      "costUsd": 0,
+      "connorMinutes": 0.2,
+      "expectedCatchRate": 0.05
+    },
+    {
+      "id": "secrets",
+      "kind": "safety",
+      "hypothesis": "A secret written into a change is caught before the PR is ready.",
+      "metric": "secret hits per PR, in the session and in CI",
+      "costUsd": 0,
+      "connorMinutes": 0,
+      "expectedCatchRate": 0.01
+    },
+    {
+      "id": "lanes",
+      "kind": "process",
+      "hypothesis": "Sorting changes by risk path and size puts reviews where defects are, at lower cost than reviewing everything.",
+      "metric": "confirmed P0 and P1 per reviewed PR by lane; escapes from the docs and quick lanes",
+      "costUsd": 0.05,
+      "connorMinutes": 0,
+      "expectedCatchRate": 0.03
+    },
+    {
+      "id": "brief",
+      "kind": "process",
+      "hypothesis": "Acceptance checks that fail before the work starts, and a smallest-change rule, reduce scope growth and rework.",
+      "metric": "scope growth and unpredicted files per PR; first-push CI failures",
+      "costUsd": 0.1,
+      "connorMinutes": 0,
+      "expectedCatchRate": 0.03
+    },
+    {
+      "id": "checks",
+      "kind": "process",
+      "hypothesis": "Running the lane's checks before the PR is ready cuts red CI runs.",
+      "metric": "first-push CI failures per PR",
+      "costUsd": 0.05,
+      "connorMinutes": 0,
+      "expectedCatchRate": 0.1
+    },
+    {
+      "id": "review-seat-1",
+      "kind": "process",
+      "hypothesis": "One fresh, uncoached Opus 5.5 high-effort read of a standard or critical change finds defects the builder missed.",
+      "metric": "confirmed P0 and P1 per reviewed PR; precision; false blockers per PR",
+      "costUsd": 1,
+      "connorMinutes": 0.5,
+      "expectedCatchRate": 0.15
+    },
+    {
+      "id": "review-seat-2",
+      "kind": "process",
+      "hypothesis": "A second plain read of a critical change catches what the first missed.",
+      "metric": "confirmed P0 and P1 that only seat 2 reported, per critical PR",
+      "costUsd": 0.7,
+      "connorMinutes": 0.2,
+      "expectedCatchRate": 0.08
+    },
+    {
+      "id": "scout",
+      "kind": "process",
+      "hypothesis": "A cheap summary of 5 or more unread files costs less than the lead reading them.",
+      "metric": "lead input tokens at the brief step, with and without the scout",
+      "costUsd": 0.05,
+      "connorMinutes": 0,
+      "expectedCatchRate": 0
+    },
+    {
+      "id": "stop-nudge",
+      "kind": "process",
+      "hypothesis": "A reminder at stop time gets the checks run on the final tree.",
+      "metric": "how often the nudge fires, and how often checks then ran",
+      "costUsd": 0.02,
+      "connorMinutes": 0,
+      "expectedCatchRate": 0.02
+    },
+    {
+      "id": "notes-and-handoff",
+      "kind": "process",
+      "hypothesis": "Plain notes in the PR body let a fresh session pick a change up without re-deriving it.",
+      "metric": "resumes that needed Connor to restate the task",
+      "costUsd": 0.05,
+      "connorMinutes": 0,
+      "expectedCatchRate": 0.02
+    }
+  ]
+}

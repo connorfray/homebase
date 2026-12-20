@@ -1,0 +1,48 @@
+{
+  "title": ".lab/baseline.json: failures on main when the baseline was taken",
+  "type": "object",
+  "properties": {
+    "mainSha": {
+      "$ref": "#/$defs/sha"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "rule": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "check",
+          "file",
+          "rule",
+          "count"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "mainSha",
+    "entries"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    }
+  }
+}

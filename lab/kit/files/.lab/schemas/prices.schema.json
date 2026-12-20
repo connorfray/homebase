@@ -1,0 +1,56 @@
+{
+  "title": ".lab/prices.json: list prices for the cost meter",
+  "type": "object",
+  "properties": {
+    "asOf": {
+      "$ref": "#/$defs/iso"
+    },
+    "models": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "inPerM": {
+            "type": "number",
+            "minimum": 0
+          },
+          "outPerM": {
+            "type": "number",
+            "minimum": 0
+          },
+          "cacheRead": {
+            "type": "number",
+            "minimum": 0
+          },
+          "cacheWrite5m": {
+            "type": "number",
+            "minimum": 0
+          },
+          "cacheWrite1h": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "inPerM",
+          "outPerM",
+          "cacheRead",
+          "cacheWrite5m",
+          "cacheWrite1h"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "asOf",
+    "models"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "iso": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    }
+  }
+}

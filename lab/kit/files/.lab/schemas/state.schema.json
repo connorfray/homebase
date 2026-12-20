@@ -1,0 +1,434 @@
+{
+  "title": ".lab/work/<branch>/state.json: one change in progress, written only by scripts and hooks",
+  "type": "object",
+  "properties": {
+    "base": {
+      "$ref": "#/$defs/sha"
+    },
+    "phase": {
+      "type": "string"
+    },
+    "lane": {
+      "type": "object",
+      "properties": {
+        "predicted": {
+          "$ref": "#/$defs/lane"
+        },
+        "computed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/lane"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "labeled": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/lane"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "raised": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/lane"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "effective": {
+          "$ref": "#/$defs/lane"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "predicted",
+        "computed",
+        "labeled",
+        "raised",
+        "effective",
+        "reasons"
+      ],
+      "additionalProperties": false
+    },
+    "task": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "promptSha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "text",
+        "promptSha256"
+      ],
+      "additionalProperties": false
+    },
+    "pendingCard": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "replies": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "replies"
+      ],
+      "additionalProperties": false
+    },
+    "approvals": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/approval"
+      }
+    },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/decision"
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/check"
+      }
+    },
+    "acceptance": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/acceptance"
+      }
+    },
+    "reviews": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/reviewSeat"
+      }
+    },
+    "meter": {
+      "type": "object",
+      "properties": {
+        "tokens": {
+          "$ref": "#/$defs/tokens"
+        },
+        "costUsdEst": {
+          "type": "number",
+          "minimum": 0
+        },
+        "reliable": {
+          "type": "boolean"
+        },
+        "contextPeak": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "transcripts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "sessionId": {
+                "type": "string"
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "lastMessageId": {
+                "type": "string"
+              },
+              "costUsd": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "sessionId",
+              "offset",
+              "costUsd"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "reliable",
+        "contextPeak",
+        "transcripts"
+      ],
+      "additionalProperties": false
+    },
+    "budget": {
+      "type": "object",
+      "properties": {
+        "ceilingUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "prSpendUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "raisesUsd": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": 0
+          }
+        }
+      },
+      "required": [
+        "ceilingUsd",
+        "prSpendUsd",
+        "raisesUsd"
+      ],
+      "additionalProperties": false
+    },
+    "canaries": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/iso"
+      }
+    },
+    "outsideText": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "base",
+    "phase",
+    "lane",
+    "task",
+    "approvals",
+    "decisions",
+    "checks",
+    "acceptance",
+    "reviews",
+    "meter",
+    "budget",
+    "canaries",
+    "outsideText"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "lane": {
+      "enum": [
+        "docs",
+        "quick",
+        "standard",
+        "critical"
+      ]
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "approval": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "promptSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "at": {
+          "$ref": "#/$defs/iso"
+        }
+      },
+      "required": [
+        "kind",
+        "value",
+        "promptSha256",
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    "iso": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "decision": {
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "string"
+        },
+        "choice": {
+          "type": "string"
+        },
+        "class": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "choice",
+        "class",
+        "by"
+      ],
+      "additionalProperties": false
+    },
+    "check": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "cmd": {
+          "type": "string"
+        },
+        "failKind": {
+          "type": "string"
+        },
+        "exit": {
+          "type": "integer"
+        },
+        "testsRun": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tree": {
+          "$ref": "#/$defs/sha"
+        },
+        "flaky": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "cmd",
+        "failKind",
+        "exit",
+        "testsRun",
+        "skipped",
+        "tree",
+        "flaky"
+      ],
+      "additionalProperties": false
+    },
+    "acceptance": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "VERIFIED",
+            "NOT VERIFIED",
+            "INCONCLUSIVE"
+          ]
+        },
+        "evidence": {
+          "enum": [
+            "live run",
+            "test",
+            "type check",
+            "none"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "verdict",
+        "evidence"
+      ],
+      "additionalProperties": false
+    },
+    "reviewSeat": {
+      "type": "object",
+      "properties": {
+        "round": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "seat": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string"
+        },
+        "via": {
+          "type": "string"
+        },
+        "briefSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "reviewedTree": {
+          "$ref": "#/$defs/sha"
+        },
+        "verdict": {
+          "enum": [
+            "FINDINGS",
+            "NO_FINDINGS",
+            "INCOMPLETE"
+          ]
+        }
+      },
+      "required": [
+        "round",
+        "seat",
+        "model",
+        "effort",
+        "via",
+        "briefSha256",
+        "reviewedTree",
+        "verdict"
+      ],
+      "additionalProperties": false
+    },
+    "tokens": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    }
+  }
+}

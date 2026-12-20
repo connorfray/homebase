@@ -1,0 +1,157 @@
+{
+  "rules": [
+    {
+      "id": "G1",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "git push to main: any push without exactly one explicit refspec whose target is a lab/ or claude/ branch on a named remote",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G2",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "--force, -f, --force-with-lease or a + refspec on push; --no-verify; commit -n",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G3",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "git commit, cherry-pick, revert, am or a non-fast-forward merge on main",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G4",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "every GitHub write the agent issues itself: gh pr merge with any flags; gh api graphql; gh api with any method but GET (fields alone make it a POST); any gh command not on the read-only list, aliases and extensions included; curl, wget, Invoke-WebRequest or Invoke-RestMethod with a write method to api.github.com",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G5",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "any wrangler or cf command except the local allowlist (--version, types, dev without --remote, deploy --dry-run, d1 migrations create, and d1 migrations list, d1 migrations apply or d1 execute with --local); lab deploy in any spelling; npm run deploy*",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G6",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "a nested claude",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G7",
+      "tools": ["Edit", "Write", "NotebookEdit", "Bash", "PowerShell", "Monitor"],
+      "pattern": ".lab/** outside work/ and tmp/, **/.claude/**, .github/**, .mcp.json, **/CLAUDE.md, **/CLAUDE.local.md, **/AGENTS.md, with every path resolved to its real path before matching; denied unless Connor typed `gate change` for this PR. Covers Edit, Write, NotebookEdit and shell writes: redirects, cp, mv, rm, sed -i, tee, Set-Content, Add-Content, Out-File, Copy-Item, Move-Item, Remove-Item, New-Item, git checkout, git restore or git apply onto a protected path, a download (curl, wget, Invoke-WebRequest, Invoke-RestMethod, Start-BitsTransfer) or an archive (tar, unzip, 7z, Expand-Archive) written to one, patch, and inline code that names one. Creating a link is denied and `gate change` does not lift that",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G8",
+      "tools": ["Edit", "Write", "NotebookEdit", "Bash", "PowerShell", "Monitor"],
+      "pattern": ".lab/work/** except brief.md, since scripts write state; a command that runs a .lab/hooks/ script, since Claude Code runs hooks itself",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G9",
+      "tools": ["Edit", "Write", "NotebookEdit", "Bash", "PowerShell", "Monitor"],
+      "pattern": ".claude/settings.local.json and the user's ~/.claude/ folder; `gate change` does not lift it",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G10",
+      "tools": ["Agent"],
+      "pattern": "anything but lab-reviewer with the exact brief prompt and no model, or lab-scout",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G11",
+      "tools": ["SubagentHandback"],
+      "pattern": "a lab-reviewer report failing the capture checks: its INPUT hash must be a review brief's of this branch, the tree and git status must be unchanged since that brief, and its JSON must fit the report schema",
+      "lanes": ["standard", "critical"],
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G12",
+      "tools": ["WebFetch", "WebSearch", "mcp__*"],
+      "pattern": "outside text. WebFetch, WebSearch and MCP tools on the read-only allowlist: logged in every lane, and denied in critical unless Connor typed `allow web`. Any other MCP tool, except homebase-lab's lab_* tools and G14's GitHub write tools: denied in every lane, and `allow web` does not lift it",
+      "lanes": "all",
+      "decision": "log-or-deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G13",
+      "tools": ["Bash", "PowerShell", "Monitor", "Edit", "Write", "NotebookEdit", "Agent", "WebFetch", "WebSearch", "SubagentHandback", "mcp__*"],
+      "pattern": "every matched call except Read, Grep and Glob, once the PR's spend is at or above its ceiling plus Connor's `budget +N` raises",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "open"
+    },
+    {
+      "id": "G14",
+      "tools": ["mcp__*"],
+      "pattern": "GitHub MCP tools that merge, delete, or write files or branches, such as merge_pull_request, create_or_update_file, push_files and delete_file",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "GC1",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "a -c, --config-env or GIT_CONFIG_* setting, a git config write or a git remote change for alias, remote, push, branch, url, include, includeIf, core.hooksPath, core.fsmonitor or credential, or for a setting whose value is a program git runs (core.sshCommand, core.pager, core.editor, core.askPass, core.gitProxy, diff.external, and the diff, merge, filter, pager, editor and gpg program settings); GIT_DIR or GIT_WORK_TREE set in a statement of its own",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "GC2",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "a git subcommand that is not built in, such as an alias, or git options the guard cannot read",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "GC3",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "git, gh, wrangler or claude run through bash -c, sh -c, cmd /c, Start-Process, -EncodedCommand, Invoke-Expression, eval, xargs or inline node -e or python -c (wrangler counts under G5, claude under G6); a command whose program word is a variable or a substitution, on a line that names git, gh, wrangler or claude or says push, merge or deploy. The words after a command runner such as timeout, setsid or find -exec are read as a command of their own, under that command's rule",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "GC4",
+      "tools": ["Bash", "PowerShell", "Monitor"],
+      "pattern": "a command line with an unclosed quote, bracket or here-document that mentions git, gh, wrangler or claude",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "GC5",
+      "tools": ["Read", "Grep", "Glob"],
+      "pattern": "a lab-reviewer read of .lab/work/ (except its brief and its diff), of another ignored path except node_modules/, of .git/, or of a file outside the repository; every other agent passes at once",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    }
+  ],
+  "mcpReadOnly": []
+}

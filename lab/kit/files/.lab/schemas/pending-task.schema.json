@@ -1,0 +1,23 @@
+{
+  "title": ".lab/work/pending-task.json: the task Connor typed with /lab, as the prompt hook captured it, until `lab start` takes it",
+  "type": "object",
+  "properties": {
+    "text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "promptSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    }
+  },
+  "required": ["text", "promptSha256", "sessionId", "at"],
+  "additionalProperties": false
+}
