@@ -9,6 +9,7 @@ import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { buildRelease, KIT, runInstall } from './installer.mjs';
+import { installManaged } from './managed.mjs';
 import { setupApi, setupRepo } from './setup.mjs';
 
 const HOMEBASE = dirname(dirname(KIT));
@@ -26,6 +27,11 @@ function main(argv) {
     for (const line of setupRepo({ api: setupApi(`${m[1]}/${m[2]}`), enforce: argv.includes('--enforce') })) console.log(line);
     return 0;
   }
+  if (command === 'install-managed') {
+    const result = installManaged({});
+    for (const line of result.lines) console.log(line);
+    return result.ok ? 0 : 1;
+  }
   if (['install', 'update', 'repair', 'uninstall'].includes(command)) {
     const result = runInstall({ project: process.cwd(), homebase: HOMEBASE, mode: command, fresh: argv.includes('--new') });
     for (const line of result.lines) console.log(line);
@@ -38,8 +44,7 @@ function main(argv) {
     console.log(`Commit it in a homebase PR. After the merge, tag main: git tag lab-kit-v${release.kitVersion}`);
     return 0;
   }
-  console.error('Usage: lab.mjs install [--new] | update | repair | uninstall | setup [--enforce] | release');
-  console.error('Not built yet: install-managed.');
+  console.error('Usage: lab.mjs install [--new] | update | repair | uninstall | setup [--enforce] | install-managed | release');
   return 2;
 }
 

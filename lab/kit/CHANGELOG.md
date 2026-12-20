@@ -142,4 +142,6 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Installer `install --new` and `seed/new/`: a private root package.json with npm
   workspaces, a strict tsconfig, and ESLint, Vitest and Playwright configs. A new repo
   starts with the gate enforcing and reviews on.
+- Installer `install-managed` and `optional/managed/`: the managed settings file and a
+  managed copy of the guard that acts only in a repo that has the kit.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

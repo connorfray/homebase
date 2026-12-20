@@ -1,0 +1,31 @@
+{
+  "permissions": {
+    "disableBypassPermissionsMode": "disable",
+    "deny": [
+      "Bash(git push --force *)",
+      "Bash(git push -f *)",
+      "Bash(gh pr merge *)",
+      "Bash(npx wrangler deploy *)",
+      "PowerShell(git push --force *)",
+      "PowerShell(git push -f *)",
+      "PowerShell(gh pr merge *)",
+      "PowerShell(npx wrangler deploy *)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|Monitor|Edit|Write|NotebookEdit|Agent|WebFetch|WebSearch|SubagentHandback",
+        "hooks": [{ "type": "command", "command": "node", "args": ["<GUARD>"], "timeout": 20, "onFailure": "block" }]
+      },
+      {
+        "matcher": "Read|Grep|Glob",
+        "hooks": [{ "type": "command", "command": "node", "args": ["<GUARD>"], "timeout": 20, "onFailure": "block" }]
+      },
+      {
+        "matcher": "^mcp__",
+        "hooks": [{ "type": "command", "command": "node", "args": ["<GUARD>"], "timeout": 20, "onFailure": "block" }]
+      }
+    ]
+  }
+}
