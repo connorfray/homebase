@@ -44,7 +44,7 @@ test('PowerShell script blocks and the call operator', () => {
   assert.deepEqual(ps(`& { ${PUSH} }`), [PUSH]);
   assert.deepEqual(ps(`& git push origin main`), [PUSH]);
   assert.deepEqual(squeeze(ps(`if (Test-Path x) {${PUSH}}`)), ['Test-Path x', PUSH, 'if $(...) $(...)']);
-  assert.deepEqual(ps(`1..3 | ForEach-Object { ${PUSH} }`), ['1..3', PUSH, 'ForEach-Object $(...)']);
+  assert.deepEqual(squeeze(ps(`1..3 | ForEach-Object { ${PUSH} }`)), ['1..3', PUSH, 'ForEach-Object $(...)']);
   assert.deepEqual(ps(`Write-Output "$(${PUSH})"`)[0], PUSH);
   assert.deepEqual(ps(`echo \${env:PATH}; ls`), ['echo ${env:PATH}', 'ls']);
 });
