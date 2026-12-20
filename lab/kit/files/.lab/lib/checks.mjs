@@ -1,0 +1,186 @@
+// `lab check` (PROTOCOL.md section 5): runs the checks of the change's lane on the
+// committed tree and records each result with that tree.
+//
+// Only commands mapped in .lab/project.json run. A check the lane needs that is not
+// mapped is UNMAPPED, which is never green. Test counts come from the runner's JSON
+// report, never from an exit code or console text: a test command that leaves no report,
+// or whose report shows zero tests, fails.
+
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { parseDiff } from './diff.mjs';
+import { findItems, judge } from './diffguard.mjs';
+import { decidedRules } from './gate.mjs';
+import { diffText, git, laneInputs, status, treeOf } from './git.mjs';
+import { computeLane, laneRank, maxLane } from './lanes.mjs';
+import { scanDiff } from './secrets.mjs';
+
+// The mapped commands each lane runs, in order, and which of them the lane needs.
+// "docs" runs only the built-in checks.
+const LANE_COMMANDS = {
+  docs: [],
+  quick: ['typecheck', 'lint', 'depcruise', 'unit'],
+  standard: ['typecheck', 'lint', 'depcruise', 'unit', 'build'],
+  critical: ['typecheck', 'lint', 'depcruise', 'unit', 'build', 'migrations', 'e2e'],
+};
+const NEEDED = { docs: [], quick: ['typecheck', 'unit'], standard: ['typecheck', 'unit', 'build'], critical: ['typecheck', 'unit', 'build'] };
+const TEST_COMMANDS = new Set(['unit', 'e2e']);
+const TIMEOUT_MS = 20 * 60 * 1000;
+
+// Reads a Vitest or Playwright JSON report: {testsRun, skipped, failed, assertion}.
+// `assertion` is true when every failure is an assertion error. Null when unreadable.
+export function readReport(path) {
+  let report;
+  try {
+    report = JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return null;
+  }
+  if (Number.isInteger(report?.numTotalTests)) {
+    const failures = (report.testResults ?? []).flatMap((file) => file.assertionResults ?? []).filter((r) => r.status === 'failed');
+    const failed = report.numFailedTests ?? failures.length;
+    return {
+      testsRun: (report.numPassedTests ?? 0) + failed,
+      skipped: (report.numPendingTests ?? 0) + (report.numTodoTests ?? 0),
+      failed,
+      assertion: failures.length > 0 && failures.every((r) => (r.failureMessages ?? []).some((m) => /AssertionError|expected/i.test(m))),
+    };
+  }
+  if (report?.stats && Number.isInteger(report.stats.expected)) {
+    const { expected, unexpected = 0, flaky = 0, skipped = 0 } = report.stats;
+    return { testsRun: expected + unexpected + flaky, skipped, failed: unexpected, assertion: false };
+  }
+  return null;
+}
+
+// The command as it is run: for the two runners the lab knows, flags are added so the
+// run leaves a JSON report and skips the lab's repro folder.
+function withReport(command, reportFile) {
+  const env = { LAB_REPORT_FILE: reportFile };
+  if (/^npx vitest run\b/.test(command)) {
+    return { command: `${command} --reporter=default --reporter=json --outputFile.json="${reportFile}" --exclude "**/lab-repro/**"`, env };
+  }
+  if (/^npx playwright test\b/.test(command)) {
+    return { command: `${command} --reporter=json`, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: reportFile } };
+  }
+  return { command, env };
+}
+
+function runOnce(root, name, mapped, tree) {
+  const tmp = join(root, '.lab', 'tmp');
+  mkdirSync(tmp, { recursive: true });
+  const reportFile = join(tmp, `report-${name}.json`);
+  rmSync(reportFile, { force: true });
+  const isTest = TEST_COMMANDS.has(name);
+  const { command, env } = isTest ? withReport(mapped, reportFile) : { command: mapped, env: {} };
+  const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: TIMEOUT_MS, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const exit = result.status ?? 1;
+  const check = { name, cmd: mapped, failKind: exit === 0 ? 'none' : 'error', exit, testsRun: 0, skipped: 0, tree, flaky: false };
+  if (isTest) {
+    const report = existsSync(reportFile) ? readReport(reportFile) : null;
+    if (report === null) {
+      check.exit = exit === 0 ? 1 : exit;
+      check.failKind = 'no-report';
+    } else {
+      check.testsRun = report.testsRun;
+      check.skipped = report.skipped;
+      if (report.testsRun === 0) {
+        check.exit = exit === 0 ? 1 : exit;
+        check.failKind = 'zero-tests';
+      } else if (exit !== 0) {
+        check.failKind = report.assertion ? 'assertion' : 'error';
+      }
+    }
+  }
+  const tail = `${result.stdout ?? ''}${result.stderr ?? ''}`.trimEnd().split('\n').slice(-6);
+  return { check, tail };
+}
+
+// Runs one mapped command. A failed test command reruns once on the same tree: a pass
+// then marks it flaky, which is reported and does not block (section 5, "Flaky rerun").
+function runMapped(root, name, mapped, tree) {
+  const first = runOnce(root, name, mapped, tree);
+  if (first.check.exit === 0 || !TEST_COMMANDS.has(name) || first.check.failKind !== 'assertion') return first;
+  const second = runOnce(root, name, mapped, tree);
+  if (second.check.exit === 0) return { check: { ...second.check, flaky: true }, tail: first.tail };
+  return first;
+}
+
+// Runs the lane's checks. Returns {ok, checks, lines, lane, open}:
+//   checks  the entries for state.checks, all for the current tree
+//   lines   what to print
+//   open    diff-guard rules that need Connor's decision
+export function runChecks({ root, state, lanes, project }) {
+  if (status(root).length > 0) {
+    return { ok: false, checks: [], lines: ['Commit your work first: the checks run on a committed tree, and the receipt names that tree.'], open: [] };
+  }
+  const tree = treeOf(root, 'HEAD');
+  const inputs = laneInputs(root, state.base, 'HEAD');
+  if (inputs.files.length === 0) return { ok: false, checks: [], lines: ['Nothing has changed on this branch yet.'], open: [] };
+  const computed = computeLane({ ...inputs, lanes, project });
+  const lane = maxLane(state.lane.effective, computed.lane);
+  const checks = [];
+  const lines = [`Checks for lane ${lane}, on tree ${tree.slice(0, 12)}:`];
+  let ok = true;
+  const builtin = (name, cmd, problems) => {
+    checks.push({ name, cmd, failKind: problems.length === 0 ? 'none' : 'found', exit: problems.length === 0 ? 0 : 1, testsRun: 0, skipped: 0, tree, flaky: false });
+    lines.push(`- ${name}: ${problems.length === 0 ? 'pass' : `FAIL (${problems.slice(0, 3).join('; ')})`}`);
+    if (problems.length > 0) ok = false;
+  };
+
+  const files = parseDiff(diffText(root, state.base, 'HEAD'));
+  builtin('secrets', 'lab check secrets', scanDiff(files).map((hit) => `${hit.file}:${hit.line} ${hit.what}`));
+  const messages = git(['log', '--format=%B%x00', `${state.base}..HEAD`], { cwd: root }).split('\0').map((m) => m.trim()).filter(Boolean);
+  const guard = judge(findItems({ files, messages, lanes }), lane, decidedRules(state.approvals));
+  builtin('diff-guard', 'lab check diff-guard', guard.open.map((rule) => `${rule} needs Connor's decision`));
+
+  for (const name of LANE_COMMANDS[lane]) {
+    const mapped = project.commands[name];
+    if (mapped === undefined) {
+      if (NEEDED[lane].includes(name)) {
+        // Never green: the lane needs it, so the step fails until it is mapped.
+        checks.push({ name, cmd: 'UNMAPPED', failKind: 'unmapped', exit: 1, testsRun: 0, skipped: 0, tree, flaky: false });
+        lines.push(`- ${name}: UNMAPPED (the ${lane} lane needs it: map it in .lab/project.json)`);
+        ok = false;
+      } else {
+        lines.push(`- ${name}: UNMAPPED`);
+      }
+      continue;
+    }
+    const { check, tail } = runMapped(root, name, mapped, tree);
+    checks.push(check);
+    if (check.exit === 0) {
+      const tests = TEST_COMMANDS.has(name) ? ` (${check.testsRun} tests, ${check.skipped} skipped)` : '';
+      lines.push(`- ${name}: pass${check.flaky ? ', flaky: failed once and passed on a rerun' : ''}${tests}`);
+    } else {
+      const why = { 'zero-tests': 'no test ran', 'no-report': 'the run left no test report', assertion: 'a test failed', error: `exit ${check.exit}`, unmapped: 'unmapped' }[check.failKind];
+      lines.push(`- ${name}: FAIL (${why})`, ...tail.slice(-3).map((line) => `    ${line.slice(0, 160)}`));
+      ok = false;
+    }
+  }
+  return { ok, checks, lines, lane, computed, open: guard.open };
+}
+
+// Records a check run in the state: the results for this tree replace older ones of the
+// same name, the lane rises with what the diff shows, and a passing run moves the change
+// on. Open diff-guard items become a card.
+export function applyChecks(state, run, project) {
+  if (run.checks.length === 0) return state;
+  const names = new Set(run.checks.map((check) => check.name));
+  state.checks = [...state.checks.filter((check) => !names.has(check.name)), ...run.checks];
+  state.lane.computed = run.computed.lane;
+  if (laneRank(run.lane) > laneRank(state.lane.effective)) state.lane.reasons = run.computed.reasons.slice(0, 10);
+  state.lane.effective = run.lane;
+  state.budget.ceilingUsd = project.budgets[run.lane].ceilingUsd;
+  if (run.open.length > 0) {
+    state.pendingCard = { id: 'diff-guard', replies: ['diff-guard ok <rule>[,<rule>] <reason>', 'stop'] };
+  } else if (run.ok && (state.phase === 'build' || state.phase === 'check')) {
+    const seats = run.lane === 'standard' || run.lane === 'critical';
+    state.phase = seats && project.reviews === 'on' ? 'review' : 'receipt';
+  } else if (!run.ok && state.phase === 'build') {
+    state.phase = 'check';
+  }
+  return state;
+}

@@ -1,0 +1,241 @@
+// `lab check`, through the command line, with stand-in project commands.
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+
+import { readReport } from '../files/.lab/lib/checks.mjs';
+import { validate } from '../files/.lab/lib/schema.mjs';
+import { loadSchema, readState, updateState, writeState } from '../files/.lab/lib/state.mjs';
+import { makeRepo } from './helpers.mjs';
+
+const SHA256 = 'b'.repeat(64);
+const ISO = '2026-12-19T17:31:36Z';
+// A stand-in test runner: writes a Vitest-shaped report to $LAB_REPORT_FILE. What it
+// reports comes from tools/outcome.json, so a test can change it between runs.
+const FAKE_RUNNER = `
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+const o = JSON.parse(readFileSync('tools/outcome.json', 'utf8'));
+const runs = existsSync('.lab/tmp/runs') ? Number(readFileSync('.lab/tmp/runs', 'utf8')) + 1 : 1;
+writeFileSync('.lab/tmp/runs', String(runs));
+const failed = o.failOnce && runs > 1 ? 0 : o.failed;
+if (!o.noReport) {
+  writeFileSync(process.env.LAB_REPORT_FILE, JSON.stringify({
+    numTotalTests: o.passed + failed + o.skipped, numPassedTests: o.passed + (o.failed - failed), numFailedTests: failed, numPendingTests: o.skipped,
+    testResults: [{ assertionResults: Array.from({ length: failed }, () => ({ status: 'failed', failureMessages: [o.crash ? 'TypeError: x is not a function' : 'AssertionError: expected 2 to be 6'] })) }],
+  }));
+}
+console.log('fake runner: ' + failed + ' failed');
+process.exit(failed > 0 || o.exit ? 1 : 0);
+`;
+const projectWith = (commands, overrides = {}) => ({
+  commands, extraRiskGlobs: [], oneWayDoorGlobs: [], trustBoundaryGlobs: [], contractGlobs: [], ignoreForSize: [],
+  regressionDir: 'test/regression', githubPlan: 'pro', gateMode: 'observe', reviews: 'off',
+  outsideReview: { providers: [], tiers: [], mode: 'off', spotRate: 0 },
+  budgets: {
+    docs: { targetUsd: 0.4, ceilingUsd: 1.5 }, quick: { targetUsd: 0.85, ceilingUsd: 3 },
+    standard: { targetUsd: 3.55, ceilingUsd: 10 }, critical: { targetUsd: 7.7, ceilingUsd: 22 },
+  },
+  deploy: { mode: 'none' },
+  ...overrides,
+});
+const COMMANDS = { typecheck: 'node tools/ok.mjs typecheck', unit: 'node tools/runner.mjs', build: 'node tools/ok.mjs build' };
+const OUTCOME = { passed: 5, failed: 0, skipped: 1 };
+
+function change(t, { project = projectWith(COMMANDS), outcome = OUTCOME } = {}) {
+  const repo = makeRepo(t, { kit: true });
+  repo.write('.gitignore', '.lab/work/\n.lab/tmp/\n');
+  repo.write('.lab/project.json', `${JSON.stringify(project)}\n`);
+  repo.write('tools/runner.mjs', FAKE_RUNNER);
+  repo.write('tools/ok.mjs', "console.log('ok: ' + process.argv[2]);\n");
+  repo.write('tools/outcome.json', JSON.stringify(outcome));
+  const base = repo.commit('install the kit');
+  repo.git('switch', '-q', '-c', 'lab/x');
+  writeState(repo.root, 'lab/x', {
+    base, phase: 'build',
+    lane: { predicted: 'quick', computed: null, labeled: null, raised: null, effective: 'quick', reasons: [] },
+    task: { text: 'add a cart total', promptSha256: SHA256 },
+    approvals: [], decisions: [], checks: [], acceptance: [], reviews: [],
+    meter: { reliable: false, contextPeak: 0, transcripts: {} },
+    budget: { ceilingUsd: 3, prSpendUsd: 0, raisesUsd: [] },
+    canaries: {}, outsideText: [],
+  });
+  const { GITHUB_REPOSITORY: _r, GITHUB_EVENT_PATH: _e, ...env } = repo.env;
+  const lab = (...args) => {
+    const result = spawnSync(process.execPath, [path.join(repo.root, '.lab', 'bin', 'lab.mjs'), ...args], { cwd: repo.root, env, encoding: 'utf8' });
+    return { code: result.status, out: result.stdout, err: result.stderr };
+  };
+  const state = () => readState(repo.root, 'lab/x');
+  const setOutcome = (o) => {
+    repo.write('tools/outcome.json', JSON.stringify(o));
+    repo.commit('change the outcome');
+  };
+  return { repo, lab, state, setOutcome };
+}
+
+test('a passing run records every check with the tree and moves the change on', (t) => {
+  const { repo, lab, state } = change(t);
+  repo.write('src/cart.ts', 'export const total = () => 6;\n');
+  repo.commit('Add the total');
+  const tree = repo.git('rev-parse', 'HEAD^{tree}');
+  const run = lab('check');
+  assert.equal(run.code, 0, run.out + run.err);
+  assert.match(run.out, new RegExp(`^Checks for lane quick, on tree ${tree.slice(0, 12)}:\\n`));
+  assert.match(run.out, /- secrets: pass\n- diff-guard: pass\n- typecheck: pass\n- lint: UNMAPPED\n- depcruise: UNMAPPED\n- unit: pass \(5 tests, 1 skipped\)\n/);
+  const now = state();
+  assert.deepEqual(validate(loadSchema('state'), now), []);
+  assert.deepEqual(now.checks.map((c) => [c.name, c.exit, c.tree === tree]), [
+    ['secrets', 0, true], ['diff-guard', 0, true], ['typecheck', 0, true], ['unit', 0, true],
+  ]);
+  assert.deepEqual([now.checks[3].testsRun, now.checks[3].skipped, now.checks[3].cmd], [5, 1, 'node tools/runner.mjs']);
+  assert.deepEqual([now.phase, now.lane.computed, now.lane.effective], ['receipt', 'quick', 'quick']);
+});
+
+test('the checks run on a committed tree, and only when something changed', (t) => {
+  const { repo, lab, state } = change(t);
+  assert.match(lab('check').out, /^Nothing has changed on this branch yet\./);
+  repo.write('src/cart.ts', 'x\n');
+  const dirty = lab('check');
+  assert.equal(dirty.code, 1);
+  assert.match(dirty.out, /^Commit your work first/);
+  assert.deepEqual(state().checks, []);
+});
+
+test('a failing test fails the step, with the reason and the tail of the output', (t) => {
+  const { repo, lab, state } = change(t, { outcome: { passed: 4, failed: 1, skipped: 0 } });
+  repo.write('src/cart.ts', 'x\n');
+  repo.commit('Add the total');
+  const run = lab('check');
+  assert.equal(run.code, 1);
+  assert.match(run.out, /- unit: FAIL \(a test failed\)\n\s+fake runner: 1 failed/);
+  const now = state();
+  assert.deepEqual([now.phase, now.checks.find((c) => c.name === 'unit').failKind], ['check', 'assertion']);
+  assert.match(lab('next').out, /^Step 5, check \(lane quick\)\. A check failed/);
+});
+
+test('zero tests, or no report, is a failure whatever the exit code says', (t) => {
+  const zero = change(t, { outcome: { passed: 0, failed: 0, skipped: 3 } });
+  zero.repo.write('src/a.ts', 'x\n');
+  zero.repo.commit('a');
+  assert.match(zero.lab('check').out, /- unit: FAIL \(no test ran\)/);
+  assert.equal(zero.state().checks.find((c) => c.name === 'unit').failKind, 'zero-tests');
+
+  const silent = change(t, { outcome: { passed: 9, failed: 0, skipped: 0, noReport: true } });
+  silent.repo.write('src/a.ts', 'x\n');
+  silent.repo.commit('a');
+  const run = silent.lab('check');
+  assert.equal(run.code, 1);
+  assert.match(run.out, /- unit: FAIL \(the run left no test report\)/);
+});
+
+test('a test that fails once and passes on a rerun is flaky, reported, and does not block', (t) => {
+  const { repo, lab, state } = change(t, { outcome: { passed: 4, failed: 1, skipped: 0, failOnce: true } });
+  repo.write('src/a.ts', 'x\n');
+  repo.commit('a');
+  const run = lab('check');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /- unit: pass, flaky: failed once and passed on a rerun \(5 tests, 0 skipped\)/);
+  const unit = state().checks.find((c) => c.name === 'unit');
+  assert.deepEqual([unit.flaky, unit.exit], [true, 0]);
+  // A crash is not a flaky assertion: it is not rerun.
+  const crash = change(t, { outcome: { passed: 4, failed: 1, skipped: 0, failOnce: true, crash: true } });
+  crash.repo.write('src/a.ts', 'x\n');
+  crash.repo.commit('a');
+  assert.equal(crash.lab('check').code, 1);
+});
+
+test('a check the lane needs that is not mapped is UNMAPPED and never green', (t) => {
+  const { repo, lab, state } = change(t, { project: projectWith({ unit: 'node tools/runner.mjs' }) });
+  repo.write('src/a.ts', 'x\n');
+  repo.commit('a');
+  const run = lab('check');
+  assert.equal(run.code, 1);
+  assert.match(run.out, /- typecheck: UNMAPPED \(the quick lane needs it: map it in \.lab\/project\.json\)/);
+  assert.deepEqual(state().checks.find((c) => c.name === 'typecheck'), {
+    name: 'typecheck', cmd: 'UNMAPPED', failKind: 'unmapped', exit: 1, testsRun: 0, skipped: 0, tree: repo.git('rev-parse', 'HEAD^{tree}'), flaky: false,
+  });
+});
+
+test('the lane rises with what the diff shows, and with it the checks and the ceiling', (t) => {
+  const { repo, lab, state } = change(t, { project: projectWith(COMMANDS, { reviews: 'on' }) });
+  repo.write('src/auth/login.ts', 'export const login = () => true;\n');
+  repo.commit('Add login');
+  const run = lab('check');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^Checks for lane critical, /);
+  assert.match(run.out, /- build: pass\n- migrations: UNMAPPED\n- e2e: UNMAPPED/);
+  const now = state();
+  assert.deepEqual([now.lane.computed, now.lane.effective, now.budget.ceilingUsd, now.phase], ['critical', 'critical', 22, 'review']);
+  assert.match(now.lane.reasons.join('\n'), /src\/auth\/login\.ts matches risk path/);
+  // A docs-only change runs just the built-in checks.
+  const docs = change(t);
+  docs.repo.write('README.md', '# Test repo\n\nMore.\n');
+  docs.repo.commit('Docs');
+  updateState(docs.repo.root, 'lab/x', (s) => {
+    s.lane.effective = 'docs';
+  });
+  assert.equal(docs.lab('check').out.split('\n').filter((l) => l.startsWith('- ')).length, 2);
+});
+
+test('a secret in the diff fails the step', (t) => {
+  const { repo, lab } = change(t);
+  const token = ['ghp', '_', 'A1b2C3d4E5'.repeat(4)].join('');
+  repo.write('src/config.ts', `export const token = "${token}";\n`);
+  repo.commit('Add config');
+  const run = lab('check');
+  assert.equal(run.code, 1);
+  assert.match(run.out, /- secrets: FAIL \(src\/config\.ts:1 a GitHub token\)/);
+  assert.doesNotMatch(run.out, new RegExp(token));
+});
+
+test('diff-guard items become a card, and Connor\'s `diff-guard ok` clears them', (t) => {
+  const { repo, lab, state } = change(t);
+  repo.write('src/cart.test.ts', "it.skip('adds', () => { expect(1).toBe(1); });\n");
+  repo.commit('Skip a test');
+  const run = lab('check');
+  assert.equal(run.code, 1);
+  assert.match(run.out, /- diff-guard: FAIL \(skip needs Connor's decision\)/);
+  assert.match(run.out, /NEEDS CONNOR: the change has diff-guard items only he can allow\./);
+  assert.match(run.out, /`diff-guard ok <rule>\[,<rule>\] <reason>`, `stop`/);
+  assert.deepEqual(state().pendingCard, { id: 'diff-guard', replies: ['diff-guard ok <rule>[,<rule>] <reason>', 'stop'] });
+  assert.match(lab('next').out, /^NEEDS CONNOR/);
+  // The prompt hook records his reply and closes the card.
+  updateState(repo.root, 'lab/x', (s) => {
+    s.approvals.push({ kind: 'diff-guard ok', value: 'diff-guard ok skip flaky on CI, tracked in #7', promptSha256: SHA256, at: ISO });
+    delete s.pendingCard;
+  });
+  const again = lab('check');
+  assert.equal(again.code, 0, again.out);
+  assert.match(again.out, /- diff-guard: pass/);
+  assert.equal(state().phase, 'receipt');
+});
+
+test('a re-run on a new tree replaces the older results of the same checks', (t) => {
+  const { repo, lab, state, setOutcome } = change(t, { outcome: { passed: 4, failed: 1, skipped: 0 } });
+  repo.write('src/a.ts', 'x\n');
+  repo.commit('a');
+  assert.equal(lab('check').code, 1);
+  setOutcome({ passed: 5, failed: 0, skipped: 0 });
+  assert.equal(lab('check').code, 0);
+  const now = state();
+  const tree = repo.git('rev-parse', 'HEAD^{tree}');
+  assert.equal(now.checks.length, 4);
+  assert.ok(now.checks.every((c) => c.tree === tree && c.exit === 0));
+  assert.equal(now.phase, 'receipt');
+});
+
+test('readReport: Vitest and Playwright reports, and anything else is unreadable', (t) => {
+  const repo = makeRepo(t);
+  const file = path.join(repo.root, 'report.json');
+  const read = (value) => {
+    writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
+    return readReport(file);
+  };
+  assert.deepEqual(read({ numTotalTests: 6, numPassedTests: 5, numFailedTests: 0, numPendingTests: 1, numTodoTests: 0, testResults: [] }), { testsRun: 5, skipped: 1, failed: 0, assertion: false });
+  assert.deepEqual(read({ stats: { expected: 7, unexpected: 1, flaky: 1, skipped: 2 } }), { testsRun: 9, skipped: 2, failed: 1, assertion: false });
+  assert.equal(read('not json'), null);
+  assert.equal(read({ tests: 5 }), null);
+  assert.equal(readReport(path.join(repo.root, 'missing.json')), null);
+});

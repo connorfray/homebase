@@ -59,6 +59,13 @@ export function runBriefCheck({ root, branch, state, lanes, project }) {
 // wait (a card for Connor, or the end).
 export function nextStep({ root, branch, state, lanes, project }) {
   const run = (command) => `\`npm run lab -- ${command}\``;
+  if (state.pendingCard?.id === 'diff-guard') {
+    return card('the change has diff-guard items only he can allow.', [
+      `Show him each item ${run('check')} listed under diff-guard, with its file and line.`,
+      'Recommendation: remove the item (un-skip the test, drop the suppression) unless he asked for it.',
+      'Reply with one of these, as your whole message: `diff-guard ok <rule>[,<rule>] <reason>`, `stop`',
+    ]);
+  }
   switch (state.phase) {
     case 'red-main': {
       if (hasApproval(state, 'main red ok')) {
@@ -109,6 +116,15 @@ export function nextStep({ root, branch, state, lanes, project }) {
       lines.push(`Keep notes: ${run('note "<what you tried, what failed, why>"')}.`, `When the change is committed, run ${run('check')}.`);
       return { lines, stop: false };
     }
+    case 'check':
+      return {
+        lines: [
+          `Step 5, check (lane ${state.lane.effective}). A check failed on the last tree it ran on.`,
+          'Fix the cause, not the check: do not skip, delete or weaken a test.',
+          `Commit, then run ${run('check')} again. After the same check fails twice, stop and tell Connor.`,
+        ],
+        stop: false,
+      };
     case 'shipped':
       return { lines: ['SHIPPED'], stop: true };
     default:

@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { ensureBrief } from '../lib/brief.mjs';
+import { applyChecks, runChecks } from '../lib/checks.mjs';
 import { addNote, clip, nextStep, runBriefCheck } from '../lib/flow.mjs';
 import { headline } from '../lib/gate.mjs';
 import { runGate } from '../lib/gate-run.mjs';
@@ -15,7 +16,7 @@ import { githubApi } from '../lib/github.mjs';
 import { computeLane, LANES } from '../lib/lanes.mjs';
 import { assertValid } from '../lib/schema.mjs';
 import { beginChange, pendingTask, startProblems } from '../lib/start.mjs';
-import { readState } from '../lib/state.mjs';
+import { readState, updateState } from '../lib/state.mjs';
 
 const KIT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -238,7 +239,18 @@ function note(args) {
   return 0;
 }
 
-const COMMANDS = { size, gate, start, next, brief, note };
+// lab check: step 5. Runs the lane's checks on the committed tree and records them.
+function check() {
+  const change = currentChange();
+  if (change.state === null) throw new Error('no change is in progress on this branch: run `npm run lab -- next`');
+  const run = runChecks(change);
+  const state = updateState(change.root, change.branch, (s) => applyChecks(s, run, change.project));
+  for (const line of clip(run.lines)) console.log(line);
+  if (run.ok || run.open.length > 0) printStep(nextStep({ ...change, state }));
+  return run.ok ? 0 : 1;
+}
+
+const COMMANDS = { size, gate, start, next, brief, note, check };
 
 function main(argv) {
   const [name, ...args] = argv;

@@ -80,4 +80,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - `lab next`, `lab brief` and `lab note`: the state machine's core in `lib/flow.mjs`
   and the brief in `lib/brief.mjs`, through the red-main card, the brief, the one-way
   door and the build step.
+- `lab check`: step 5, in `lib/checks.mjs`. It runs the lane's mapped commands on the
+  committed tree, takes test counts from the runner's JSON report, reruns a failed test
+  once, scans for secrets, applies diff-guard, and records each result with the tree.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
