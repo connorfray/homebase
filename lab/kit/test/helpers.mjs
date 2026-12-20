@@ -12,7 +12,8 @@ const KIT_FILES = fileURLToPath(new URL('../files/', import.meta.url));
 // the machine's own config, so a signing or line-ending setting cannot change a test.
 //   kit: true copies the kit's files in, as the installer would.
 export function makeRepo(t, { kit = false } = {}) {
-  const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'lab-kit-repo-')));
+  // The native form expands Windows short names (RUNNER~1), as git itself does.
+  const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'lab-kit-repo-')));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const root = path.join(base, 'repo');
   mkdirSync(root);
