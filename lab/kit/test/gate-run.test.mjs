@@ -36,9 +36,11 @@ const projectJson = (overrides = {}) => ({
 });
 
 // A repository on main with the kit, and helpers to make a PR branch and run the gate.
-function setup(t, { project = projectJson(), lock = null } = {}) {
+//   files: more files for main, as {path: text}
+function setup(t, { project = projectJson(), lock = null, files = {} } = {}) {
   const repo = makeRepo(t, { kit: true });
   repo.write('.lab/project.json', `${JSON.stringify(project, null, 2)}\n`);
+  for (const [file, text] of Object.entries(files)) repo.write(file, text);
   repo.write('src/cart.ts', 'export const total = () => 0;\n');
   const base = repo.commit('main');
   const posted = [];
@@ -199,6 +201,56 @@ test('unpinned actions and kit-file edits fail a lab change', (t) => {
   const fails = outcome.result.fails.join('\n');
   assert.match(fails, /not pinned to a full commit SHA/);
   assert.match(fails, /kit files differ from the release/);
+});
+
+test('a PR without a receipt that changes the lab\'s own files fails, PASS review record or not', (t) => {
+  const lockFiles = { '.lab/rules.json': SHA256 };
+  const { repo, run } = setup(t, { lock: { kitVersion: '0.1.0', kitCommit: 'a'.repeat(40), installedAt: ISO, files: lockFiles } });
+  const ownerRecord = () => {
+    const record = renderRecord('review', { target: 'pr', head: repo.git('rev-parse', 'HEAD'), tree: repo.git('rev-parse', 'HEAD^{tree}'), seats: 2, verdict: 'PASS', findings: { open: 0, confirmed: 0, fixed: 0, ids: [] } });
+    return [{ id: 1, body: `Review record\n${record}`, authorLogin: 'connorfray', authorAssociation: 'OWNER' }];
+  };
+  repo.git('switch', '-q', '-c', 'web-edit');
+  repo.write('.github/workflows/lab-gate.yml', 'on: push\njobs:\n  gate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo PASS\n');
+  repo.write('.lab/rules.json', '{"rules": [], "mcpReadOnly": []}\n');
+  repo.write('.claude/settings.json', '{}\n');
+  repo.commit('Help myself');
+  const outcome = run({ body: 'A web edit.', comments: ownerRecord() });
+  assert.deepEqual([outcome.comment.verdict, outcome.exitCode, outcome.comment.kit], ['FAIL', 1, 'modified']);
+  const fails = outcome.result.fails.join('\n');
+  assert.match(fails, /lab, CI or Claude settings files changed in a PR with no receipt: \.claude\/settings\.json, \.github\/workflows\/lab-gate\.yml, \.lab\/rules\.json/);
+  assert.match(fails, /kit files differ from the release/);
+  // The same record on a PR that leaves those files alone is still accepted.
+  repo.git('switch', '-q', 'main');
+  repo.git('switch', '-q', '-c', 'web-edit-2');
+  repo.write('src/auth/login.ts', 'export const login = () => true;\n');
+  repo.commit('Add login');
+  assert.deepEqual([run({ body: '', comments: ownerRecord() }).comment.verdict, run({ body: '' }).comment.verdict], ['NO-RECEIPT', 'FAIL']);
+});
+
+test('an unpinned action fails only the PR that changes its workflow', (t) => {
+  // An existing app's CI, as it was before the kit came: a tag, not a commit SHA.
+  const ci = 'on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v5\n      - run: npm test\n';
+  const { repo, run } = setup(t, { files: { '.github/workflows/ci.yml': ci } });
+  repo.git('switch', '-q', '-c', 'lab/x');
+  repo.write('src/cart.ts', 'export const total = () => 6;\n');
+  repo.commit('Fix the total');
+  const untouched = run({ body: renderRecord('receipt', receiptFor(repo)) });
+  assert.deepEqual([untouched.comment.verdict, untouched.comment.actionsPinned, untouched.exitCode], ['PASS', true, 0], untouched.result.fails.join('\n'));
+  // The PR that edits that workflow has to pin it.
+  repo.write('.github/workflows/ci.yml', ci.replace('npm test', 'npm run test'));
+  repo.commit('Change the CI command');
+  const approvals = [{ kind: 'gate change', value: 'gate change', promptSha256: SHA256, at: ISO }];
+  const tree = repo.git('rev-parse', 'HEAD^{tree}');
+  const touched = run({ body: renderRecord('receipt', receiptFor(repo, { lane: 'critical', approvals, reviews: [seat(tree, 1), seat(tree, 2)] })) });
+  assert.equal(touched.comment.actionsPinned, false);
+  assert.match(touched.result.fails.join('\n'), /not pinned to a full commit SHA/);
+  repo.write('.github/workflows/ci.yml', ci.replace('npm test', 'npm run test').replace('@v5', `@${'a'.repeat(40)}`));
+  repo.commit('Pin the action');
+  const pinnedTree = repo.git('rev-parse', 'HEAD^{tree}');
+  const pinned = run({ body: renderRecord('receipt', receiptFor(repo, { lane: 'critical', approvals, reviews: [seat(pinnedTree, 1), seat(pinnedTree, 2)] })) });
+  assert.equal(pinned.comment.actionsPinned, true);
+  assert.doesNotMatch(pinned.result.fails.join('\n'), /not pinned/);
 });
 
 test('unpinnedActions: full SHAs, digests and local actions are pinned; tags and branches are not', () => {

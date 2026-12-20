@@ -1,6 +1,7 @@
 // G7, G8 and G9 for shell commands (PROTOCOL.md section 12): redirects, programs that
-// write, move or delete files, git commands that rewrite paths, link creation, inline
-// code that names a protected path, and running a .lab/hooks/ script by hand.
+// write, move or delete files, downloads, archives and patches, git commands that rewrite
+// paths, link creation, inline code that names a protected path, and running a
+// .lab/hooks/ script by hand.
 //
 // A shell can spell a write in more ways than a matcher can list (section 7 says so), so
 // this errs toward denying: every plain argument of a writing program counts as a target,
@@ -20,6 +21,22 @@ const WRITERS = new Set([
   'export-csv', 'export-clixml', 'sc', 'ac', 'clc', 'copy', 'cpi', 'move', 'mi', 'del', 'erase',
   'rd', 'ri', 'ren', 'rni', 'ni', 'md', 'xcopy', 'robocopy',
 ]);
+// Download tools: they write the file an output option names, or a file named after the
+// URL in the current folder.
+const DOWNLOADERS = new Set(['curl', 'wget', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod', 'start-bitstransfer']);
+// Archive tools: they write into the folder an option names, or into the current one.
+const EXTRACTORS = new Set(['unzip', 'tar', 'bsdtar', '7z', '7za', '7zr', 'expand-archive']);
+// The options of curl and wget that name a file or folder they write: the download, a
+// header dump, a cookie jar, a log. `short` letters may end a cluster (`-sSLo`).
+const DOWNLOAD_OUTPUTS = {
+  curl: { short: 'oDc', long: ['output', 'output-dir', 'dump-header', 'cookie-jar', 'trace', 'trace-ascii', 'stderr', 'libcurl', 'etag-save'] },
+  wget: { short: 'OPoa', long: ['output-document', 'directory-prefix', 'output-file', 'append-output', 'save-cookies'] },
+};
+// The same for the PowerShell cmdlets, whose parameter names may be shortened.
+const CMDLET_OUTPUTS = ['outfile', 'destination'];
+// The short options of the archive tools whose value may be attached: `-C.lab`.
+const ATTACHED_VALUE = { tar: 'C', bsdtar: 'C', unzip: 'd', '7z': 'o', '7za': 'o', '7zr': 'o' };
+const URL_ARG = /^[a-z][a-z0-9+.-]*:\/\//i;
 // Editors that write only with an in-place flag.
 const IN_PLACE = { sed: /^(-[a-zA-Z]*i|--in-place)/, perl: /^-[a-zA-Z]*i/, awk: /^-i$/, gawk: /^-i$/, ruby: /^-[a-zA-Z]*i/ };
 const LINKERS = new Set(['ln', 'mklink']);
@@ -102,6 +119,51 @@ function plainArgs(args) {
   return out;
 }
 
+// Where an archive tool may write: every plain argument, the value of each option and
+// the current folder. The guard cannot see inside an archive, so a folder stands for
+// everything unpacked into it.
+function archiveTargets(program, args) {
+  const targets = [...plainArgs(args), '.'];
+  const letters = ATTACHED_VALUE[program];
+  const attached = letters ? new RegExp(`^-[A-Za-z]*[${letters}](.+)$`) : null;
+  for (const arg of args) {
+    const value = /^--[A-Za-z-]+=(.+)$/.exec(arg) ?? (arg.startsWith('--') ? null : attached?.exec(arg));
+    if (value) targets.push(value[1]);
+  }
+  return targets;
+}
+
+// Where a download tool may write: the value of each output option and, when the file is
+// named after the URL, that name in the current folder.
+function downloadTargets(program, args) {
+  const targets = [];
+  const spec = DOWNLOAD_OUTPUTS[program];
+  const short = spec ? new RegExp(`^-[A-Za-z#]*?[${spec.short}](.*)$`) : null;
+  args.forEach((arg, i) => {
+    const long = /^--([A-Za-z-]+)(?:=(.*))?$/.exec(arg);
+    const cmdlet = /^-([A-Za-z]+)(?::(.*))?$/.exec(arg);
+    const cluster = arg.startsWith('--') ? null : short?.exec(arg);
+    if (long) {
+      if (spec?.long.includes(long[1].toLowerCase())) targets.push(long[2] ?? args[i + 1]);
+    } else if (cmdlet && CMDLET_OUTPUTS.some((name) => name.startsWith(cmdlet[1].toLowerCase()))) {
+      targets.push(cmdlet[2] ?? args[i + 1]);
+    } else if (cluster) {
+      targets.push(cluster[1] === '' ? args[i + 1] : cluster[1]);
+    }
+  });
+  const remoteName =
+    program === 'wget'
+      ? !args.some((arg) => /^(-[A-Za-z]*O|--output-document)/.test(arg))
+      : program === 'curl' && args.some((arg) => /^(-[A-Za-z]*O|--remote-name)/.test(arg));
+  if (remoteName) {
+    for (const url of args.filter((arg) => URL_ARG.test(arg))) {
+      const name = url.replace(/[?#].*$/, '').replace(/\/+$/, '').split('/').pop();
+      if (name) targets.push(name);
+    }
+  }
+  return targets.filter((target) => target !== undefined && !URL_ARG.test(target));
+}
+
 const looksLikeCode = (arg) => /[\s;(){}'"=]/.test(arg);
 
 // command: {program, args, tokens, launcher} for one simple command, where tokens are
@@ -126,6 +188,11 @@ export function checkWrites(command, active, context) {
   });
   if (WRITERS.has(program)) targets.push(...plainArgs(args));
   if (IN_PLACE[program] && args.some((arg) => IN_PLACE[program].test(arg))) targets.push(...plainArgs(args));
+  if (DOWNLOADERS.has(program)) targets.push(...downloadTargets(program, args));
+  if (EXTRACTORS.has(program)) targets.push(...archiveTargets(program, args));
+  if (program === 'patch' && active.has('G7') && !context.approvals?.gateChange) {
+    return deny('G7', 'the guard cannot see which files a patch changes: `patch` needs `gate change`');
+  }
   if (program === 'git') {
     const sub = args.find((arg) => GIT_PATH_WRITERS.has(arg) || arg === 'apply');
     if (sub === 'apply' && active.has('G7') && !context.approvals?.gateChange) {

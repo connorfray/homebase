@@ -7,9 +7,11 @@ import { test } from 'node:test';
 
 import { decide } from '../files/.lab/lib/guard.mjs';
 import { mentionedPrograms } from '../files/.lab/lib/guard-tools.mjs';
+import { fakeResolver } from './helpers.mjs';
 
 const rules = JSON.parse(readFileSync(new URL('../files/.lab/rules.json', import.meta.url), 'utf8'));
-const context = { lane: 'quick', repoAt: () => ({ branch: 'lab/x' }) };
+// The resolver is there because a download's output file is checked as a write.
+const context = { lane: 'quick', repoAt: () => ({ branch: 'lab/x' }), resolvePath: fakeResolver() };
 const run = (command, tool = 'Bash') => decide({ tool, input: { command } }, context, rules);
 const deniedBy = (rule, command, tool) => {
   const result = run(command, tool);

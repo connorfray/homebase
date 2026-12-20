@@ -206,6 +206,20 @@ tag `lab-kit-v0.1.0` on main.
   own API key, and marks a trial valid only when a lab hook fired in it.
 - `lab bench build` and `build-score`: the build bench, scored by hidden acceptance
   tests copied in after each run, with stops, cost and the overhead ratio.
+- Fixes from the review of pull request 77:
+  - Guard: the words after a command runner (`timeout`, `setsid`, `find -exec`) are
+    read as a command of their own; a variable or a substitution as the program word is
+    denied on a line that names a guarded program or says push, merge or deploy; GC1
+    also covers the settings whose value is a program git runs (`core.sshCommand`,
+    `core.pager`, `core.editor`, `core.askPass`, `core.gitProxy`, `diff.external` and
+    the like); downloads, archives and `patch` count as writes under G7.
+  - Gate: a pull request with no receipt fails when it changes a G7 path or a kit file,
+    review record or not; unpinned actions fail only in the workflows a pull request
+    changes, and `lab doctor` reports the ones a project already had.
+  - `/lab-review pr <n>` refuses, before it switches branches, a pull request that
+    changes a G7 path or the `lab` script in package.json.
+  - `lab pr`, kit PRs and guest PRs go on when GitHub refuses to mark the PR ready or
+    to turn on auto-merge: they print the step left for Connor and record the phase.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
 
 ### Built, and not yet run for real

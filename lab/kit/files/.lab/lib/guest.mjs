@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 
 import { ensureBrief } from './brief.mjs';
 import { changedFiles, currentBranch, git, resolveCommit, status, tryGit } from './git.mjs';
+import { refusal } from './github.mjs';
 import { laneRank, maxLane } from './lanes.mjs';
 import { slugOf } from './start.mjs';
 import { readState, updateState, writeState } from './state.mjs';
@@ -80,8 +81,12 @@ export function guestPr({ root, branch, state, briefText, api, push }) {
   let pr = api.findPr(branch);
   if (pr === null) pr = api.createDraft({ title, body, head: branch });
   else api.updateBody(pr.number, body);
-  api.markReady(pr.number);
-  return { ok: true, lines: [`Guest PR ready: ${pr.url}`, `Next, in a Claude Code session: /lab-review pr ${pr.number}`] };
+  const notReady = refusal(() => api.markReady(pr.number));
+  const next = `Next, in a Claude Code session: /lab-review pr ${pr.number}`;
+  if (notReady !== null) {
+    return { ok: true, lines: [`Guest PR pushed, still a draft: ${pr.url}`, `The script could not mark it ready (${notReady}).`, 'Connor does it by hand: open the PR and click "Ready for review".', next] };
+  }
+  return { ok: true, lines: [`Guest PR ready: ${pr.url}`, next] };
 }
 
 // `lab adopt <guest branch>`: the Claude lead takes a guest's ticket into its own change.

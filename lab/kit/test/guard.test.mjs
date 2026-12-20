@@ -345,6 +345,25 @@ test('GC1: protected git settings cannot be changed', () => {
     'git -c credential.helper=evil status',
     'git -c CORE.HOOKSPATH=hooks status',
     'git --config-env=core.hooksPath=EVIL status',
+    // Settings that name a program git runs.
+    'git -c core.sshCommand=evil push origin lab/x',
+    'git -c core.sshcommand=evil fetch',
+    'git -c core.pager=evil log',
+    'git -c core.editor=evil commit -m x',
+    'git -c core.askPass=evil fetch',
+    'git -c core.gitProxy=evil fetch',
+    'git -c diff.external=evil diff',
+    'git -c diff.x.textconv=evil diff',
+    'git -c filter.x.clean=evil add -A',
+    'git -c merge.x.driver=evil merge --ff-only lab/y',
+    'git -c pager.log=evil log',
+    'git -c sequence.editor=evil rebase lab/y',
+    'git -c gpg.program=evil log --show-signature',
+    'git --config-env=core.sshCommand=EVIL push origin lab/x',
+    'git config core.sshCommand evil',
+    'git config --global core.pager evil',
+    'git config set diff.external evil',
+    'git config --rename-section x filter.y',
     'git --config-env core.hooksPath=EVIL status',
     'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0=status git x',
     'GIT_CONFIG_GLOBAL=/tmp/evil git status',
@@ -381,6 +400,11 @@ test('GC1: reads and harmless settings are allowed', () => {
     'git config user.name "Connor Fray"',
     'git config core.autocrlf true',
     'git -c core.quotepath=off status',
+    'git -c diff.renames=false diff',
+    'git -c merge.conflictStyle=zdiff3 merge --ff-only lab/y',
+    'git -c color.ui=never log',
+    'git config core.pager',
+    'git config --get diff.external',
     'git -c user.name=x commit -m y',
     'git remote -v',
     'git remote get-url origin',
@@ -432,6 +456,85 @@ test('GC3: git and gh may not hide inside another program', () => {
   allowed('python -c "print(\'gitleaks and gh-pages are other words\')"');
 });
 
+test('a command runner in front of a guarded program does not hide it', () => {
+  // The words from the guarded program on are read as a command of their own.
+  deniedBy('G2', 'timeout 60 git push --force origin main');
+  deniedBy('G1', 'timeout 60 git push origin main');
+  deniedBy('G1', 'setsid git push origin HEAD:main');
+  deniedBy('G1', 'find . -maxdepth 0 -exec git push origin main ;');
+  deniedBy('G1', 'find . -maxdepth 0 -exec git push origin main \\;');
+  deniedBy('G1', 'flock /tmp/l setsid git-push origin main');
+  deniedBy('G3', 'timeout 60 git commit -m x', { branch: 'main' });
+  deniedBy('G4', 'timeout 5 gh pr merge 3');
+  deniedBy('G5', 'timeout 5 npx wrangler deploy');
+  deniedBy('G5', 'setsid wrangler deploy');
+  deniedBy('G6', 'timeout 5 claude -p hi');
+  deniedBy('GC1', 'timeout 5 git -c core.hooksPath=hooks status');
+  deniedBy('GC3', 'timeout 5 bash -c "git push origin main"');
+  // A decoy word before the real command changes nothing.
+  assert.equal(run('find . -name git -exec gh pr merge 3 ;').decision, 'deny');
+  assert.equal(run('echo git; timeout 5 gh pr merge 3').rule, 'G4');
+  deniedBy('G1', 'Measure-Command git push origin main', { tool: 'PowerShell' });
+  deniedBy('G1', '$out = git push origin main', { tool: 'PowerShell' });
+  for (const command of [
+    'timeout 60 git status',
+    'timeout 120 git push origin lab/x',
+    'timeout 600 npm test',
+    'time git log --oneline -5',
+    'which git',
+    'command -v gh',
+    'grep -rn "git push origin main" lab/',
+    'echo "timeout 5 gh pr merge 3"',
+  ]) {
+    allowed(command);
+  }
+  allowed('$branch = git branch --show-current', { tool: 'PowerShell' });
+});
+
+test('GC3: a variable or a substitution as the program word', () => {
+  for (const command of [
+    'G=git; $G push origin main',
+    'G=git; "${G}" push origin lab/x',
+    '$(echo git) push origin main',
+    '`echo git` push origin main',
+    'G=/usr/bin/git && "$G" status',
+    '$TOOL pr merge 3',
+    '"$RUN" deploy',
+    'command $G push origin main',
+  ]) {
+    deniedBy('GC3', command);
+  }
+  for (const command of [
+    '$g = "git"; & $g push origin main',
+    '& $env:TOOL pr merge 3',
+    '& (Get-Command git) push origin main',
+    '& "$tool" deploy',
+    '. $g push origin main',
+  ]) {
+    deniedBy('GC3', command, { tool: 'PowerShell' });
+  }
+  // A variable program with nothing guarded on the line, and a variable that is not the
+  // program word, are left alone.
+  for (const command of [
+    '$EDITOR notes.txt',
+    '"$HOME/bin/tool" --version',
+    'BRANCH=$(git branch --show-current); echo "$BRANCH"',
+    'echo $HOME && git status',
+  ]) {
+    allowed(command);
+  }
+  for (const command of [
+    '$branch = git branch --show-current; $branch',
+    "$env:FOO = '1'; git status",
+    '$files = git ls-files; $files.Count',
+    '& { git status }',
+    '& git status',
+    '& $tool --version',
+  ]) {
+    allowed(command, { tool: 'PowerShell' });
+  }
+});
+
 test('GC4: an unreadable command that mentions git or gh is denied', () => {
   deniedBy('GC4', 'echo "open && git push origin main');
   deniedBy('GC4', "echo 'open; gh pr merge 3");
@@ -449,7 +552,9 @@ test('a shell call without command text is denied', () => {
 
 test('Monitor commands are read as both Bash and PowerShell', () => {
   // The backtick is an escape in PowerShell and a substitution in Bash.
-  deniedBy('G1', 'g`it push origin main', { tool: 'Monitor' });
+  // Read as Bash, the program word is a substitution; read as PowerShell, it is git.
+  deniedBy('GC3', 'g`it push origin main', { tool: 'Monitor' });
+  deniedBy('G1', 'g`it push origin main', { tool: 'PowerShell' });
   deniedBy('G1', 'echo `git push origin main`', { tool: 'Monitor' });
 });
 

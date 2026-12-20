@@ -4,7 +4,9 @@
 //     runs two seats with a fixed task line and posts a sticky review record
 
 import { loadFindings, standing } from './findings.mjs';
-import { resolveCommit, treeOf } from './git.mjs';
+import { changedFiles, mergeBase, resolveCommit, showFile, treeOf } from './git.mjs';
+import { refusal } from './github.mjs';
+import { isGatePath } from './guard-files.mjs';
 import { renderRecord } from './receipt.mjs';
 import { assertValid } from './schema.mjs';
 import { loadSchema, readState, writeState } from './state.mjs';
@@ -34,8 +36,46 @@ export function shipKitPr({ branch, lock, kind, api, push }) {
   let pr = api.findPr(branch);
   if (pr === null) pr = api.createDraft({ title: `${verb} lab kit ${lock.kitVersion}`, body, head: branch });
   else api.updateBody(pr.number, body);
-  api.markReady(pr.number);
+  const notReady = refusal(() => api.markReady(pr.number));
+  if (notReady !== null) {
+    return {
+      ok: true,
+      lines: [
+        `Kit PR pushed, still a draft: ${pr.url}`,
+        `The script could not mark it ready (${notReady}).`,
+        'Connor does it by hand: open the PR, click "Ready for review", and merge it when `lab-checks` is green.',
+      ],
+    };
+  }
   return { ok: true, lines: [`Kit PR ready: ${pr.url}`, 'It waits for Connor: merge it when `lab-checks` is green.'] };
+}
+
+// Why a PR cannot be reviewed from its own branch, or null. `/lab-review pr <n>` switches
+// the working folder to the PR's branch, and every command after that runs that branch's
+// copy of the lab: its scripts, its hooks and settings, its reviewer agent. A PR that
+// changed one of them could write its own PASS record, and its script code would run on
+// the laptop. So such a PR is refused before the switch. Nothing is lost by that: the
+// gate fails a PR with no receipt that changes these files, whatever a review says.
+//   base  the commit the PR is compared with
+//   head  the PR's head commit, already fetched
+export function prReviewProblem({ root, base, head }) {
+  const paths = changedFiles(root, base, head).map((file) => file.path);
+  const gated = paths.filter(isGatePath);
+  if (gated.length > 0) {
+    return `changes lab, CI or Claude settings files (${gated.slice(0, 3).join(', ')}${gated.length > 3 ? ` and ${gated.length - 3} more` : ''}), so a review from its branch would run the PR's own copy of the lab. Connor reads this PR himself`;
+  }
+  // `npm run lab` is whatever the root package.json says it is.
+  const labScript = (ref) => {
+    try {
+      return JSON.parse(showFile(root, ref, 'package.json') ?? '{}').scripts?.lab ?? null;
+    } catch {
+      return undefined;
+    }
+  };
+  if (paths.includes('package.json') && labScript(mergeBase(root, base, head)) !== labScript(head)) {
+    return 'changes the `lab` script in package.json, so `npm run lab` on its branch would run the PR\'s own code. Connor reads this PR himself';
+  }
+  return null;
 }
 
 // Starts the review of an outside change on the current branch: a state with the fixed

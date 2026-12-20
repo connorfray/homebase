@@ -69,7 +69,7 @@ test('a fresh install in a live session is all ok', (t) => {
   const lines = doctorLines(results);
   assert.equal(lines.at(-1), 'Doctor: all checks passed.');
   assert.match(lines[0], /^ok {3}kit files: kit 0\.1\.0, \d+ files match the lock$/);
-  for (const name of ['project settings', 'local settings', 'skills', 'agent teams', 'code mode', 'fork mode', 'git', 'node', 'gitleaks', 'GitHub login']) {
+  for (const name of ['actions pinned', 'project settings', 'local settings', 'skills', 'agent teams', 'code mode', 'fork mode', 'git', 'node', 'gitleaks', 'GitHub login']) {
     assert.ok(results.some((r) => r.name === name), name);
   }
 });
@@ -90,6 +90,14 @@ test('each broken thing is found on its own, with a fix', (t) => {
   repo.write('.lab/rules.json', '{"rules": [], "mcpReadOnly": []}');
   assert.deepEqual(failed(), ['kit files']);
   repo.git('checkout', '--', '.lab/rules.json');
+
+  // A workflow the project had before the kit, with an action pinned to a tag only.
+  repo.write('.github/workflows/ci.yml', 'jobs:\n  test:\n    steps:\n      - uses: actions/checkout@v5\n      - uses: actions/setup-node@v6\n');
+  assert.deepEqual(failed(), ['actions pinned']);
+  const pins = doctor().find((r) => r.name === 'actions pinned');
+  assert.equal(pins.detail, '2 not pinned to a full commit SHA: ci.yml: actions/checkout@v5, ci.yml: actions/setup-node@v6');
+  assert.match(pins.fix, /Pin each one to a full commit SHA/);
+  rmSync(path.join(repo.root, '.github', 'workflows', 'ci.yml'));
 
   const settingsPath = path.join(repo.root, '.claude', 'settings.json');
   const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));

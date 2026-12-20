@@ -9,6 +9,7 @@ import { redTests } from './redbase.mjs';
 import { countFindings, loadFindings, standing } from './findings.mjs';
 import { readNotes } from './flow.mjs';
 import { changedFiles, git, resolveCommit, status, treeOf } from './git.mjs';
+import { refusal } from './github.mjs';
 import { firstFileMatch } from './glob.mjs';
 import { isGatePath } from './guard-files.mjs';
 import { parseNumstat } from './lanes.mjs';
@@ -152,6 +153,10 @@ export function prTitle(state) {
 //   api   {findPr(branch), createDraft({title, body, head}), updateBody(n, body),
 //          markReady(n), enableAutoMerge(n)}
 //   push  (branch) => void: `git push -u origin <branch>`
+// GitHub may refuse the last two (the cloud proxy does, and a repository that does not
+// allow auto-merge refuses that one). The PR is pushed and carries its receipt by then,
+// so the step goes on: it says what is left for Connor to do by hand, and the phase is
+// still recorded.
 // Returns {ok, lines, phase?}.
 export function shipPr({ change, lock, briefText, draft, hasHandoff, api, push }) {
   const { root, branch, state, project } = change;
@@ -179,21 +184,35 @@ export function shipPr({ change, lock, briefText, draft, hasHandoff, api, push }
   let pr = api.findPr(branch);
   if (pr === null) pr = api.createDraft({ title: prTitle(state), body, head: branch });
   else api.updateBody(pr.number, body);
-  api.markReady(pr.number);
+  const notReady = refusal(() => api.markReady(pr.number));
   const brief = briefText === null ? null : checkBrief(briefText, { task: state.task.text, lanes: change.lanes, project, notAFix: true });
   const merge = (brief?.doorPaths.length ?? 0) > 0
     ? { auto: false, why: 'it went through a one-way door' }
     : autoMerge({ state, project, receipt: built.receipt, files: built.files });
-  if (merge.auto) api.enableAutoMerge(pr.number);
-  return {
-    ok: true,
-    phase: 'ci',
-    lines: [
-      `PR ready: ${pr.url}`,
-      merge.auto
-        ? 'Auto-merge is on: GitHub merges it once the required checks pass.'
-        : `This PR waits for Connor's merge click: ${merge.why}.`,
-      'Type `/clear`. When CI finishes, type `/lab-resume`.',
-    ],
-  };
+  const lines = [];
+  if (notReady === null) {
+    lines.push(`PR ready: ${pr.url}`);
+  } else {
+    lines.push(
+      `PR pushed with its receipt, still a draft: ${pr.url}`,
+      `The script could not mark it ready (${notReady}).`,
+      `Connor does it by hand: open the PR and click "Ready for review"${merge.auto ? ', then "Enable auto-merge" with squash' : ''}.`,
+    );
+  }
+  if (!merge.auto) {
+    lines.push(`This PR waits for Connor's merge click: ${merge.why}.`);
+  } else if (notReady === null) {
+    // A draft cannot be set to auto-merge, so this is tried only on a ready PR.
+    const noAuto = refusal(() => api.enableAutoMerge(pr.number));
+    if (noAuto === null) {
+      lines.push('Auto-merge is on: GitHub merges it once the required checks pass.');
+    } else {
+      lines.push(
+        `The script could not turn on auto-merge (${noAuto}).`,
+        'Connor does it by hand: on the PR, click "Enable auto-merge" with squash, or merge it once the required checks pass.',
+      );
+    }
+  }
+  lines.push('Type `/clear`. When CI finishes, type `/lab-resume`.');
+  return { ok: true, phase: 'ci', lines };
 }

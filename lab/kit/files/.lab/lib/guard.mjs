@@ -73,9 +73,23 @@ const GIT_BUILTINS = new Set([
   'status', 'submodule', 'switch', 'symbolic-ref', 'tag', 'update-index', 'update-ref', 'var',
   'verify-commit', 'verify-tag', 'version', 'whatchanged', 'worktree', 'write-tree',
 ]);
-const PROTECTED_KEY =
-  /^((alias|remote|push|branch|url|include|includeif|credential)(\..*)?|core\.(hookspath|fsmonitor))$/i;
-const PROTECTED_SECTION = /^(alias|remote|push|branch|url|include|includeif|credential|core)(\..*)?$/i;
+// Settings that change where a push goes or what git reads, and settings whose value is
+// a program git runs: one of those would run out of the guard's sight.
+const PROTECTED_KEY = new RegExp(
+  [
+    '^((alias|remote|push|branch|url|include|includeif|credential)(\\..*)?',
+    'core\\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy|alternaterefscommand)',
+    'diff\\.external|diff\\..+\\.(command|textconv)|merge\\..+\\.driver|filter\\..+\\.(clean|smudge|process)',
+    'pager\\..+|sequence\\.editor|gpg\\.(.+\\.)?program|(difftool|mergetool)\\..+\\.cmd',
+    'interactive\\.difffilter|init\\.templatedir|uploadpack\\.packobjectshook)$',
+  ].join('|'),
+  'i',
+);
+const PROTECTED_SECTION =
+  /^(alias|remote|push|branch|url|include|includeif|credential|core|diff|merge|filter|pager|sequence|gpg|difftool|mergetool|interactive|init|uploadpack)(\..*)?$/i;
+// A word that stands for a program the guard cannot name: a variable or a substitution.
+const UNNAMED_PROGRAM = /[$`]/;
+const ACTION_VERB = /(^|[^\w-])(push|merge|deploy)(?![\w-])/i;
 
 // The ids of the rules that apply to this tool in this lane.
 export function activeRules(rules, tool, lane) {
@@ -291,9 +305,20 @@ function checkGit(args, env, active, context) {
   return null;
 }
 
-function checkCommand(rawTokens, active, context) {
+// rawTokens are the words of one simple command. `scan` is false for the words after a
+// command runner, which the caller is already going through one by one.
+function checkCommand(rawTokens, active, context, scan = true) {
   const { tokens, env } = stripPrefix(rawTokens);
+  // PowerShell runs the value of a variable or an expression only after a call operator.
+  const called = context.dialect === 'powershell' && (tokens[0] === '&' || tokens[0] === '.');
+  if (called) tokens.shift();
   if (tokens.length === 0) return null;
+  if (active.has('GC3') && UNNAMED_PROGRAM.test(tokens[0]) && (called || context.dialect !== 'powershell')) {
+    const line = context.line ?? '';
+    if (mentionedPrograms(line).length > 0 || ACTION_VERB.test(line)) {
+      return deny('GC3', `the guard cannot tell which program "${tokens[0]}" runs: write the program's name out`);
+    }
+  }
   let program = programName(tokens[0]);
   let args = tokens.slice(1);
   if (/^git-[a-z][a-z-]*$/.test(program)) {
@@ -323,6 +348,16 @@ function checkCommand(rawTokens, active, context) {
       return deny(hidden.rule, `${hidden.program} may not be run through ${program}: run it directly`);
     }
   }
+  // A command runner such as timeout, setsid or find -exec runs the words after it, so
+  // the words from each guarded program or launcher on are checked as a command too.
+  if (scan && !GUARDED.has(program)) {
+    for (let i = 1; i < tokens.length; i += 1) {
+      const name = programName(tokens[i]);
+      if (!GUARDED.has(name) && !LAUNCHERS.has(name) && !/^git-[a-z][a-z-]*$/.test(name)) continue;
+      const inner = checkCommand(tokens.slice(i), active, context, false);
+      if (inner) return { ...inner, reason: `${inner.reason} (read as the command ${program} runs: "${tokens.slice(i, i + 4).join(' ')}")` };
+    }
+  }
   return writes();
 }
 
@@ -336,7 +371,7 @@ function decideShell(call, active, context) {
       return deny('GC4', 'this command has an unclosed quote or bracket, so the guard cannot read it');
     }
     // `dirs` collects the folders that `cd` commands in this line move to.
-    const scoped = { ...context, dirs: [] };
+    const scoped = { ...context, dirs: [], dialect, line: command };
     for (const simple of commands) {
       const denial = checkCommand(tokenize(simple, dialect), active, scoped);
       if (denial) return denial;

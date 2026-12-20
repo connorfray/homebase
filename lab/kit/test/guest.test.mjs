@@ -104,6 +104,15 @@ test('guest pr: an outside PR with no receipt, marked ready, pointing to /lab-re
   assert.equal(readRecord('receipt', body, loadSchema('receipt')).status, 'none');
   assert.deepEqual(result.lines, ['Guest PR ready: https://github.com/o/r/pull/21', 'Next, in a Claude Code session: /lab-review pr 21']);
   assert.throws(() => guestPr({ root: repo.root, branch: 'lab/x', state: null, briefText: null, api, push: () => {} }), /this is not a guest branch/);
+  // `gh pr ready` refused: the PR stays a draft and the script says what is left.
+  const refuse = () => { throw Object.assign(new Error('Command failed: gh pr ready'), { stderr: 'GraphQL: blocked by the proxy\n' }); };
+  const draft = guestPr({ root: repo.root, branch, state: readState(repo.root, branch), briefText: null, api: { ...api, findPr: () => ({ number: 21, url: 'https://github.com/o/r/pull/21' }), updateBody: () => {}, markReady: refuse }, push: () => {} });
+  assert.deepEqual([draft.ok, draft.lines], [true, [
+    'Guest PR pushed, still a draft: https://github.com/o/r/pull/21',
+    'The script could not mark it ready (GraphQL: blocked by the proxy).',
+    'Connor does it by hand: open the PR and click "Ready for review".',
+    'Next, in a Claude Code session: /lab-review pr 21',
+  ]]);
 });
 
 test('adopt: a guest ticket comes into the lead\'s change as unreviewed work', (t) => {

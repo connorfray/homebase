@@ -20,6 +20,22 @@ function gh(args, { input } = {}) {
   });
 }
 
+// Runs one GitHub step that may be refused. Marking a PR ready and turning on auto-merge
+// go through GraphQL, which the cloud proxy rejects, and GitHub refuses auto-merge where
+// the repository or the PR does not allow it. The branch is pushed by then, so the caller
+// goes on and tells Connor the step that is left to him.
+// Returns null when the step worked, else the reason on one line.
+export function refusal(step) {
+  try {
+    step();
+    return null;
+  } catch (error) {
+    const text = String(error?.stderr ?? '').trim() || String(error?.message ?? error);
+    const line = text.split('\n').map((l) => l.trim()).find((l) => l !== '') ?? 'no reason given';
+    return line.slice(0, 160);
+  }
+}
+
 const getJson = (path) => JSON.parse(gh([path]));
 // Every page of a list endpoint, as one array.
 const getAll = (path) => JSON.parse(gh(['--paginate', '--slurp', path])).flat();
@@ -89,7 +105,8 @@ export function githubApi(repo, { releaseSchema } = {}) {
       gh(['--method', 'PATCH', `repos/${repo}/pulls/${number}`, '--input', '-'], { input: JSON.stringify({ body }) });
     },
     // Marking a PR ready and turning on auto-merge have no REST route: these two use the
-    // gh commands, which need the laptop (the cloud proxy rejects GraphQL).
+    // gh commands, which need the laptop (the cloud proxy rejects GraphQL). Either may
+    // throw: callers run them through refusal().
     markReady(number) {
       execFileSync('gh', ['pr', 'ready', String(number), '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
     },

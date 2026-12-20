@@ -165,7 +165,8 @@ function scan(text, dialect, out) {
   let heredocs = [];
   let i = 0;
   const flush = () => {
-    if (cur.trim() !== '') out.push(cur.trim());
+    // A call operator whose script block was reported on its own leaves nothing to run.
+    if (cur.trim() !== '' && !(dialect === 'powershell' && cur.trim() === '&')) out.push(cur.trim());
     cur = '';
     wordStart = true;
   };
@@ -230,8 +231,12 @@ function scan(text, dialect, out) {
       (c === '{' && (dialect === 'powershell' || (wordStart && /\s/.test(next ?? ''))))
     ) {
       // A subshell, a group or a script block: its commands are reported on their own.
+      // A script block that a call operator runs (`& { ... }`) leaves no word behind,
+      // since everything it runs is in that report.
+      const before = cur.trim();
+      const calledBlock = c === '{' && dialect === 'powershell' && (before === '&' || before === '.');
       i = group(i);
-      cur += cur.trim() === '' ? '' : ` ${PLACEHOLDER} `;
+      cur += before === '' || calledBlock ? '' : ` ${PLACEHOLDER} `;
     } else if (doc) {
       heredocs.push(doc);
       cur += ' ';
@@ -255,6 +260,9 @@ function scan(text, dialect, out) {
       const prev = text[i - 1];
       if (c === '&' && (prev === '>' || prev === '<' || next === '>')) {
         cur += c; // part of a redirect such as 2>&1 or &>
+        i += 1;
+      } else if (c === '&' && dialect === 'powershell' && next !== '&' && cur.trim() === '') {
+        cur += c; // the call operator: the word after it is the program
         i += 1;
       } else {
         flush();

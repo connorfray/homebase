@@ -204,6 +204,26 @@ test('a PR without a receipt: NO-RECEIPT for light lanes and bots, a review for 
   assert.match(failsOf(guarded), /diff-guard items need Connor/);
 });
 
+test('a PR without a receipt may not change lab, CI or Claude settings files, reviewed or not', () => {
+  const record = ok({ target: 'pr', head: HEAD, tree: TREE, seats: 2, verdict: 'PASS', findings: { open: 0, confirmed: 0, fixed: 0, ids: [] } });
+  const none = (ciLane, extra = {}) => facts({ receipt: { status: 'none' }, ciLane, diffGuard: (d) => judge([], ciLane, d), ...extra });
+  for (const path of ['.github/workflows/lab-gate.yml', '.lab/rules.json', '.claude/settings.json', 'CLAUDE.md']) {
+    // With a PASS review record for this head, in enforce mode.
+    const reviewed = judgeGate(none('critical', { reviewRecord: record, changedPaths: [path, 'src/a.ts'] }));
+    assert.deepEqual([reviewed.comment.verdict, reviewed.exitCode], ['FAIL', 1], path);
+    assert.match(reviewed.fails.join('\n'), /changed in a PR with no receipt: \S+\. Make this change through the lab, where Connor can type `gate change`/);
+    // In a light lane, which needs no review, and from a bot.
+    assert.equal(judgeGate(none('quick', { changedPaths: [path] })).comment.verdict, 'FAIL', path);
+    assert.equal(judgeGate(none('standard', { botAuthor: true, changedPaths: [path] })).comment.verdict, 'FAIL', path);
+  }
+  // A kit file is caught by the kit check as well.
+  const kitFile = judgeGate(none('critical', { reviewRecord: record, changedPaths: ['.lab/lib/guard.mjs'], kit: 'modified' }));
+  assert.match(kitFile.fails.join('\n'), /kit files differ from the release/);
+  // Other files are as before: NO-RECEIPT, and green.
+  const plain = judgeGate(none('critical', { reviewRecord: record, changedPaths: ['src/a.ts', '.lab/work/lab/x/notes.md'] }));
+  assert.deepEqual([plain.comment.verdict, plain.exitCode, plain.fails], ['NO-RECEIPT', 0, []]);
+});
+
 test('a kit PR passes on its kit receipt alone, and fails when the check does not hold', () => {
   const kit = ok({ kind: 'kit-update', kitVersion: '0.1.1', kitCommit: HEAD, files: { '.lab/lanes.json': SHA256 } });
   const changedPaths = ['.lab/lanes.json', '.github/workflows/lab-gate.yml', '.claude/settings.json'];

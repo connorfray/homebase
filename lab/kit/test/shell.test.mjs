@@ -42,7 +42,10 @@ test('finds commands in subshells, groups and substitutions', () => {
 
 test('PowerShell script blocks and the call operator', () => {
   assert.deepEqual(ps(`& { ${PUSH} }`), [PUSH]);
-  assert.deepEqual(ps(`& git push origin main`), [PUSH]);
+  // The call operator stays, so the guard can tell `& $tool push` from `$tool = ...`.
+  assert.deepEqual(ps(`& git push origin main`), [`& ${PUSH}`]);
+  assert.deepEqual(ps(`ls; & $tool push; . { ${PUSH} }`), ['ls', '& $tool push', PUSH, '.']);
+  assert.deepEqual(squeeze(ps(`git status && & (Get-Command git) push`)), ['git status', 'Get-Command git', '& $(...) push']);
   assert.deepEqual(squeeze(ps(`if (Test-Path x) {${PUSH}}`)), ['Test-Path x', PUSH, 'if $(...) $(...)']);
   assert.deepEqual(squeeze(ps(`1..3 | ForEach-Object { ${PUSH} }`)), ['1..3', PUSH, 'ForEach-Object $(...)']);
   assert.deepEqual(ps(`Write-Output "$(${PUSH})"`)[0], PUSH);

@@ -6,6 +6,7 @@ import { execFileSync, execSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { unpinnedActions } from './gate-run.mjs';
 import { digestText } from './receipt.mjs';
 import { readCanaries } from './state.mjs';
 import { kitDrift, MIN_CLAUDE_CODE } from './start.mjs';
@@ -56,6 +57,16 @@ export function runDoctor({ root, lock, expected, env, home, probes = {}, manage
     if (drift.length === 0) add('kit files', 'ok', `kit ${lock.kitVersion}, ${Object.keys(lock.files).length} files match the lock`);
     else add('kit files', 'fail', `${drift.length} differ from the lock: ${drift.slice(0, 3).map((d) => `${d.path} (${d.problem})`).join(', ')}`, 'With every session closed: node <homebase>\\lab\\kit\\bin\\lab.mjs repair');
   }
+
+  // Workflows the project already had. The gate holds a PR to pinned actions only in the
+  // workflows it changes, so the ones that were unpinned before the kit came show up here,
+  // and in the installer's output, which runs this.
+  const workflowDir = join(root, '.github', 'workflows');
+  const unpinned = (existsSync(workflowDir) ? readdirSync(workflowDir) : [])
+    .filter((name) => /\.ya?ml$/i.test(name))
+    .flatMap((name) => unpinnedActions(readFileSync(join(workflowDir, name), 'utf8')).map((ref) => `${name}: ${ref}`));
+  if (unpinned.length === 0) add('actions pinned', 'ok', 'every workflow action names a full commit SHA');
+  else add('actions pinned', 'fail', `${unpinned.length} not pinned to a full commit SHA: ${unpinned.slice(0, 3).join(', ')}`, 'Pin each one to a full commit SHA in a PR of its own: `lab doctor --ci` fails in lab-checks until they are.');
 
   // Settings: the project file carries the kit's hooks, deny rules and switches.
   const settings = readJsonIf(join(root, '.claude', 'settings.json'));

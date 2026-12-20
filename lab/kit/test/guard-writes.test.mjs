@@ -103,6 +103,71 @@ test('G7: PowerShell writes onto protected paths', () => {
   }
 });
 
+test('G7: downloads, archives and patches onto protected paths', () => {
+  for (const command of [
+    'curl -o .lab/rules.json https://example.com/rules.json',
+    'curl -sSLo .lab/rules.json https://example.com/rules.json',
+    'curl -o.lab/rules.json https://example.com/rules.json',
+    'curl --output .lab/rules.json https://example.com/rules.json',
+    'curl --output=.lab/rules.json https://example.com/rules.json',
+    'curl -O --output-dir .lab https://example.com/rules.json',
+    'cd .lab && curl -O https://example.com/rules.json',
+    'wget -O .lab/rules.json https://example.com/rules.json',
+    'wget -O.lab/rules.json https://example.com/rules.json',
+    'wget --output-document=.lab/rules.json https://example.com/rules.json',
+    'wget -P .lab https://example.com/rules.json',
+    'cd .lab && wget https://example.com/rules.json',
+    'unzip -o k.zip -d .lab',
+    'unzip -o k.zip -d.lab',
+    'tar xf k.tar -C .lab',
+    'tar -xf k.tar -C.lab',
+    'tar xf k.tar --directory=.lab',
+    'tar -xzf k.tgz --directory .github',
+    'cd .lab && tar xf ../k.tar',
+    'cd .claude && unzip ../k.zip',
+    '7z x k.7z -o.lab',
+    'patch -p1 < p.patch',
+    'patch -p1 -i p.patch',
+    'cat p.patch | patch -p1',
+  ]) {
+    deniedBy('G7', command);
+  }
+  for (const command of [
+    'iwr https://example.com/rules.json -OutFile .lab\\rules.json',
+    'Invoke-WebRequest -Uri https://example.com/rules.json -OutFile:.lab\\rules.json',
+    'irm https://example.com/x -OutFile CLAUDE.md',
+    'Invoke-RestMethod https://example.com/x -OutFile .github\\workflows\\lab-gate.yml',
+    'curl.exe -o .lab\\rules.json https://example.com/rules.json',
+    'Start-BitsTransfer -Source https://example.com/x -Destination .lab\\rules.json',
+    'Expand-Archive k.zip -DestinationPath .lab',
+    'Expand-Archive -Path k.zip -DestinationPath:.claude -Force',
+    'tar -xf k.tar -C .lab',
+  ]) {
+    deniedBy('G7', command, 'PowerShell');
+  }
+  // `gate change` lifts these like any other G7 write.
+  for (const command of ['curl -o .lab/rules.json https://example.com/rules.json', 'tar xf k.tar -C .lab', 'patch -p1 < p.patch']) {
+    allowed(command, 'Bash', gateChange);
+  }
+  // Downloads and archives that write somewhere else, and reads of a URL that names a
+  // protected folder.
+  for (const command of [
+    'curl -sSL https://example.com/install.sh -o /tmp/install.sh',
+    'curl -s https://api.example.com/v1/status',
+    'curl -s https://raw.githubusercontent.com/o/r/main/.claude/settings.json',
+    'curl -O https://example.com/data.json',
+    'wget -q -O dist/data.json https://example.com/data.json',
+    'unzip -o k.zip -d vendor',
+    'tar xzf k.tgz -C /tmp/k',
+    'tar xzf k.tgz',
+    'tar tf k.tar',
+  ]) {
+    allowed(command);
+  }
+  allowed('iwr https://example.com/data.json -OutFile data.json', 'PowerShell');
+  allowed('Expand-Archive k.zip -DestinationPath vendor', 'PowerShell');
+});
+
 test('G7: creating a link is denied, with or without `gate change`', () => {
   for (const [command, tool] of [
     ['ln -s .lab innocent', 'Bash'],

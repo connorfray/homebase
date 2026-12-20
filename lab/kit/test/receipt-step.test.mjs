@@ -78,7 +78,7 @@ function ready(t, { lane = 'quick', project = projectWith(), files = { 'src/cart
     enableAutoMerge: (number) => calls.push(['enableAutoMerge', number]),
   };
   const ship = (options = {}) => shipPr({ change: change(), lock: null, briefText, draft: false, hasHandoff: true, api, push: (branch) => calls.push(['push', branch]), ...options });
-  return { repo, tree, base, change, build, briefText, ship, calls, project };
+  return { repo, tree, base, change, build, briefText, ship, calls, project, api };
 }
 const seat = (tree, n, verdict = 'NO_FINDINGS') => ({ round: 1, seat: n, model: 'claude-opus-5-5', effort: 'high', via: 'handback', briefSha256: SHA256, reviewedTree: tree, verdict });
 
@@ -220,6 +220,45 @@ test('a change that waits for Connor is marked ready without auto-merge, and say
   const result = ship();
   assert.deepEqual(calls.map((c) => c[0]), ['push', 'createDraft', 'markReady']);
   assert.match(result.lines[1], /^This PR waits for Connor's merge click: with reviews off or the gate observing, a standard change waits for Connor\.$/);
+});
+
+// What `gh` throws when GitHub, or the cloud proxy in front of it, refuses a call.
+const refused = (text) => () => {
+  throw Object.assign(new Error('Command failed: gh pr ready 9 --repo o/r'), { stderr: Buffer.from(`\n${text}\nmore detail\n`) });
+};
+
+test('pr goes on when marking the PR ready is refused, as in a cloud session, and says what is left for Connor', (t) => {
+  const { ship, calls, api } = ready(t);
+  const result = ship({ api: { ...api, markReady: refused('GraphQL: blocked by the proxy'), enableAutoMerge: () => assert.fail('a draft cannot be set to auto-merge') } });
+  assert.deepEqual(calls.map((c) => c[0]), ['push', 'createDraft'], 'the branch is pushed and the body has its receipt');
+  assert.deepEqual([result.ok, result.phase], [true, 'ci'], 'the phase is still recorded');
+  assert.deepEqual(result.lines, [
+    'PR pushed with its receipt, still a draft: https://github.com/o/r/pull/9',
+    'The script could not mark it ready (GraphQL: blocked by the proxy).',
+    'Connor does it by hand: open the PR and click "Ready for review", then "Enable auto-merge" with squash.',
+    'Type `/clear`. When CI finishes, type `/lab-resume`.',
+  ]);
+  // A change that waits for Connor's click anyway is told only about the first step.
+  const waiting = ready(t, { lane: 'standard', project: projectWith({ reviews: 'off', gateMode: 'observe' }) });
+  const lines = waiting.ship({ api: { ...waiting.api, markReady: refused('HTTP 403') } }).lines;
+  assert.equal(lines[2], 'Connor does it by hand: open the PR and click "Ready for review".');
+  assert.match(lines[3], /^This PR waits for Connor's merge click: /);
+});
+
+test('pr goes on when auto-merge is refused, on the laptop too', (t) => {
+  const { ship, calls, api } = ready(t);
+  const result = ship({ api: { ...api, enableAutoMerge: refused('GraphQL: Auto merge is not allowed for this repository (enablePullRequestAutoMerge)') } });
+  assert.deepEqual(calls.map((c) => c[0]), ['push', 'createDraft', 'markReady']);
+  assert.deepEqual([result.ok, result.phase], [true, 'ci']);
+  assert.deepEqual(result.lines, [
+    'PR ready: https://github.com/o/r/pull/9',
+    'The script could not turn on auto-merge (GraphQL: Auto merge is not allowed for this repository (enablePullRequestAutoMerge)).',
+    'Connor does it by hand: on the PR, click "Enable auto-merge" with squash, or merge it once the required checks pass.',
+    'Type `/clear`. When CI finishes, type `/lab-resume`.',
+  ]);
+  // An error with no stderr still gives a reason.
+  const bare = ship({ api: { ...api, enableAutoMerge: () => { throw new Error('spawnSync gh ENOENT'); } } });
+  assert.match(bare.lines[1], /could not turn on auto-merge \(spawnSync gh ENOENT\)/);
 });
 
 test('prTitle: the first line of the task, capitalized, without skip-ci markers', () => {

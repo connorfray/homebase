@@ -66,6 +66,13 @@ export function judgeGate(facts) {
     if (!light && !reviewed) {
       fails.push('this PR has no receipt and its lane needs a review: type `/lab-review pr <number>`');
     }
+    // Nobody could type `gate change` for it, and a review record does not stand in for
+    // that reply: the lab's own files change only in a lab change or a kit PR.
+    const gatePaths = facts.changedPaths.filter(isGatePath);
+    if (gatePaths.length > 0) {
+      fails.push(`lab, CI or Claude settings files changed in a PR with no receipt: ${gatePaths.slice(0, 5).join(', ')}. Make this change through the lab, where Connor can type \`gate change\``);
+    }
+    if (facts.kit === 'modified') fails.push('kit files differ from the release: kit files change only through a kit update');
     seatsOnHead = reviewed;
   } else if (isKit) {
     if (!facts.kitReceipt?.ok) fails.push(`the kit receipt does not hold: ${facts.kitReceipt?.reason ?? 'not checked'}`);

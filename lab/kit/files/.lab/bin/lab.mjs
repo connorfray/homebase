@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { judgeAcceptance } from '../lib/acceptance.mjs';
 import { briefPath, ensureBrief, readBriefFile } from '../lib/brief.mjs';
-import { buildReviewRecord, OUTSIDE_TASK, postReviewRecord, shipKitPr, startOutsideReview } from '../lib/outside.mjs';
+import { buildReviewRecord, OUTSIDE_TASK, postReviewRecord, prReviewProblem, shipKitPr, startOutsideReview } from '../lib/outside.mjs';
 import { buildReceipt, shipPr } from '../lib/receipt-step.mjs';
 import { isCountable, recordRed, runLint, writeBaseline } from '../lib/redbase.mjs';
 import { applyChecks, runChecks, runForCounts, runRepro } from '../lib/checks.mjs';
@@ -676,9 +676,21 @@ function reviewBrief(args = []) {
       const found = number > 0 ? githubApi(slug).getPrByNumber(number) : null;
       if (found === null) throw new UsageError(`there is no PR #${flags.pr}`);
       git(['fetch', '--quiet', 'origin', found.headRef], { cwd: root });
-      if (tryGit(['switch', '--quiet', found.headRef], { cwd: root }) === null) git(['switch', '--quiet', '--track', `origin/${found.headRef}`], { cwd: root });
-      target = { kind: 'pr', number };
+      const fetched = resolveCommit(root, 'FETCH_HEAD');
       base = defaultBase(root);
+      // Checked here, by the copy of the lab that is running now, before the switch
+      // hands the working folder to the PR's branch.
+      const problem = prReviewProblem({ root, base, head: fetched });
+      if (problem !== null) throw new Error(`PR #${number} ${problem}.`);
+      // A local branch of that name must be the commit that was just checked.
+      const local = tryGit(['rev-parse', '--verify', '--quiet', `refs/heads/${found.headRef}^{commit}`], { cwd: root })?.trim() ?? null;
+      if (local !== null && local !== fetched) throw new Error(`your local branch ${found.headRef} is not at the head of PR #${number}: update or delete it first`);
+      if (local !== null) git(['switch', '--quiet', found.headRef], { cwd: root });
+      else {
+        git(['switch', '--quiet', '--create', found.headRef, fetched], { cwd: root });
+        tryGit(['branch', '--quiet', '--set-upstream-to', `origin/${found.headRef}`], { cwd: root });
+      }
+      target = { kind: 'pr', number };
     } else {
       const sha = resolveCommit(root, flags.commit);
       const branch = `lab/review-${sha.slice(0, 10)}`;

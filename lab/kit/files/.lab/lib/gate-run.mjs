@@ -16,7 +16,7 @@ import { dirname } from 'node:path';
 import { parseDiff } from './diff.mjs';
 import { findItems, judge } from './diffguard.mjs';
 import { gateCommentText, judgeGate } from './gate.mjs';
-import { diffText, git, laneInputs, listFiles, showFile, treeOf } from './git.mjs';
+import { diffText, git, laneInputs, showFile, treeOf } from './git.mjs';
 import { computeLane, labelLane, maxLane } from './lanes.mjs';
 import { MERGE_TARGETS } from './merge.mjs';
 import { digestText, MARKERS, readRecord, renderRecord } from './receipt.mjs';
@@ -172,7 +172,9 @@ export function gatherFacts({ root, base, head, pr, labelsEver, comments, config
     .join('\n');
   const reviewRecord = readRecord('review', reviewText, schemas['review-record']);
 
-  const workflows = listFiles(root, head).filter((path) => WORKFLOW.test(path));
+  // Only the workflows this PR changes. An action that was unpinned before it is not this
+  // PR's doing: `lab doctor` reports those, at install time and after.
+  const workflows = changedPaths.filter((path) => WORKFLOW.test(path));
   const actionsPinned = workflows.every((path) => unpinnedActions(showFile(root, head, path) ?? '').length === 0);
   const kitFiles = lock === null ? [] : Object.keys(lock.files);
   const value = receipt.status === 'ok' ? receipt.value : null;
@@ -205,7 +207,8 @@ export function gatherFacts({ root, base, head, pr, labelsEver, comments, config
     scope: value?.kind === 'change' ? value.scope : { unpredicted: [], growth: 0 },
     riskPaths: computed.riskPaths,
     changedPaths,
-    kit: changedPaths.some((path) => kitFiles.includes(path)) && value?.kind === 'change' ? 'modified' : 'match',
+    // Only a kit PR, judged by its kit receipt, may change kit files.
+    kit: changedPaths.some((path) => kitFiles.includes(path)) && (value === null || value.kind === 'change') ? 'modified' : 'match',
     kitReceipt,
     workflowsChanged: changedPaths.some((path) => path.toLowerCase().startsWith('.github/workflows/')),
     actionsPinned,
