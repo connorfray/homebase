@@ -1,0 +1,59 @@
+# lab-checks: runs the project's checks for a pull request and for each push to main.
+# It runs the PR's code (npm ci runs lifecycle scripts, the tests run), so it holds no
+# secret and a read-only token. The commands come from the base branch's
+# .lab/project.json, read by the script, so a PR cannot choose its own checks.
+# One job that skips steps by lane, and no path filter: a required check that a filter
+# skips stays "Pending" and blocks merging.
+name: lab-checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lab-checks-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Full history: a single fetched commit has no merge base to compare with.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: node .lab/bin/lab.mjs check --ci --evidence "$RUNNER_TEMP/lab-checks/evidence.json"
+        env:
+          LAB_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          LAB_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+          LAB_PR_BODY: ${{ github.event.pull_request.body }}
+      - run: node .lab/bin/lab.mjs doctor --ci
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lab-checks-evidence
+          path: ${{ runner.temp }}/lab-checks/evidence.json
+          if-no-files-found: ignore
+
+  # The check a ruleset requires: one fixed name for this workflow.
+  lab-checks:
+    needs: checks
+    if: always() && (github.event_name == 'push' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULT" = "success"
+        env:
+          RESULT: ${{ needs.checks.result }}

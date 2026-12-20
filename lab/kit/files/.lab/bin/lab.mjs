@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { ensureBrief, readBriefFile } from '../lib/brief.mjs';
 import { buildReceipt, shipPr } from '../lib/receipt-step.mjs';
 import { applyChecks, runChecks, runRepro } from '../lib/checks.mjs';
+import { doctorCi, runCiChecks } from '../lib/ci.mjs';
 import { applyDecisions, checkFinding, confirmFinding, describe, loadFindings } from '../lib/findings.mjs';
 import { addNote, clip, hasHandoff, nextStep, readNotes, runBriefCheck } from '../lib/flow.mjs';
 import { resumeChange, statusLines } from '../lib/resume.mjs';
@@ -243,8 +244,38 @@ function note(args) {
   return 0;
 }
 
+// The commit a CI run compares with: the PR's base, or the commit before a push.
+function ciBase(root, flags) {
+  const named = flags.base ?? process.env.LAB_BASE_SHA;
+  if (named && !/^0+$/.test(named)) return resolveCommit(root, named);
+  return resolveCommit(root, 'HEAD~1');
+}
+
+// lab doctor --ci: what must hold in the repository itself.
+function doctor(args) {
+  const { flags } = parseArgs(args);
+  if (!flags.ci) throw new UsageError('only `lab doctor --ci` is built so far');
+  const result = doctorCi({ root: repoRoot(process.cwd()) });
+  for (const line of result.lines) console.log(line);
+  return result.ok ? 0 : 1;
+}
+
 // lab check: step 5. Runs the lane's checks on the committed tree and records them.
-function check() {
+// With --ci it is what lab-checks runs: no session, and the rules of the base branch.
+function check(args = []) {
+  const { flags } = parseArgs(args, ['base', 'evidence']);
+  if (flags.ci) {
+    const root = repoRoot(process.cwd());
+    let labels = [];
+    try {
+      labels = JSON.parse(process.env.LAB_LABELS || '[]') ?? [];
+    } catch {
+      // no labels
+    }
+    const result = runCiChecks({ root, base: ciBase(root, flags), labels: Array.isArray(labels) ? labels : [], prBody: process.env.LAB_PR_BODY ?? '', evidencePath: flags.evidence });
+    for (const line of result.lines) console.log(line);
+    return result.ok ? 0 : 1;
+  }
   const change = currentChange();
   if (change.state === null) throw new Error('no change is in progress on this branch: run `npm run lab -- next`');
   const run = runChecks(change);
@@ -375,7 +406,7 @@ function statusCommand() {
   return 0;
 }
 
-const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr, resume, status: statusCommand };
+const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr, resume, status: statusCommand, doctor };
 
 function main(argv) {
   const [name, ...args] = argv;

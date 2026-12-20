@@ -13,7 +13,31 @@ const read = (name) => readFileSync(new URL(name, dir), 'utf8').replace(/\r\n/g,
 const code = (name) => read(name).split('\n').map((line) => line.replace(/(^|\s)#.*$/, '')).join('\n');
 
 // Workflows still to come. This list only shrinks.
-const PENDING = ['lab-checks.yml', 'lab-selftest.yml'];
+const PENDING = ['lab-selftest.yml'];
+
+test('lab-checks: runs PR code, so it holds a read-only token, no secret and no credentials', () => {
+  const text = code('lab-checks.yml');
+  assert.match(text, /^on:\n  pull_request:\n    types: \[opened, synchronize, reopened, ready_for_review, labeled, unlabeled\]\n  push:\n    branches: \[main\]\n/m);
+  assert.doesNotMatch(text, /pull_request_target|workflow_run/);
+  assert.match(text, /^permissions:\n  contents: read\n\n/m);
+  assert.doesNotMatch(text, /: write\b/);
+  assert.doesNotMatch(text, /secrets\.|environment:|github\.token|GH_TOKEN/);
+  assert.match(text, /fetch-depth: 0/);
+  assert.match(text, /persist-credentials: false/);
+  // Drafts are skipped; pushes to main always run, since a squash merge is a new commit.
+  assert.equal(text.match(/github\.event_name == 'push' \|\| github\.event\.pull_request\.draft == false/g).length, 2);
+  const runs = text.split('\n').filter((line) => /^\s*(-\s+)?run:/.test(line)).map((line) => line.replace(/^\s*(-\s+)?run:\s*/, ''));
+  assert.deepEqual(runs, [
+    'npm ci',
+    'node .lab/bin/lab.mjs check --ci --evidence "$RUNNER_TEMP/lab-checks/evidence.json"',
+    'node .lab/bin/lab.mjs doctor --ci',
+    'test "$RESULT" = "success"',
+  ]);
+  // PR data reaches the script through env, never inside the command.
+  assert.match(text, /LAB_PR_BODY: \$\{\{ github\.event\.pull_request\.body \}\}/);
+  assert.match(text, /LAB_LABELS: \$\{\{ toJson\(github\.event\.pull_request\.labels\.\*\.name\) \}\}/);
+  assert.doesNotMatch(text, /continue-on-error/);
+});
 
 test('the kit ships the workflows of section 12, or lists them as still to come', () => {
   for (const name of ['lab-checks.yml', 'lab-gate.yml', 'lab-selftest.yml']) {

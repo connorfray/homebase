@@ -102,4 +102,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - The installer and the release step: `bin/lab.mjs` and `bin/installer.mjs`, with
   `install`, `update`, `repair` and `release`. It copies kit files, merges, seeds,
   proposes the project's commands, writes the lock and makes one commit on its branch.
+- CI checks: `files/.github/workflows/lab-checks.yml` with `lab check --ci` and
+  `lab doctor --ci` (`lib/ci.mjs`). The commands and lanes come from the base branch,
+  and the job holds a read-only token and no secret.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
