@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { ensureBrief, readBriefFile } from '../lib/brief.mjs';
 import { buildReceipt, shipPr } from '../lib/receipt-step.mjs';
 import { applyChecks, runChecks, runRepro } from '../lib/checks.mjs';
-import { doctorCi, runCiChecks } from '../lib/ci.mjs';
+import { doctorCi, notebookLint, runCiChecks } from '../lib/ci.mjs';
 import { deployProblems, runDeploy } from '../lib/deploy.mjs';
 import { applyDecisions, checkFinding, confirmFinding, describe, loadFindings } from '../lib/findings.mjs';
 import { addNote, clip, hasHandoff, nextStep, readNotes, runBriefCheck } from '../lib/flow.mjs';
@@ -290,6 +290,18 @@ function deploy() {
   return result.ok ? 0 : 1;
 }
 
+// lab notebook lint: checks docs/lab/ against the code it cites.
+function notebook(args) {
+  const { flags, positionals } = parseArgs(args, ['base']);
+  if (positionals[0] !== 'lint') throw new UsageError('usage: lab notebook lint [--base <ref>]');
+  const root = repoRoot(process.cwd());
+  const lint = notebookLint(root, flags.base ?? defaultBase(root));
+  for (const warning of lint.warnings) console.log(`warning: ${warning}`);
+  for (const error of lint.errors) console.log(`error: ${error}`);
+  console.log(lint.errors.length === 0 ? `Notebook lint passed${lint.warnings.length > 0 ? ` with ${lint.warnings.length} warnings` : ''}.` : `Notebook lint failed: ${lint.errors.length} errors.`);
+  return lint.errors.length === 0 ? 0 : 1;
+}
+
 // lab selftest: plants bait and expects every check to refuse it.
 function selftest() {
   const root = repoRoot(process.cwd());
@@ -313,7 +325,17 @@ function ciBase(root, flags) {
 function doctor(args) {
   const { flags } = parseArgs(args);
   if (!flags.ci) throw new UsageError('only `lab doctor --ci` is built so far');
-  const result = doctorCi({ root: repoRoot(process.cwd()) });
+  const root = repoRoot(process.cwd());
+  // In CI the base is known, so the notebook is linted too.
+  let base = null;
+  if (process.env.LAB_BASE_SHA) {
+    try {
+      base = ciBase(root, {});
+    } catch {
+      base = null;
+    }
+  }
+  const result = doctorCi({ root, base });
   for (const line of result.lines) console.log(line);
   return result.ok ? 0 : 1;
 }
@@ -496,7 +518,7 @@ function statusCommand() {
   return 0;
 }
 
-const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr, resume, status: statusCommand, doctor, selftest, deploy, 'scout-brief': scoutBrief, handoff };
+const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr, resume, status: statusCommand, doctor, selftest, deploy, 'scout-brief': scoutBrief, handoff, notebook };
 
 function main(argv) {
   const [name, ...args] = argv;

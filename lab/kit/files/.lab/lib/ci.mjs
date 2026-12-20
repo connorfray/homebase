@@ -9,8 +9,9 @@ import { dirname, join } from 'node:path';
 
 import { runChecks } from './checks.mjs';
 import { unpinnedActions } from './gate-run.mjs';
-import { listFiles, mergeBase, showFile } from './git.mjs';
+import { changedFiles, importedPaths, listFiles, mergeBase, showFile } from './git.mjs';
 import { labelLane } from './lanes.mjs';
+import { lintNotebook } from './notebook.mjs';
 import { readRecord } from './receipt.mjs';
 import { assertValid } from './schema.mjs';
 import { kitDrift } from './start.mjs';
@@ -65,9 +66,28 @@ export function runCiChecks({ root, base, labels = [], prBody = '', evidencePath
   return { ok: run.ok, lines, evidence, lane: run.lane ?? null };
 }
 
+// Lints docs/lab/ at HEAD against `base`. Returns {errors, warnings}.
+export function notebookLint(root, base) {
+  const from = mergeBase(root, base, 'HEAD');
+  const pages = (ref) =>
+    Object.fromEntries(
+      listFiles(root, ref)
+        .filter((path) => path.toLowerCase().startsWith('docs/lab/') && path.endsWith('.md'))
+        .map((path) => [path, showFile(root, ref, path) ?? '']),
+    );
+  return lintNotebook({
+    head: pages('HEAD'),
+    base: pages(from),
+    readFile: (path) => showFile(root, 'HEAD', path),
+    changed: changedFiles(root, base, 'HEAD').map((file) => file.path),
+    imported: importedPaths(root, 'HEAD'),
+  });
+}
+
 // `lab doctor --ci`: what must hold in the repository itself, whoever changed it.
+//   base  when given, the notebook is linted against it too
 // Returns {ok, lines}.
-export function doctorCi({ root }) {
+export function doctorCi({ root, base = null }) {
   const lines = [];
   let ok = true;
   const report = (name, problems) => {
@@ -86,5 +106,10 @@ export function doctorCi({ root }) {
   const claudeMd = join(root, 'CLAUDE.md');
   const length = existsSync(claudeMd) ? readFileSync(claudeMd, 'utf8').split('\n').length : 0;
   report(`CLAUDE.md under ${MAX_CLAUDE_MD_LINES} lines`, length > MAX_CLAUDE_MD_LINES ? [`${length} lines`] : []);
+  if (base !== null) {
+    const lint = notebookLint(root, base);
+    report('notebook lint', lint.errors);
+    for (const warning of lint.warnings.slice(0, 5)) lines.push(`  warning: ${warning}`);
+  }
   return { ok, lines: ['lab doctor --ci:', ...lines] };
 }

@@ -115,4 +115,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   works on real spend. Three small commands in `lib/small-steps.mjs`:
   `lab size --raise`, `lab scout-brief` and `lab handoff` (read back by
   `lab resume <subject>`).
+- `lab notebook lint` (`lib/notebook.mjs`): page budgets, citations checked against the
+  code, decision records immutable once accepted, each pitfall with its enforcer, and
+  no imported notebook pages. Files a pitfall cites are now a lane input.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

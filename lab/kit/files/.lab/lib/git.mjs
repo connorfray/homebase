@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { posix } from 'node:path';
 
 import { parseNumstat } from './lanes.mjs';
+import { pitfallCites } from './notebook.mjs';
 
 export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const INSTRUCTION_FILE = /(^|\/)(CLAUDE(\.local)?|AGENTS)\.md$/i;
@@ -129,5 +130,7 @@ export function laneInputs(cwd, base, head) {
       after: showFile(cwd, head, file.path),
     }));
   const imports = [...new Set([...importedPaths(cwd, from), ...importedPaths(cwd, head)])];
-  return { files, packageJsons, importedPaths: imports };
+  // Files a pitfall cites, as the pitfalls page stood before this change.
+  const pitfallPaths = pitfallCites(showFile(cwd, from, 'docs/lab/pitfalls.md'));
+  return { files, packageJsons, importedPaths: imports, pitfallPaths };
 }

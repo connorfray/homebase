@@ -40,6 +40,8 @@ jobs:
           LAB_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
           LAB_PR_BODY: ${{ github.event.pull_request.body }}
       - run: node .lab/bin/lab.mjs doctor --ci
+        env:
+          LAB_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
