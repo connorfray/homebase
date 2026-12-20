@@ -37,4 +37,8 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Cost meter: `files/.lab/prices.json`, `lib/prices.mjs` and `lib/meter.mjs`, which
   prices the new part of a transcript and counts each response once, and guard rule
   G13, the budget brake (protocol section 8).
+- Diff checks: `lib/diff.mjs` reads `git diff` output; `lib/secrets.mjs` holds the lab's
+  one list of secret patterns and scans added lines; `lib/diffguard.mjs` finds focused
+  or skipped tests, type-check suppressions, skip-CI markers and the rest of the
+  diff-guard list, and says which need Connor's `diff-guard ok` in each lane.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
