@@ -8,10 +8,11 @@ import { fileURLToPath } from 'node:url';
 
 import { headline } from '../lib/gate.mjs';
 import { runGate } from '../lib/gate-run.mjs';
-import { git, laneInputs, repoRoot, resolveCommit } from '../lib/git.mjs';
+import { git, laneInputs, repoRoot, repoSlug, resolveCommit } from '../lib/git.mjs';
 import { githubApi } from '../lib/github.mjs';
 import { computeLane, LANES } from '../lib/lanes.mjs';
 import { assertValid } from '../lib/schema.mjs';
+import { beginChange, pendingTask, startProblems } from '../lib/start.mjs';
 
 const KIT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -143,7 +144,46 @@ function gate(args) {
   return outcome.exitCode;
 }
 
-const COMMANDS = { size, gate };
+// lab start: step 1 of the loop. It refuses with the reasons, or makes the branch and
+// the first state from the task Connor typed.
+function start() {
+  const root = repoRoot(process.cwd());
+  const project = loadConfig(root, 'project');
+  const task = pendingTask(root);
+  const slug = repoSlug(root);
+  const problems = startProblems({
+    root,
+    env: process.env,
+    lock: loadConfig(root, 'lock', { optional: true }),
+    task,
+    mainRedOk: false,
+    mainRuns: (sha) => {
+      if (slug === null) throw new Error('origin is not a GitHub repository');
+      return githubApi(slug).mainRuns(sha);
+    },
+  });
+  const isRed = (p) => p.check === 'red main' && p.problem.startsWith('main is red');
+  const blocking = problems.filter((p) => !isRed(p));
+  if (blocking.length > 0) {
+    console.log('Cannot start yet:');
+    for (const p of blocking.slice(0, 6)) console.log(`- ${p.check}: ${p.problem}. ${p.fix}`);
+    if (blocking.length > 6) console.log(`- and ${blocking.length - 6} more`);
+    return 1;
+  }
+  const red = problems.find(isRed);
+  const { branch } = beginChange({ root, task, project, redMain: red ? red.problem : null });
+  if (red) {
+    console.log(`NEEDS CONNOR: ${red.problem}.`);
+    console.log(`Branch \`${branch}\`. While main is red, only a revert or a fix for main goes ahead.`);
+    console.log('Recommendation: `stop`, unless this task is that fix.');
+    console.log('Reply with one of these, as your whole message: `main red ok <reason>`, `stop`');
+    return 0;
+  }
+  console.log(`Started on \`${branch}\`. Run \`npm run lab -- next\`.`);
+  return 0;
+}
+
+const COMMANDS = { size, gate, start };
 
 function main(argv) {
   const [name, ...args] = argv;

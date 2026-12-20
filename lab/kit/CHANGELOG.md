@@ -73,4 +73,8 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   `lib/gate-run.mjs` (gathers the facts from git and GitHub, posts the sticky comment,
   writes the verdict file, checks a kit receipt) and `lib/github.mjs` (REST calls
   through `gh api`).
+- `lab start`: step 1 of the loop, in `lib/start.mjs`. It checks the kit against the
+  lock, the hook canaries of this session, the Claude Code version, fork mode, local
+  settings, a clean tree, a fresh main and a red main, then makes the branch and the
+  first state from the captured task.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

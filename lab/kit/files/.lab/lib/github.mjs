@@ -53,6 +53,12 @@ export function githubApi(repo, { releaseSchema } = {}) {
       if (existingId === null) gh(['--method', 'POST', `repos/${repo}/issues/${number}/comments`, '--input', '-'], { input });
       else gh(['--method', 'PATCH', `repos/${repo}/issues/comments/${existingId}`, '--input', '-'], { input });
     },
+    // The workflow runs for a commit: [{name, status, conclusion}]. Read through the
+    // Actions API, which a fine-grained token can call (the Checks API it cannot).
+    mainRuns(sha) {
+      const page = getJson(`repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`);
+      return (page.workflow_runs ?? []).map((run) => ({ name: run.name ?? '', status: run.status, conclusion: run.conclusion }));
+    },
     // The kit release at a commit of homebase, and whether that commit is merged on main.
     kitRelease(kitCommit) {
       if (!/^[0-9a-f]{40}$/.test(kitCommit)) throw new Error('the kit commit is not a full commit id');

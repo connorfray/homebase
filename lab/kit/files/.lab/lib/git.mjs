@@ -41,6 +41,13 @@ export const resolveCommit = (cwd, ref) => line(git(['rev-parse', '--verify', '-
 export const treeOf = (cwd, ref) => line(git(['rev-parse', '--verify', '--quiet', `${ref}^{tree}`], { cwd }));
 export const mergeBase = (cwd, a, b) => line(git(['merge-base', a, b], { cwd }));
 
+// "owner/name" of the GitHub repository behind `origin`, or null.
+export function repoSlug(cwd) {
+  const url = line(tryGit(['remote', 'get-url', 'origin'], { cwd }));
+  const m = url === null ? null : /github\.com[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(url);
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
 // The text of a file at a commit, or null when it is not there.
 export function showFile(cwd, ref, path) {
   return tryGit(['show', `${ref}:${path}`], { cwd });
