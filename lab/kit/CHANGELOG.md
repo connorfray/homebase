@@ -125,4 +125,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Review guides: `lab review-doc` and `lib/docx.mjs`, a dependency-free .docx writer and
   reader. A guide leads Connor through steps with a blank for each answer, and his
   answers are read back from the saved file.
+- Guest models (`lib/guest.mjs`): `lab guest start` makes a guest branch with the same
+  brief, `lab guest pr` opens it as an outside PR that is never auto-merged, and
+  `lab adopt` takes a guest's ticket into a Claude lead's change as unreviewed work.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

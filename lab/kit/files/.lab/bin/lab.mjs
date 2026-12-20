@@ -18,6 +18,7 @@ import { applyDecisions, checkFinding, confirmFinding, describe, loadFindings } 
 import { addNote, clip, hasHandoff, nextStep, readNotes, runBriefCheck } from '../lib/flow.mjs';
 import { resumeChange, statusLines } from '../lib/resume.mjs';
 import { headline } from '../lib/gate.mjs';
+import { adopt, guestPr, guestStart } from '../lib/guest.mjs';
 import { runGate } from '../lib/gate-run.mjs';
 import { currentBranch, git, laneInputs, repoRoot, repoSlug, resolveCommit, status, treeOf, tryGit } from '../lib/git.mjs';
 import { githubApi } from '../lib/github.mjs';
@@ -319,6 +320,43 @@ function reviewDoc(args) {
   return 0;
 }
 
+// lab guest start <model> "<task>" [--into <lab branch>] | lab guest pr
+function guest(args) {
+  const { flags, positionals } = parseArgs(args, ['into']);
+  const root = repoRoot(process.cwd());
+  const project = loadConfig(root, 'project');
+  if (positionals[0] === 'start') {
+    const result = guestStart({ root, model: positionals[1], task: positionals.slice(2).join(' '), into: flags.into, project });
+    for (const line of result.lines) console.log(line);
+    return 0;
+  }
+  if (positionals[0] === 'pr') {
+    const slug = repoSlug(root);
+    if (slug === null) throw new Error('origin is not a GitHub repository');
+    const branch = currentBranch(root);
+    const result = guestPr({
+      root,
+      branch,
+      state: branch === null ? null : readState(root, branch),
+      briefText: branch === null ? null : readBriefFile(root, branch),
+      api: githubApi(slug),
+      push: (b) => git(['push', '--quiet', '--set-upstream', 'origin', `${b}:${b}`], { cwd: root }),
+    });
+    for (const line of result.lines) console.log(line);
+    return 0;
+  }
+  throw new UsageError('usage: lab guest start <model> "<task>" [--into <lab branch>] | lab guest pr');
+}
+
+// lab adopt <guest branch>: takes a guest's ticket into the current change, unreviewed.
+function adoptCommand(args) {
+  const { positionals } = parseArgs(args);
+  const root = repoRoot(process.cwd());
+  const result = adopt({ root, guestBranch: positionals[0], project: loadConfig(root, 'project') });
+  for (const line of result.lines) console.log(line);
+  return result.ok ? 0 : 1;
+}
+
 // lab notebook lint: checks docs/lab/ against the code it cites.
 function notebook(args) {
   const { flags, positionals } = parseArgs(args, ['base']);
@@ -606,7 +644,7 @@ function statusCommand() {
   return 0;
 }
 
-const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr, resume, status: statusCommand, doctor, selftest, deploy, 'scout-brief': scoutBrief, handoff, notebook, 'review-doc': reviewDoc };
+const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr, resume, status: statusCommand, doctor, selftest, deploy, 'scout-brief': scoutBrief, handoff, notebook, 'review-doc': reviewDoc, guest, adopt: adoptCommand };
 
 function main(argv) {
   const [name, ...args] = argv;

@@ -215,6 +215,14 @@ export function nextStep({ root, branch, state, lanes, project }) {
         lines: ['The PR is ready and CI is running.', 'Type `/clear`. When CI finishes, type `/lab-resume`.'],
         stop: true,
       };
+    case 'guest':
+      return {
+        lines: [
+          'This is a guest branch: another lab\'s model builds here, in its own tool, from the brief.',
+          `When it is done, Connor runs ${run('guest pr')} in PowerShell, or a Claude lead adopts it with ${run('adopt <this branch>')}.`,
+        ],
+        stop: true,
+      };
     case 'shipped':
       return { lines: ['SHIPPED'], stop: true };
     default:
