@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { isLockfile, lockfileProblems } from './deps.mjs';
 import { parseDiff } from './diff.mjs';
 import { findItems, judge } from './diffguard.mjs';
 import { decidedRules } from './gate.mjs';
@@ -159,6 +160,13 @@ export function runChecks({ root, state, lanes, project }) {
   const messages = git(['log', '--format=%B%x00', `${state.base}..HEAD`], { cwd: root }).split('\0').map((m) => m.trim()).filter(Boolean);
   const guard = judge(findItems({ files, messages, lanes }), lane, decidedRules(state.approvals));
   builtin('diff-guard', 'lab check diff-guard', guard.open.map((rule) => `${rule} needs Connor's decision`));
+
+  // Any change to a lockfile: every package must come from the npm registry, under its
+  // own name and version. A lockfile the change deleted has nothing to check.
+  const locks = inputs.files.map((file) => file.path).filter((path) => isLockfile(path) && existsSync(join(root, path)));
+  if (locks.length > 0) {
+    builtin('dependencies', 'lab check dependencies', locks.flatMap((path) => lockfileProblems(readFileSync(join(root, path), 'utf8'), path)));
+  }
 
   for (const name of LANE_COMMANDS[lane]) {
     const mapped = project.commands[name];

@@ -151,4 +151,6 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   Nothing in it starts a trial.
 - The test ratchet (`lib/ratchet.mjs`), from the standard lane up: the runners' own test
   lists on the base and on the head; fewer tests or more skips fail.
+- The Dependencies lockfile check (`lib/deps.mjs`): on any lockfile change, every
+  package must resolve to the npm registry under its own name and version.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
