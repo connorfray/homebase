@@ -96,4 +96,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - `lab resume` and `lab status`, in `lib/resume.mjs`. Resume rebuilds a change's state,
   brief and notes from its PR when the session has none, reads what CI did, and ends
   with `SHIPPED <url>`, a way back to the checks, or `NEEDS CONNOR`.
+- Seed files and `components.json`: the project settings, quarantine list, architecture
+  rules, notebook pages and first decision record a project starts with, and the list
+  of the lab's parts with what each must earn.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

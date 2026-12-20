@@ -1,0 +1,25 @@
+{
+  "commands": {},
+  "extraRiskGlobs": [],
+  "oneWayDoorGlobs": ["**/*auth*", "**/wrangler.*", ".github/workflows/*deploy*"],
+  "trustBoundaryGlobs": [],
+  "contractGlobs": [],
+  "ignoreForSize": [],
+  "regressionDir": "test/regression",
+  "githubPlan": "pro",
+  "gateMode": "observe",
+  "reviews": "off",
+  "outsideReview": {
+    "providers": [],
+    "tiers": [],
+    "mode": "off",
+    "spotRate": 0
+  },
+  "budgets": {
+    "docs": { "targetUsd": 0.4, "ceilingUsd": 1.5 },
+    "quick": { "targetUsd": 0.85, "ceilingUsd": 3 },
+    "standard": { "targetUsd": 3.55, "ceilingUsd": 10 },
+    "critical": { "targetUsd": 7.7, "ceilingUsd": 22 }
+  },
+  "deploy": { "mode": "laptop" }
+}
