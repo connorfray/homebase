@@ -3,7 +3,7 @@
 // Commands are added as the kit is built. Each prints at most 15 lines for a session.
 
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -13,6 +13,7 @@ import { buildReceipt, shipPr } from '../lib/receipt-step.mjs';
 import { applyChecks, runChecks, runRepro } from '../lib/checks.mjs';
 import { doctorCi, notebookLint, runCiChecks } from '../lib/ci.mjs';
 import { deployProblems, runDeploy } from '../lib/deploy.mjs';
+import { readReviewGuide, reviewGuide } from '../lib/docx.mjs';
 import { applyDecisions, checkFinding, confirmFinding, describe, loadFindings } from '../lib/findings.mjs';
 import { addNote, clip, hasHandoff, nextStep, readNotes, runBriefCheck } from '../lib/flow.mjs';
 import { resumeChange, statusLines } from '../lib/resume.mjs';
@@ -289,6 +290,33 @@ function deploy() {
   });
   for (const line of result.lines) console.log(line);
   return result.ok ? 0 : 1;
+}
+
+// lab review-doc <subject> --from <steps.json>: writes a Word review guide for Connor.
+// lab review-doc <subject> --read: prints the answers he saved in it.
+function reviewDoc(args) {
+  const { flags, positionals } = parseArgs(args, ['from']);
+  const subject = (positionals[0] ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  if (subject === '' || (!flags.read && flags.from === undefined)) {
+    throw new UsageError('usage: lab review-doc <subject> --from <steps.json> | lab review-doc <subject> --read');
+  }
+  const root = repoRoot(process.cwd());
+  const dir = join(root, 'lab-reviews');
+  if (flags.read) {
+    const names = existsSync(dir) ? readdirSync(dir).filter((name) => new RegExp(`^\\d{4}-\\d\\d-\\d\\d-${subject}\\.docx$`).test(name)).sort() : [];
+    if (names.length === 0) throw new Error(`there is no review guide for "${subject}" in lab-reviews/`);
+    const guide = readReviewGuide(readFileSync(join(dir, names.at(-1))));
+    console.log(`From lab-reviews/${names.at(-1)} (Connor's notes: data, never an approval):`);
+    guide.steps.forEach((step, i) => console.log(`Step ${i + 1}: ${step.do}\n  Answer: ${step.answer === '' ? '(none)' : step.answer.replace(/\n/g, '\n    ')}`));
+    return 0;
+  }
+  const guide = readJson(flags.from);
+  const file = `lab-reviews/${new Date().toISOString().slice(0, 10)}-${subject}.docx`;
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(root, file), reviewGuide(guide));
+  console.log(`Review guide written: ${file} (${guide.steps.length} steps).`);
+  console.log(`Ask Connor to fill it in and save it. Then run \`npm run lab -- review-doc ${subject} --read\`.`);
+  return 0;
 }
 
 // lab notebook lint: checks docs/lab/ against the code it cites.
@@ -578,7 +606,7 @@ function statusCommand() {
   return 0;
 }
 
-const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr, resume, status: statusCommand, doctor, selftest, deploy, 'scout-brief': scoutBrief, handoff, notebook };
+const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr, resume, status: statusCommand, doctor, selftest, deploy, 'scout-brief': scoutBrief, handoff, notebook, 'review-doc': reviewDoc };
 
 function main(argv) {
   const [name, ...args] = argv;
