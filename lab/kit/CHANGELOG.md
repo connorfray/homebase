@@ -208,20 +208,27 @@ tag `lab-kit-v0.1.0` on main.
   tests copied in after each run, with stops, cost and the overhead ratio.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
 
-### Not in 0.1.0
+### Built, and not yet run for real
 
-Parts of the protocol that this release does not build. Each is named in the pull
-request that came nearest to it.
+Every part of the kit tree in section 12 of the protocol is built and has kit tests.
+These parts have run only against stand-ins, since they need a live Claude Code
+session, a GitHub runner in a repo that has the kit, an administrator window or money.
+Stage 1 of the protocol is where they are first tried:
 
-- **Never run for real:** the hooks and the guard inside a live Claude Code session, the
-  review seats, the receipt and `lab pr` against GitHub, `lab-checks` and `lab-gate` on a
-  runner, `setup` (rulesets), `install-managed`, and the cloud path of `lab tools`. Stage 1
-  of the protocol is where they are first tried.
-- **Lint:** ESLint and Biome are counted against the baseline. Any other linter passes
-  or fails on its exit code.
-- **Bench:** both runners are built and neither has started a real trial. Whether Claude
-  Code still accepts `--max-turns` is for the smoke run to show. There are no cases yet.
-- **Live metrics** and the ledger of section 14, the auditor, and the homebase-lab Worker
-  (lessons, outside reviews) are later stages, outside the kit.
-- **`rulesets/lab-main.json`** is what `setup --enforce` sends, not yet a download from a
-  real repo's ruleset. Replace it with the pilot repo's export in Stage 5a if they differ.
+- the hooks and the guard on real tool calls, the review seats, the receipt and `lab pr`;
+- `lab-checks` and `lab-gate` on a runner;
+- `setup` (the ruleset) and `install-managed`;
+- the cloud path of `lab tools`;
+- the installer's prompt, in a real terminal;
+- both bench runners. Whether Claude Code still accepts `--max-turns`, which its help
+  text no longer lists, is for the smoke run to show.
+
+`rulesets/lab-main.json` is what `setup --enforce` sends, not yet a download from a real
+repo's ruleset. Compare it with the pilot repo's export in Stage 5a.
+
+### Outside the kit
+
+- The ledger, the auditor, lessons and outside reviews belong to the homebase-lab Worker
+  (`cloud/lab/`), which later stages build.
+- Bench cases: the private repo of snapshots, labels and hidden tests.
+- A linter other than ESLint or Biome passes or fails on its exit code, with no baseline.
