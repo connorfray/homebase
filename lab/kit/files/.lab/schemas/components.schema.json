@@ -1,0 +1,66 @@
+{
+  "title": "lab/kit/components.json: each part of the lab and what it must earn",
+  "type": "object",
+  "properties": {
+    "valuePerCatchUsd": {
+      "type": "number",
+      "minimum": 0
+    },
+    "valuePerMinuteUsd": {
+      "type": "number",
+      "minimum": 0
+    },
+    "parts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "safety",
+              "process"
+            ]
+          },
+          "hypothesis": {
+            "type": "string"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "costUsd": {
+            "type": "number",
+            "minimum": 0
+          },
+          "connorMinutes": {
+            "type": "number",
+            "minimum": 0
+          },
+          "expectedCatchRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "hypothesis",
+          "metric",
+          "costUsd",
+          "connorMinutes",
+          "expectedCatchRate"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "valuePerCatchUsd",
+    "valuePerMinuteUsd",
+    "parts"
+  ],
+  "additionalProperties": false
+}

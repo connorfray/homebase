@@ -7,4 +7,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 
 - Lane rules: `files/.lab/lanes.json`, with the glob matcher and the lane computation in
   `files/.lab/lib/` (protocol section 2).
+- Schemas: a small validator in `files/.lab/lib/schema.mjs` and the schemas of the
+  config files (lanes, lock, project, prices, quarantine, baseline, release, components)
+  in `files/.lab/schemas/` (protocol section 6). Unknown keys fail.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

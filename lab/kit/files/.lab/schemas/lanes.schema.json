@@ -1,0 +1,82 @@
+{
+  "title": ".lab/lanes.json: lane rules",
+  "type": "object",
+  "properties": {
+    "riskGlobs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "docsGlobs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "buildConfigGlobs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "ignoreForSize": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "dependencyFields": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "quickMax": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lines": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "files",
+        "lines"
+      ],
+      "additionalProperties": false
+    },
+    "criticalOver": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lines": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "files",
+        "lines"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "riskGlobs",
+    "docsGlobs",
+    "buildConfigGlobs",
+    "ignoreForSize",
+    "dependencyFields",
+    "quickMax",
+    "criticalOver"
+  ],
+  "additionalProperties": false
+}

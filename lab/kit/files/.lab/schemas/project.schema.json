@@ -1,0 +1,246 @@
+{
+  "title": ".lab/project.json: project settings",
+  "type": "object",
+  "properties": {
+    "commands": {
+      "type": "object",
+      "properties": {
+        "typecheck": {
+          "type": "string"
+        },
+        "lint": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "build": {
+          "type": "string"
+        },
+        "e2e": {
+          "type": "string"
+        },
+        "workerTypes": {
+          "type": "string"
+        },
+        "workerDryRun": {
+          "type": "string"
+        },
+        "migrations": {
+          "type": "string"
+        },
+        "depcruise": {
+          "type": "string"
+        },
+        "deploy": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "extraRiskGlobs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "oneWayDoorGlobs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "trustBoundaryGlobs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "contractGlobs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "ignoreForSize": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "regressionDir": {
+      "type": "string"
+    },
+    "githubPlan": {
+      "enum": [
+        "free",
+        "pro"
+      ]
+    },
+    "gateMode": {
+      "enum": [
+        "observe",
+        "enforce"
+      ]
+    },
+    "reviews": {
+      "enum": [
+        "off",
+        "on"
+      ]
+    },
+    "outsideReview": {
+      "type": "object",
+      "properties": {
+        "providers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tiers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mode": {
+          "enum": [
+            "off",
+            "advisory",
+            "blocking"
+          ]
+        },
+        "spotRate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "required": [
+        "providers",
+        "tiers",
+        "mode",
+        "spotRate"
+      ],
+      "additionalProperties": false
+    },
+    "budgets": {
+      "type": "object",
+      "properties": {
+        "docs": {
+          "type": "object",
+          "properties": {
+            "targetUsd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "ceilingUsd": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "targetUsd",
+            "ceilingUsd"
+          ],
+          "additionalProperties": false
+        },
+        "quick": {
+          "type": "object",
+          "properties": {
+            "targetUsd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "ceilingUsd": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "targetUsd",
+            "ceilingUsd"
+          ],
+          "additionalProperties": false
+        },
+        "standard": {
+          "type": "object",
+          "properties": {
+            "targetUsd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "ceilingUsd": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "targetUsd",
+            "ceilingUsd"
+          ],
+          "additionalProperties": false
+        },
+        "critical": {
+          "type": "object",
+          "properties": {
+            "targetUsd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "ceilingUsd": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "targetUsd",
+            "ceilingUsd"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "docs",
+        "quick",
+        "standard",
+        "critical"
+      ],
+      "additionalProperties": false
+    },
+    "deploy": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "laptop",
+            "ci",
+            "none"
+          ]
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "commands",
+    "extraRiskGlobs",
+    "oneWayDoorGlobs",
+    "trustBoundaryGlobs",
+    "contractGlobs",
+    "ignoreForSize",
+    "regressionDir",
+    "githubPlan",
+    "gateMode",
+    "reviews",
+    "outsideReview",
+    "budgets",
+    "deploy"
+  ],
+  "additionalProperties": false
+}

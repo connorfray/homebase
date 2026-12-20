@@ -1,0 +1,42 @@
+{
+  "title": "The kit lock: installed kit version and file digests",
+  "type": "object",
+  "properties": {
+    "kitVersion": {
+      "type": "string"
+    },
+    "kitCommit": {
+      "$ref": "#/$defs/sha"
+    },
+    "installedAt": {
+      "$ref": "#/$defs/iso"
+    },
+    "files": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/sha256"
+      }
+    }
+  },
+  "required": [
+    "kitVersion",
+    "kitCommit",
+    "installedAt",
+    "files"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "iso": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    }
+  }
+}

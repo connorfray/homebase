@@ -1,0 +1,58 @@
+{
+  "title": "lab/kit/release.json: one kit release. Keys are frozen within a major version",
+  "type": "object",
+  "properties": {
+    "kitVersion": {
+      "type": "string"
+    },
+    "minClaudeCode": {
+      "type": "string"
+    },
+    "files": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/sha256"
+      }
+    },
+    "merged": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/sha256"
+      }
+    },
+    "seeded": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "workflows": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "devDependencies": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "kitVersion",
+    "minClaudeCode",
+    "files",
+    "merged",
+    "seeded",
+    "workflows",
+    "devDependencies"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}
