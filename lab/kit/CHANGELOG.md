@@ -99,4 +99,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Seed files and `components.json`: the project settings, quarantine list, architecture
   rules, notebook pages and first decision record a project starts with, and the list
   of the lab's parts with what each must earn.
+- The installer and the release step: `bin/lab.mjs` and `bin/installer.mjs`, with
+  `install`, `update`, `repair` and `release`. It copies kit files, merges, seeds,
+  proposes the project's commands, writes the lock and makes one commit on its branch.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
