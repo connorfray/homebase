@@ -86,4 +86,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - `lab review-brief`: step 6, in `lib/review-step.mjs`. It writes the review diff and a
   sealed brief per seat, prints the exact dispatch the guard allows, and handles round
   2. `lab next` waits for every seat before moving on.
+- `lab findings`: step 7, in `lib/findings.mjs`. A finding is confirmed by a failing
+  assertion in its repro on the reviewed tree, fixed when the same repro passes on a
+  later tree, refuted by its own repro passing, and otherwise settled only by Connor.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

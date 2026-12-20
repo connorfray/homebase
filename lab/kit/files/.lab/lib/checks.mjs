@@ -7,7 +7,7 @@
 // or whose report shows zero tests, fails.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { parseDiff } from './diff.mjs';
@@ -60,7 +60,9 @@ export function readReport(path) {
 function withReport(command, reportFile) {
   const env = { LAB_REPORT_FILE: reportFile };
   if (/^npx vitest run\b/.test(command)) {
-    return { command: `${command} --reporter=default --reporter=json --outputFile.json="${reportFile}" --exclude "**/lab-repro/**"`, env };
+    // A repro run names a file in lab-repro/ itself; every other run leaves that folder out.
+    const exclude = command.includes('lab-repro/') ? '' : ' --exclude "**/lab-repro/**"';
+    return { command: `${command} --reporter=default --reporter=json --outputFile.json="${reportFile}"${exclude}`, env };
   }
   if (/^npx playwright test\b/.test(command)) {
     return { command: `${command} --reporter=json`, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: reportFile } };
@@ -96,6 +98,26 @@ function runOnce(root, name, mapped, tree) {
   }
   const tail = `${result.stdout ?? ''}${result.stderr ?? ''}`.trimEnd().split('\n').slice(-6);
   return { check, tail };
+}
+
+// Runs a finding's repro (findings.mjs) and says whether it failed on an assertion.
+// A test body from a reviewer is written to lab-repro/ first. For `npx tsc -b` an error
+// counts only inside the lines the finding cites.
+export function runRepro(root, repro, finding) {
+  if (repro.testFile) {
+    mkdirSync(join(root, 'lab-repro'), { recursive: true });
+    writeFileSync(join(root, repro.testFile), repro.testBody);
+  }
+  if (repro.command === 'npx tsc -b') {
+    const result = spawnSync(repro.command, { cwd: root, shell: true, encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+    const cited = `${result.stdout ?? ''}${result.stderr ?? ''}`.split('\n').some((line) => {
+      const m = /^(.+?)\((\d+),\d+\): error /.exec(line.trim());
+      return m && m[1].replace(/\\/g, '/').endsWith(finding.file) && Number(m[2]) >= finding.line_start && Number(m[2]) <= finding.line_end;
+    });
+    return { exit: result.status ?? 1, assertion: cited };
+  }
+  const { check } = runOnce(root, 'unit', repro.command, 'repro');
+  return { exit: check.exit, assertion: check.failKind === 'assertion' };
 }
 
 // Runs one mapped command. A failed test command reruns once on the same tree: a pass

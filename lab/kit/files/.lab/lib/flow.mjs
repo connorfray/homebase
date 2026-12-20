@@ -6,6 +6,7 @@ import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { applyBrief, briefPath, checkBrief, ensureBrief, readBriefFile } from './brief.mjs';
+import { applyDecisions, describe, loadFindings, standing } from './findings.mjs';
 import { resolveCommit, status, treeOf } from './git.mjs';
 import { SEATS } from './review-step.mjs';
 import { branchDir, updateState } from './state.mjs';
@@ -147,6 +148,52 @@ export function nextStep({ root, branch, state, lanes, project }) {
         ],
         stop: false,
       };
+    }
+    case 'findings': {
+      applyDecisions(root, branch, state.approvals);
+      const findings = loadFindings(root, branch).map((entry) => entry.finding);
+      const { toConfirm, toFix, forConnor } = standing(findings);
+      if (toConfirm.length > 0) {
+        return {
+          lines: [
+            `Step 7, findings: ${toConfirm.length} to reproduce.`,
+            ...toConfirm.slice(0, 5).map((f) => `- ${describe(f)}`),
+            `For each, run ${run('findings confirm <id>')}. It runs the finding's own repro on the reviewed tree.`,
+            `If that repro cannot run, write one: ${run('findings confirm <id> --repro "npx vitest run <file> -t <name>"')}.`,
+            'Reproduce before you change any code. Do not argue a finding closed.',
+          ],
+          stop: false,
+        };
+      }
+      if (toFix.length > 0) {
+        return {
+          lines: [
+            `Step 7, findings: ${toFix.length} confirmed, to fix.`,
+            ...toFix.slice(0, 5).map((f) => `- ${describe(f)}`),
+            `Fix each, commit, then run ${run('findings check <id>')}: the same repro must now pass.`,
+            'Leave the repro as it is. A changed repro closes nothing.',
+          ],
+          stop: false,
+        };
+      }
+      if (forConnor.length > 0) {
+        const next = updateState(root, branch, (s) => {
+          s.pendingCard = { id: 'findings', replies: ['accept <id> <reason>', 'refute <id> <reason>', 'defer <id> <issue>', 'stop'] };
+        });
+        return card(`${forConnor.length} finding${forConnor.length > 1 ? 's' : ''} could not be reproduced either way.`, [
+          ...forConnor.slice(0, 5).map((f) => `- ${describe(f)}`),
+          'Show him each finding in full, with what the repro did.',
+          'Recommendation: `defer <id> <issue>` for a real risk that needs more work, `refute <id> <reason>` only with a reason he can check.',
+          `Reply with one of these, as your whole message: ${next.pendingCard.replies.map((r) => `\`${r}\``).join(', ')}`,
+        ]);
+      }
+      // Everything is settled. A fix changed the code, so fresh seats review the new head.
+      const headTree = treeOf(root, 'HEAD');
+      const onHead = state.reviews.filter((r) => r.reviewedTree === headTree && r.verdict !== 'INCOMPLETE').length;
+      const next = updateState(root, branch, (s) => {
+        s.phase = onHead >= SEATS[s.lane.effective] ? 'receipt' : 'review';
+      });
+      return nextStep({ root, branch, state: next, lanes, project });
     }
     case 'shipped':
       return { lines: ['SHIPPED'], stop: true };

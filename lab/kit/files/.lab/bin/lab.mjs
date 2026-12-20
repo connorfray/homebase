@@ -7,11 +7,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { ensureBrief } from '../lib/brief.mjs';
-import { applyChecks, runChecks } from '../lib/checks.mjs';
+import { applyChecks, runChecks, runRepro } from '../lib/checks.mjs';
+import { applyDecisions, checkFinding, confirmFinding, describe, loadFindings } from '../lib/findings.mjs';
 import { addNote, clip, nextStep, runBriefCheck } from '../lib/flow.mjs';
 import { headline } from '../lib/gate.mjs';
 import { runGate } from '../lib/gate-run.mjs';
-import { currentBranch, git, laneInputs, repoRoot, repoSlug, resolveCommit } from '../lib/git.mjs';
+import { currentBranch, git, laneInputs, repoRoot, repoSlug, resolveCommit, status, treeOf } from '../lib/git.mjs';
 import { githubApi } from '../lib/github.mjs';
 import { computeLane, LANES } from '../lib/lanes.mjs';
 import { writeReviewBriefs } from '../lib/review-step.mjs';
@@ -260,7 +261,38 @@ function reviewBrief() {
   return result.ok || result.needsConnor ? 0 : 1;
 }
 
-const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief };
+// lab findings: step 7. With no arguments it lists the findings; `confirm <id>` runs a
+// repro on the reviewed tree; `check <id>` runs the same repro after the fix.
+function findings(args) {
+  const { flags, positionals } = parseArgs(args, ['repro']);
+  const change = currentChange();
+  if (change.state === null) throw new Error('no change is in progress on this branch: run `npm run lab -- next`');
+  const { root, branch } = change;
+  const [verb, id] = positionals;
+  if (verb === undefined) {
+    applyDecisions(root, branch, change.state.approvals);
+    const all = loadFindings(root, branch).map((entry) => entry.finding);
+    if (all.length === 0) console.log('No findings.');
+    for (const line of clip(all.map((f) => `- ${describe(f)}`))) console.log(line);
+    return 0;
+  }
+  if (!['confirm', 'check'].includes(verb) || id === undefined) {
+    throw new UsageError('usage: lab findings [confirm <id> [--repro "<command>"] | check <id>]');
+  }
+  if (status(root).length > 0) throw new Error('commit your work first: a repro runs on a committed tree');
+  const headTree = treeOf(root, 'HEAD');
+  const finding = loadFindings(root, branch).find((entry) => entry.finding.id === id)?.finding;
+  const run = (repro) => runRepro(root, repro, finding);
+  const result =
+    verb === 'confirm'
+      ? confirmFinding({ root, branch, id, override: flags.repro, headTree, run })
+      : checkFinding({ root, branch, id, headTree, run });
+  console.log(`${id} is now ${result}.`);
+  printStep(nextStep(change));
+  return 0;
+}
+
+const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings };
 
 function main(argv) {
   const [name, ...args] = argv;
