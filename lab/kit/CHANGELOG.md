@@ -197,6 +197,8 @@ tag `lab-kit-v0.1.0` on main.
 - A builder-written Vitest repro confirms a finding only when it also ran a cited line,
   measured with Istanbul coverage. The installer adds the coverage package at the
   project's Vitest version.
+- On a first install the installer asks about each command: Enter accepts the proposal,
+  a dash leaves it UNMAPPED, text replaces it. `--yes` takes the proposals as they are.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
 
 ### Not in 0.1.0
@@ -208,8 +210,6 @@ request that came nearest to it.
   review seats, the receipt and `lab pr` against GitHub, `lab-checks` and `lab-gate` on a
   runner, `setup` (rulesets), `install-managed`, and the cloud path of `lab tools`. Stage 1
   of the protocol is where they are first tried.
-- **Installer:** the prompt at which Connor accepts or edits each proposed command. The
-  installer writes its proposals to `.lab/project.json` and says to check them.
 - **Lint:** only ESLint's JSON is counted. Biome, which the pilot app uses, needs its own
   reader.
 - **Bench:** the runner that starts trials, and the build bench. Labels, scoring,

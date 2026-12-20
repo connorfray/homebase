@@ -93,13 +93,43 @@ export function proposeCommands(packageJson) {
   return commands;
 }
 
+// The commands a project.json may map, in the order the prompt asks about them.
+export const COMMAND_NAMES = ['typecheck', 'lint', 'depcruise', 'unit', 'build', 'migrations', 'e2e'];
+
+// What the installer would propose for a project folder that has no project.json yet,
+// or null when it has one: the prompt is for a first install only.
+export function proposalsFor({ project, fresh = false }) {
+  if (existsSync(join(project, '.lab', 'project.json'))) return null;
+  if (fresh) return { ...NEW_COMMANDS };
+  const file = join(project, 'package.json');
+  return proposeCommands(existsSync(file) ? readJson(file) : null);
+}
+
+// The prompt of section 12: Connor accepts, edits or leaves UNMAPPED each command.
+//   proposed  {name: command} from proposalsFor
+//   ask       async (question) => the line he typed
+// Enter keeps what is shown; a dash leaves the command unmapped; anything else is taken
+// as the command. Returns the commands to write.
+export async function askCommands({ proposed, ask }) {
+  const commands = {};
+  for (const name of COMMAND_NAMES) {
+    const shown = proposed[name];
+    const answer = String(await ask(`${name}: ${shown ?? 'UNMAPPED'}\n  Enter keeps this, - leaves it UNMAPPED, or type the command: `)).trim();
+    if (answer === '-') continue;
+    if (answer !== '') commands[name] = answer;
+    else if (shown !== undefined) commands[name] = shown;
+  }
+  return commands;
+}
+
 // Writes the kit into a project folder. Returns what it did:
 // {written, merged, seeded, kept, lock}. It makes no commit and no branch: the caller
 // does, so kit-test can run it on a plain folder.
 //   kitCommit  the homebase commit being installed
 //   now        the install time
 //   fresh      true for `install --new`: also writes seed/new/ and starts in enforce mode
-export function writeKit({ project, kit = KIT, kitCommit, now = new Date(), fresh = false }) {
+//   commands   the commands for a newly seeded project.json; without it the proposals go in
+export function writeKit({ project, kit = KIT, kitCommit, now = new Date(), fresh = false, commands }) {
   const result = { written: [], merged: [], seeded: [], kept: [] };
   const write = (path, content) => {
     const full = join(project, path);
@@ -138,7 +168,8 @@ export function writeKit({ project, kit = KIT, kitCommit, now = new Date(), fres
     let content = readFileSync(join(kit, 'seed', path), 'utf8');
     if (path === '.lab/project.json') {
       const seeded = JSON.parse(content);
-      seeded.commands = fresh ? { ...NEW_COMMANDS } : proposeCommands(packageJson);
+      // What Connor settled at the prompt, or else the installer's own proposals.
+      seeded.commands = commands ?? (fresh ? { ...NEW_COMMANDS } : proposeCommands(packageJson));
       // A new repo starts with the gate enforcing and reviews on; an existing one
       // starts in observe mode with reviews off (section 2).
       if (fresh) Object.assign(seeded, { gateMode: 'enforce', reviews: 'on' });
@@ -303,7 +334,8 @@ export function guardCanary(project, env = process.env) {
 //   run  (command, cwd) => {status, stdout, stderr}: given by the command line, so that
 //        the installer runs `npm install`, `lab baseline` and doctor itself. Without it
 //        those steps are printed for Connor to run.
-export function runInstall({ project, homebase, mode, env = process.env, kit = KIT, fresh = false, run = null }) {
+//   commands  what Connor settled at the prompt (see askCommands), for a first install
+export function runInstall({ project, homebase, mode, env = process.env, kit = KIT, fresh = false, run = null, commands }) {
   const git = gitWith(env);
   const problems = installProblems({ project, homebase, mode, env, kit, fresh });
   if (problems.length > 0) return { ok: false, lines: ['The installer cannot run:', ...problems.map((p) => `- ${p}`)] };
@@ -328,7 +360,7 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
   // The project's own edits to kit files are about to be overwritten: keep them as a patch.
   const lockPath = join(project, '.lab', 'lock.json');
   const saved = mode !== 'install' && existsSync(lockPath) ? saveLocalEdits({ project, homebase, lock: readJson(lockPath), env }) : null;
-  const result = writeKit({ project, kit, kitCommit: git(homebase, 'rev-parse', 'HEAD'), fresh });
+  const result = writeKit({ project, kit, kitCommit: git(homebase, 'rev-parse', 'HEAD'), fresh, commands });
   // The guard that was just written must answer before anything is committed: a kit
   // whose guard crashes, or lets a force push through, does not go into a PR.
   const broken = guardCanary(project, env);

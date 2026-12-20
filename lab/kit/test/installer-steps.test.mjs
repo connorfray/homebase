@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { guardCanary, KIT, kitVersion, runInstall, writeKit } from '../bin/installer.mjs';
+import { askCommands, COMMAND_NAMES, guardCanary, KIT, kitVersion, proposalsFor, runInstall, writeKit } from '../bin/installer.mjs';
 import { makeRepo } from './helpers.mjs';
 
 const BRANCH = `lab/install-kit-${kitVersion()}`;
@@ -97,6 +97,46 @@ test('with a runner the installer installs packages, writes the baseline and run
   runInstall({ project: other.repo.root, homebase: other.homebase.root, mode: 'install', env: other.env, run: second.run });
   assert.deepEqual(second.ran, ['npm install', 'node .lab/bin/lab.mjs doctor']);
   assert.equal(JSON.parse(readFileSync(path.join(other.repo.root, '.lab', 'project.json'), 'utf8')).commands.lint, 'npm run lint');
+});
+
+test('the prompt: Enter accepts, a dash leaves a command unmapped, text replaces it', async () => {
+  const proposed = { typecheck: 'npm run typecheck', lint: 'npm run lint', unit: 'npx vitest run', build: 'npm run build' };
+  // The answers, in the order the commands are asked about.
+  const answers = { typecheck: '', lint: 'npx biome check', depcruise: '  npx depcruise apps packages  ', unit: '', build: '-', migrations: '', e2e: '-' };
+  const asked = [];
+  const commands = await askCommands({ proposed, ask: async (question) => { asked.push(question); return answers[question.split(':')[0]]; } });
+  assert.deepEqual(asked.map((question) => question.split('\n')[0]), [
+    'typecheck: npm run typecheck', 'lint: npm run lint', 'depcruise: UNMAPPED', 'unit: npx vitest run', 'build: npm run build', 'migrations: UNMAPPED', 'e2e: UNMAPPED',
+  ]);
+  assert.equal(asked.length, COMMAND_NAMES.length);
+  assert.match(asked[0], /Enter keeps this, - leaves it UNMAPPED, or type the command: $/);
+  assert.deepEqual(commands, {
+    typecheck: 'npm run typecheck',            // Enter: accepted
+    lint: 'npx biome check',                   // replaced
+    depcruise: 'npx depcruise apps packages',  // typed where nothing was proposed
+    unit: 'npx vitest run',                    // Enter: accepted
+    // build: a dash left it UNMAPPED; migrations and e2e were unmapped and stay so
+  });
+  assert.deepEqual(await askCommands({ proposed: {}, ask: async () => '' }), {});
+});
+
+test('the prompt is for a first install, and what Connor settles is what gets written', (t) => {
+  const { repo, homebase, env } = setup(t, { name: 'pilot', private: true, scripts: { typecheck: 'tsc -b', build: 'vite build' }, devDependencies: { vitest: '5.1.2' } });
+  assert.deepEqual(proposalsFor({ project: repo.root }), { typecheck: 'npm run typecheck', build: 'npm run build', unit: 'npx vitest run' });
+  assert.deepEqual(Object.keys(proposalsFor({ project: repo.root, fresh: true })), ['typecheck', 'lint', 'unit', 'build', 'e2e']);
+  const settled = { typecheck: 'npx tsc -b', unit: 'npx vitest run' };
+  const result = runInstall({ project: repo.root, homebase: homebase.root, mode: 'install', env, commands: settled });
+  assert.equal(result.ok, true, result.lines.join('\n'));
+  const project = JSON.parse(readFileSync(path.join(repo.root, '.lab', 'project.json'), 'utf8'));
+  assert.deepEqual(project.commands, settled);
+  // Once the project has its project.json there is nothing to ask: it is the project's own.
+  assert.equal(proposalsFor({ project: repo.root }), null);
+  repo.git('switch', '-q', 'main');
+  repo.git('merge', '-q', '--ff-only', BRANCH);
+  repo.write('.lab/hooks/guard.mjs', `${readFileSync(path.join(repo.root, '.lab', 'hooks', 'guard.mjs'), 'utf8')}// drift\n`);
+  repo.commit('drift');
+  runInstall({ project: repo.root, homebase: homebase.root, mode: 'repair', env, commands: { unit: 'something else' } });
+  assert.deepEqual(JSON.parse(readFileSync(path.join(repo.root, '.lab', 'project.json'), 'utf8')).commands, settled, 'a repair does not touch the commands');
 });
 
 test('a failed npm install stops before the commit; without a runner the steps are printed', (t) => {

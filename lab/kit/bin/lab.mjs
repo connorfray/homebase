@@ -7,14 +7,15 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline/promises';
 
-import { buildRelease, KIT, runInstall } from './installer.mjs';
+import { askCommands, buildRelease, installProblems, KIT, proposalsFor, runInstall } from './installer.mjs';
 import { installManaged } from './managed.mjs';
 import { setupApi, setupRepo } from './setup.mjs';
 
 const HOMEBASE = dirname(dirname(KIT));
 
-function main(argv) {
+async function main(argv) {
   const [command] = argv;
   if (command === 'setup') {
     if (process.env.CLAUDECODE === '1') {
@@ -35,7 +36,22 @@ function main(argv) {
   if (['install', 'update', 'repair', 'uninstall'].includes(command)) {
     // The installer runs `npm install`, `lab baseline` and doctor itself, in this window.
     const run = (line, cwd) => spawnSync(line, { cwd, shell: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    const result = runInstall({ project: process.cwd(), homebase: HOMEBASE, mode: command, fresh: argv.includes('--new'), run: command === 'uninstall' ? null : run });
+    const project = process.cwd();
+    const fresh = argv.includes('--new');
+    // On a first install, in a terminal, Connor settles each command before anything
+    // is written. `--yes` takes the proposals as they are.
+    let commands;
+    const proposed = command === 'install' && installProblems({ project, homebase: HOMEBASE, mode: command, fresh }).length === 0 ? proposalsFor({ project, fresh }) : null;
+    if (proposed !== null && process.stdin.isTTY && !argv.includes('--yes')) {
+      console.log('The commands `lab check` will run. A command a lane needs and that is UNMAPPED fails the check.');
+      const prompt = createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        commands = await askCommands({ proposed, ask: (question) => prompt.question(question) });
+      } finally {
+        prompt.close();
+      }
+    }
+    const result = runInstall({ project, homebase: HOMEBASE, mode: command, fresh, run: command === 'uninstall' ? null : run, commands });
     for (const line of result.lines) console.log(line);
     return result.ok ? 0 : 1;
   }
@@ -46,12 +62,12 @@ function main(argv) {
     console.log(`Commit it in a homebase PR. After the merge, tag main: git tag lab-kit-v${release.kitVersion}`);
     return 0;
   }
-  console.error('Usage: lab.mjs install [--new] | update | repair | uninstall | setup [--enforce] | install-managed | release');
+  console.error('Usage: lab.mjs install [--new] [--yes] | update | repair | uninstall | setup [--enforce] | install-managed | release');
   return 2;
 }
 
 try {
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
   console.error(`lab: ${error.message}`);
   process.exitCode = 1;

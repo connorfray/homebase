@@ -74,7 +74,7 @@ test('command line: setup refuses inside a Claude Code shell', () => {
   assert.match(result.stderr, /setup changes repository protection\. Close every session/);
   const usage = spawnSync(process.execPath, [script, 'frobnicate'], { encoding: 'utf8' });
   assert.equal(usage.status, 2);
-  assert.match(usage.stderr, /Usage: lab\.mjs install \[--new\] \| update \| repair \| uninstall \| setup \[--enforce\] \| install-managed \| release/);
+  assert.match(usage.stderr, /Usage: lab\.mjs install \[--new\] \[--yes\] \| update \| repair \| uninstall \| setup \[--enforce\] \| install-managed \| release/);
 });
 
 test('unmerge is the reverse of merge, and leaves the project\'s own settings alone', () => {
