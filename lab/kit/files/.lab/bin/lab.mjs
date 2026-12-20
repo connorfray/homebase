@@ -2,6 +2,7 @@
 // The lab's command line: `npm run lab -- <command>` (PROTOCOL.md section 4).
 // Commands are added as the kit is built. Each prints at most 15 lines for a session.
 
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,7 @@ import { ensureBrief, readBriefFile } from '../lib/brief.mjs';
 import { buildReceipt, shipPr } from '../lib/receipt-step.mjs';
 import { applyChecks, runChecks, runRepro } from '../lib/checks.mjs';
 import { doctorCi, runCiChecks } from '../lib/ci.mjs';
+import { deployProblems, runDeploy } from '../lib/deploy.mjs';
 import { applyDecisions, checkFinding, confirmFinding, describe, loadFindings } from '../lib/findings.mjs';
 import { addNote, clip, hasHandoff, nextStep, readNotes, runBriefCheck } from '../lib/flow.mjs';
 import { resumeChange, statusLines } from '../lib/resume.mjs';
@@ -245,6 +247,37 @@ function note(args) {
   return 0;
 }
 
+// lab deploy: the laptop deploy. It refuses unless HEAD is a clean, green origin/main,
+// and it never runs in a Claude Code shell.
+function deploy() {
+  const root = repoRoot(process.cwd());
+  const project = loadConfig(root, 'project');
+  const slug = repoSlug(root);
+  const problems = deployProblems({
+    root,
+    env: process.env,
+    project,
+    mainRuns: (sha) => {
+      if (slug === null) throw new Error('origin is not a GitHub repository');
+      return githubApi(slug).mainRuns(sha);
+    },
+  });
+  if (problems.length > 0) {
+    console.log('Not deploying:');
+    for (const problem of problems) console.log(`- ${problem}`);
+    return 1;
+  }
+  const result = runDeploy({
+    project,
+    run: (command) => {
+      const done = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', stdio: ['inherit', 'pipe', 'pipe'] });
+      return { exit: done.status ?? 1, output: `${done.stdout ?? ''}${done.stderr ?? ''}` };
+    },
+  });
+  for (const line of result.lines) console.log(line);
+  return result.ok ? 0 : 1;
+}
+
 // lab selftest: plants bait and expects every check to refuse it.
 function selftest() {
   const root = repoRoot(process.cwd());
@@ -419,7 +452,7 @@ function statusCommand() {
   return 0;
 }
 
-const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr, resume, status: statusCommand, doctor, selftest };
+const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr, resume, status: statusCommand, doctor, selftest, deploy };
 
 function main(argv) {
   const [name, ...args] = argv;

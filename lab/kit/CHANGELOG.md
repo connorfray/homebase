@@ -108,4 +108,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Selftest: `files/.github/workflows/lab-selftest.yml` and `lab selftest`
   (`lib/selftest.mjs`). Once a week it plants bait for the guard, diff-guard, the
   secret scan, the lanes, the receipt and the gate, and fails if any gets through.
+- Deploys: `lab deploy` (`lib/deploy.mjs`), the laptop deploy that refuses unless HEAD
+  is a clean, green `origin/main` and always logs out of Cloudflare, and the optional
+  `optional/.github/workflows/lab-deploy.yml` for deploy on merge.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

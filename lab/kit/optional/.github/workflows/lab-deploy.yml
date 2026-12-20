@@ -1,0 +1,36 @@
+# lab-deploy (optional, GitHub Pro): deploys the Worker on each push to main.
+# Copy it to .github/workflows/ by PR once the `production` environment exists and allows
+# only the `main` branch (lab/PROTOCOL.md section 15, Stage 5c). Its two secrets live in
+# that environment, so no pull request workflow can read them. It never runs on a pull
+# request event: with this file in place, the merge is the deploy's only human step.
+name: lab-deploy
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lab-deploy
+  cancel-in-progress: false
+
+jobs:
+  lab-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npm ci
+      - uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy
