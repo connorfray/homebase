@@ -4,7 +4,7 @@
 //   node lab\kit\bin\lab.mjs release                                in homebase
 // Run it in a plain PowerShell window, with every Claude Code session closed.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
@@ -33,7 +33,9 @@ function main(argv) {
     return result.ok ? 0 : 1;
   }
   if (['install', 'update', 'repair', 'uninstall'].includes(command)) {
-    const result = runInstall({ project: process.cwd(), homebase: HOMEBASE, mode: command, fresh: argv.includes('--new') });
+    // The installer runs `npm install`, `lab baseline` and doctor itself, in this window.
+    const run = (line, cwd) => spawnSync(line, { cwd, shell: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const result = runInstall({ project: process.cwd(), homebase: HOMEBASE, mode: command, fresh: argv.includes('--new'), run: command === 'uninstall' ? null : run });
     for (const line of result.lines) console.log(line);
     return result.ok ? 0 : 1;
   }

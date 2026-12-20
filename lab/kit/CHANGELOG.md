@@ -187,6 +187,9 @@ tag `lab-kit-v0.1.0` on main.
   invalid or missing registry signature blocks.
 - Doctor's three GitHub checks: no Actions secrets beyond the two for deploys, an
   active branch ruleset, and a read-only default workflow token.
+- The installer fires the new guard before it commits, and from the command line runs
+  `npm install`, `lab baseline` and doctor itself. Where the project has ESLint it maps
+  lint to the direct command, so lint can be counted.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
 
 ### Not in 0.1.0
@@ -203,8 +206,8 @@ request that came nearest to it.
 - **Repro coverage:** a builder-written repro should also cover a cited line (the Istanbul
   coverage flags of section 9), and the installer should add the coverage package.
 - **Doctor:** a check that the managed guard's copy of the kit is current.
-- **Installer:** the prompt for each proposed command, running `npm install` and
-  `lab baseline` itself, and the guard canary before an update's commit.
+- **Installer:** the prompt at which Connor accepts or edits each proposed command. The
+  installer writes its proposals to `.lab/project.json` and says to check them.
 - **Lint:** only ESLint's JSON is counted. Biome, which the pilot app uses, needs its own
   reader.
 - **Bench:** the runner that starts trials, and the build bench. Labels, scoring,

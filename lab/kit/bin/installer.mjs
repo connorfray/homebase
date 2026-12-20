@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 import { MERGE_TARGETS, unmergeClaudeMd, unmergeLines, unmergeSettings } from '../files/.lab/lib/merge.mjs';
 import { digestText } from '../files/.lab/lib/receipt.mjs';
+import { isEslint } from '../files/.lab/lib/redbase.mjs';
 import { assertValid } from '../files/.lab/lib/schema.mjs';
 import { kitDrift, MIN_CLAUDE_CODE } from '../files/.lab/lib/start.mjs';
 
@@ -82,6 +83,9 @@ export function proposeCommands(packageJson) {
     if (name) commands[command] = `npm run ${name}`;
   }
   const deps = { ...packageJson?.dependencies, ...packageJson?.devDependencies };
+  // ESLint is called directly too (section 5), so that lint can be counted per file and
+  // rule against the baseline. Another linter keeps the project's own script.
+  if (deps.eslint) commands.lint = 'npx eslint . --max-warnings 0';
   if (deps.vitest) commands.unit = 'npx vitest run';
   if (deps['@playwright/test']) commands.e2e = 'npx playwright test';
   return commands;
@@ -269,9 +273,27 @@ export function saveLocalEdits({ project, homebase, lock, env = process.env }) {
   return { file, paths: edited };
 }
 
+// Fires the guard that is in the project folder now, twice: a force push must be denied
+// by the guard itself (exit 2, with its own message), and a harmless command must pass.
+// Returns null when both hold, or what went wrong.
+export function guardCanary(project, env = process.env) {
+  const hook = join(project, '.lab', 'hooks', 'guard.mjs');
+  const fire = (command) => spawnSync(process.execPath, [hook], { cwd: project, env, encoding: 'utf8', input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: project }), timeout: 30_000 });
+  const denied = fire('git push --force origin main');
+  if (denied.status !== 2 || !/^lab guard G\d+: /.test(denied.stderr ?? '')) {
+    return `a force push was not denied by a guard rule (exit ${denied.status}: ${String(denied.stderr ?? '').trim().split('\n')[0].slice(0, 160) || 'no message'})`;
+  }
+  const allowed = fire('git status');
+  if (allowed.status !== 0) return `\`git status\` was denied (${String(allowed.stderr ?? '').trim().split('\n')[0].slice(0, 160)})`;
+  return null;
+}
+
 // install, update and repair: checks, a branch, the kit files and one commit.
 // Returns {ok, lines, branch?}.
-export function runInstall({ project, homebase, mode, env = process.env, kit = KIT, fresh = false }) {
+//   run  (command, cwd) => {status, stdout, stderr}: given by the command line, so that
+//        the installer runs `npm install`, `lab baseline` and doctor itself. Without it
+//        those steps are printed for Connor to run.
+export function runInstall({ project, homebase, mode, env = process.env, kit = KIT, fresh = false, run = null }) {
   const git = gitWith(env);
   const problems = installProblems({ project, homebase, mode, env, kit, fresh });
   if (problems.length > 0) return { ok: false, lines: ['The installer cannot run:', ...problems.map((p) => `- ${p}`)] };
@@ -297,6 +319,37 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
   const lockPath = join(project, '.lab', 'lock.json');
   const saved = mode !== 'install' && existsSync(lockPath) ? saveLocalEdits({ project, homebase, lock: readJson(lockPath), env }) : null;
   const result = writeKit({ project, kit, kitCommit: git(homebase, 'rev-parse', 'HEAD'), fresh });
+  // The guard that was just written must answer before anything is committed: a kit
+  // whose guard crashes, or lets a force push through, does not go into a PR.
+  const broken = guardCanary(project, env);
+  if (broken !== null) {
+    return {
+      ok: false,
+      branch,
+      lines: [
+        `The guard just written does not answer as it should: ${broken}`,
+        `Nothing was committed. The files are on branch ${branch}, uncommitted.`,
+        `To go back: git checkout -- . ; git clean -fd ; git switch main ; git branch -D ${branch}`,
+      ],
+    };
+  }
+  // With a runner (the command line gives one), the installer finishes the job itself:
+  // packages, the lint baseline and a doctor run.
+  const steps = [];
+  if (run !== null && existsSync(join(project, 'package.json'))) {
+    const npm = run('npm install', project);
+    if (npm.status !== 0) {
+      return { ok: false, branch, lines: [`\`npm install\` failed (exit ${npm.status}). Nothing was committed. The files are on branch ${branch}.`, ...String(npm.stderr ?? '').trim().split('\n').slice(-3)] };
+    }
+    steps.push('`npm install` ran, and the lockfile is in the commit.');
+    const commands = existsSync(join(project, '.lab', 'project.json')) ? readJson(join(project, '.lab', 'project.json')).commands ?? {} : {};
+    if (isEslint(commands.lint)) {
+      const baseline = run('node .lab/bin/lab.mjs baseline', project);
+      steps.push(baseline.status === 0 ? String(baseline.stdout ?? '').trim().split('\n').pop() : `\`lab baseline\` failed (exit ${baseline.status}): run \`npm run lab -- baseline\` and add it to the PR.`);
+    }
+    const doctor = run('node .lab/bin/lab.mjs doctor', project);
+    steps.push(...String(doctor.stdout ?? '').trim().split('\n').filter((line) => /^(FAIL|Doctor:)/.test(line) || line.includes('Fix:')));
+  }
   git(project, 'add', '--all');
   if (git(project, 'status', '--porcelain') === '') {
     return { ok: true, branch, lines: [`Nothing to change: the project already holds kit ${version}.`] };
@@ -311,7 +364,8 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
       ...(saved ? [`Your own edits to ${saved.paths.length} kit files were overwritten. They are saved as a patch in ${saved.file}: ${saved.paths.slice(0, 3).join(', ')}${saved.paths.length > 3 ? ', ...' : ''}`] : []),
       ...(fresh ? ['New repo: it starts with the gate enforcing and reviews on. After the merge, add the ruleset with both required checks: `lab.mjs setup --enforce`.'] : []),
       ...(result.seeded.includes('.lab/project.json') ? ['Check the commands in .lab/project.json: a command the lane needs and that is not mapped fails `lab check`.'] : []),
-      ...(existsSync(join(project, 'package.json')) ? ['Run `npm install`, commit the lockfile, then:'] : ['Then:']),
+      ...steps,
+      ...(steps.length === 0 && existsSync(join(project, 'package.json')) ? ['Run `npm install`, commit the lockfile, then:'] : ['Then:']),
       `npm run lab -- ${next}`,
     ],
   };
