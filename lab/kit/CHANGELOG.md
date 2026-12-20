@@ -170,4 +170,6 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   checks, findings, replies, decisions, spend and notes, for `/lab-retro`.
 - In `lab-checks`, Chromium is installed for Playwright before an end-to-end run
   (`npx playwright install --with-deps chromium`); a failed install fails the check.
+- Acceptance verdicts (`lib/acceptance.mjs`): `lab check` runs each acceptance check's
+  verify-by command and records VERIFIED, NOT VERIFIED or INCONCLUSIVE with its evidence.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

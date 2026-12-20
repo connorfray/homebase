@@ -8,7 +8,8 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ensureBrief, readBriefFile } from '../lib/brief.mjs';
+import { judgeAcceptance } from '../lib/acceptance.mjs';
+import { briefPath, ensureBrief, readBriefFile } from '../lib/brief.mjs';
 import { buildReviewRecord, postReviewRecord, shipKitPr, startOutsideReview } from '../lib/outside.mjs';
 import { buildReceipt, shipPr } from '../lib/receipt-step.mjs';
 import { isEslint, recordRed, runEslint, writeBaseline } from '../lib/redbase.mjs';
@@ -528,8 +529,17 @@ function check(args = []) {
   const change = currentChange();
   if (change.state === null) throw new Error('no change is in progress on this branch: run `npm run lab -- next`');
   const run = runChecks(change);
-  const state = updateState(change.root, change.branch, (s) => applyChecks(s, run, change.project));
-  for (const line of clip(run.lines)) console.log(line);
+  // Each acceptance check of the brief gets a verdict on this tree. One that is not
+  // VERIFIED does not fail the step: it goes on Connor's card with the receipt.
+  const accepted = run.checks.length > 0 && existsSync(briefPath(change.root, change.branch))
+    ? judgeAcceptance({ root: change.root, briefText: readFileSync(briefPath(change.root, change.branch), 'utf8') })
+    : null;
+  const state = updateState(change.root, change.branch, (s) => {
+    applyChecks(s, run, change.project);
+    if (accepted !== null) s.acceptance = accepted.acceptance;
+    return s;
+  });
+  for (const line of clip([...run.lines, ...(accepted?.lines ?? [])])) console.log(line);
   if (run.ok || run.open.length > 0) printStep(nextStep({ ...change, state }));
   return run.ok ? 0 : 1;
 }
