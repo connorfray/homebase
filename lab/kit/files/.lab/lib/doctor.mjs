@@ -6,6 +6,7 @@ import { execFileSync, execSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { digestText } from './receipt.mjs';
 import { readCanaries } from './state.mjs';
 import { kitDrift, MIN_CLAUDE_CODE } from './start.mjs';
 
@@ -41,7 +42,8 @@ const hasLabHook = (groups) =>
 //   env       the environment
 //   home      the user's home folder
 //   probes    {git(), node(), gitleaks(), ghAuth()}: overridable for tests
-export function runDoctor({ root, lock, expected, env, home, probes = {} }) {
+//   managedDir  the ClaudeCode folder under Program Files (a temp folder in kit-test)
+export function runDoctor({ root, lock, expected, env, home, probes = {}, managedDir }) {
   const results = [];
   const add = (name, status, detail, fix) => results.push({ name, status, detail, ...(fix ? { fix } : {}) });
   const run = { git: () => versionOf('git', ['--version']), node: () => process.version, gitleaks: () => versionOf('gitleaks', ['version']), ghAuth: () => versionOf('gh', ['auth', 'status']), ...probes };
@@ -94,6 +96,11 @@ export function runDoctor({ root, lock, expected, env, home, probes = {} }) {
   if (env.CLAUDECODE === '1' && env.CLAUDE_CODE_FORK_SUBAGENT !== '0') add('fork mode', 'fail', 'fork mode is not switched off in this session', 'Trust the project folder and start a new session.');
   else add('fork mode', env.CLAUDECODE === '1' ? 'ok' : 'unknown', env.CLAUDECODE === '1' ? 'off' : 'not in a Claude Code session');
 
+  // The managed laptop guard (Stage 5d), where it is installed: its own copy of the kit
+  // must be this project's release, or it decides with older rules.
+  const managed = managedGuardState({ dir: managedDir ?? join(env.ProgramFiles ?? 'C:\\Program Files', 'ClaudeCode'), lock });
+  if (managed !== null) add('managed guard', managed.status, managed.detail, managed.fix);
+
   // Tools.
   const git = /(\d+)\.(\d+)/.exec(run.git() ?? '');
   if (!git) add('git', 'fail', 'git was not found', 'Install Git for Windows.');
@@ -107,6 +114,36 @@ export function runDoctor({ root, lock, expected, env, home, probes = {} }) {
   if (run.ghAuth() === null) add('GitHub login', 'unknown', '`gh auth status` did not succeed', 'Connor runs `gh auth login`.');
   else add('GitHub login', 'ok', 'gh is logged in');
   return results;
+}
+
+// The state of the managed laptop guard: null when this is not Windows' kind of setup
+// to check (no lock), else {status, detail, fix?}.
+//   dir  the folder that holds managed-settings.json and lab/
+export function managedGuardState({ dir, lock }) {
+  if (lock === null) return null;
+  const guard = join(dir, 'lab', 'lab-managed-guard.mjs');
+  if (!existsSync(join(dir, 'managed-settings.json')) || !existsSync(guard)) {
+    return { status: 'ok', detail: 'not installed (it is the optional Stage 5d hardening)' };
+  }
+  // The managed copy holds the kit's .lab/ files under lab/kit/.
+  const stale = [];
+  for (const [path, digest] of Object.entries(lock.files)) {
+    if (!path.startsWith('.lab/')) continue;
+    let text;
+    try {
+      text = readFileSync(join(dir, 'lab', 'kit', path.slice('.lab/'.length)));
+    } catch {
+      stale.push(path);
+      continue;
+    }
+    if (digestText(text) !== digest) stale.push(path);
+  }
+  if (stale.length === 0) return { status: 'ok', detail: `installed, and its copy of the kit is release ${lock.kitVersion}` };
+  return {
+    status: 'fail',
+    detail: `its copy of the kit differs from release ${lock.kitVersion} in ${stale.length} files (${stale.slice(0, 3).join(', ')}): it decides with other rules than this project's`,
+    fix: 'In an Administrator PowerShell, with every session closed: node <homebase>\\lab\\kit\\bin\\lab.mjs install-managed',
+  };
 }
 
 // The Actions secrets a lab repo may hold at repository level: the two for CI deploys

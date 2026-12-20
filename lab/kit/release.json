@@ -34,7 +34,7 @@
     ".lab/lib/deps.mjs": "d14950df6da38ad83983887c2185565d408b6515bbaa0eee67264dab15ec715e",
     ".lab/lib/diff.mjs": "d68e6d0df8692f195a3fa761588fe5df52f481dde50d290abcd70c1631a78e40",
     ".lab/lib/diffguard.mjs": "9132e4a764156dfdcfb9c16ee6b2bda9d3e52d62119afe6d0091bc2fbf6b755b",
-    ".lab/lib/doctor.mjs": "de4e953117b7cd6d76531ff164fa4afa522852f18e4c85bf076036daf3283e66",
+    ".lab/lib/doctor.mjs": "7193d34fc34ac9b808a7adbbae6e2803015589e494f1ece91adff5ce78a60892",
     ".lab/lib/docx.mjs": "8c761064dbe87e541f10244a706af3512c41e9dea5ac22e2588fdee524782b1a",
     ".lab/lib/findings.mjs": "e7916c8764e6d31a7cc3cb827289f6125fe913fe6950f2de62f0ea1ba0e732c1",
     ".lab/lib/flow.mjs": "7552ebe79f7a8a1dedf57ef4ca2122018c15f6bb5ce2789b43faa0c2d91efe5b",

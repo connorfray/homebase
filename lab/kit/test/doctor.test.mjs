@@ -8,7 +8,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { writeKit } from '../bin/installer.mjs';
-import { ALLOWED_SECRETS, canaryReport, doctorLines, githubChecks, HOOK_EVENTS, runDoctor } from '../files/.lab/lib/doctor.mjs';
+import { installManaged } from '../bin/managed.mjs';
+import { ALLOWED_SECRETS, canaryReport, doctorLines, githubChecks, HOOK_EVENTS, managedGuardState, runDoctor } from '../files/.lab/lib/doctor.mjs';
 import { recordCanary } from '../files/.lab/lib/state.mjs';
 import { makeRepo } from './helpers.mjs';
 
@@ -27,10 +28,35 @@ function installed(t) {
   const home = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'lab-kit-home-')));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const lock = JSON.parse(readFileSync(path.join(repo.root, '.lab', 'lock.json'), 'utf8'));
-  const doctor = (overrides = {}) => runDoctor({ root: repo.root, lock, expected, env: SESSION, home, probes: PROBES, ...overrides });
+  // The managed guard is looked for in a temp folder, never in the real Program Files.
+  const managedDir = path.join(home, 'ClaudeCode');
+  const doctor = (overrides = {}) => runDoctor({ root: repo.root, lock, expected, env: SESSION, home, probes: PROBES, managedDir, ...overrides });
   const failed = (overrides) => doctor(overrides).filter((r) => r.status === 'fail').map((r) => r.name);
-  return { repo, home, lock, doctor, failed };
+  return { repo, home, lock, doctor, failed, managedDir };
 }
+
+test('the managed guard: not installed is fine; installed, its copy of the kit must be this release', (t) => {
+  const { doctor, failed, managedDir, lock } = installed(t);
+  const state = () => doctor().find((r) => r.name === 'managed guard');
+  assert.deepEqual([state().status, state().detail], ['ok', 'not installed (it is the optional Stage 5d hardening)']);
+  assert.equal(installManaged({ dir: managedDir, env: {}, platform: 'win32' }).ok, true);
+  assert.deepEqual([state().status, state().detail], ['ok', 'installed, and its copy of the kit is release 0.1.0']);
+  // The project moved to a newer release, or someone edited the managed copy: the
+  // managed guard would decide with other rules than the project's.
+  writeFileSync(path.join(managedDir, 'lab', 'kit', 'rules.json'), '{"rules": [], "mcpReadOnly": []}');
+  rmSync(path.join(managedDir, 'lab', 'kit', 'lib', 'guard.mjs'));
+  const stale = state();
+  assert.equal(stale.status, 'fail');
+  assert.match(stale.detail, /^its copy of the kit differs from release 0\.1\.0 in 2 files \(\.lab\/lib\/guard\.mjs, \.lab\/rules\.json\)/);
+  assert.match(stale.fix, /install-managed$/);
+  assert.deepEqual(failed(), ['managed guard']);
+  // Running install-managed again brings it back.
+  installManaged({ dir: managedDir, env: {}, platform: 'win32' });
+  assert.equal(state().status, 'ok');
+  // Without the kit installed there is nothing to compare with.
+  assert.equal(doctor({ lock: null }).some((r) => r.name === 'managed guard'), false);
+  assert.equal(managedGuardState({ dir: managedDir, lock }).status, 'ok');
+});
 
 test('the kit ships the settings doctor compares against, the same as the merge source', () => {
   assert.deepEqual(kit, JSON.parse(read('../merge/settings.lab.json')));

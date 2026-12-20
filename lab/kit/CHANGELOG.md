@@ -190,6 +190,8 @@ tag `lab-kit-v0.1.0` on main.
 - The installer fires the new guard before it commits, and from the command line runs
   `npm install`, `lab baseline` and doctor itself. Where the project has ESLint it maps
   lint to the direct command, so lint can be counted.
+- Doctor checks that the managed guard, where installed, holds this project's release
+  of the kit.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
 
 ### Not in 0.1.0
@@ -205,7 +207,6 @@ request that came nearest to it.
   Only the confirmed-P0 trigger is built.
 - **Repro coverage:** a builder-written repro should also cover a cited line (the Istanbul
   coverage flags of section 9), and the installer should add the coverage package.
-- **Doctor:** a check that the managed guard's copy of the kit is current.
 - **Installer:** the prompt at which Connor accepts or edits each proposed command. The
   installer writes its proposals to `.lab/project.json` and says to check them.
 - **Lint:** only ESLint's JSON is counted. Biome, which the pilot app uses, needs its own
