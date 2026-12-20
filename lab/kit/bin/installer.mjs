@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 import { MERGE_TARGETS, unmergeClaudeMd, unmergeLines, unmergeSettings } from '../files/.lab/lib/merge.mjs';
 import { digestText } from '../files/.lab/lib/receipt.mjs';
-import { isEslint } from '../files/.lab/lib/redbase.mjs';
+import { isCountable } from '../files/.lab/lib/redbase.mjs';
 import { assertValid } from '../files/.lab/lib/schema.mjs';
 import { kitDrift, MIN_CLAUDE_CODE } from '../files/.lab/lib/start.mjs';
 
@@ -85,9 +85,10 @@ export function proposeCommands(packageJson) {
     if (name) commands[command] = `npm run ${name}`;
   }
   const deps = { ...packageJson?.dependencies, ...packageJson?.devDependencies };
-  // ESLint is called directly too (section 5), so that lint can be counted per file and
+  // ESLint and Biome are called directly too, so that lint can be counted per file and
   // rule against the baseline. Another linter keeps the project's own script.
   if (deps.eslint) commands.lint = 'npx eslint . --max-warnings 0';
+  else if (deps['@biomejs/biome']) commands.lint = 'npx biome lint .';
   if (deps.vitest) commands.unit = 'npx vitest run';
   if (deps['@playwright/test']) commands.e2e = 'npx playwright test';
   return commands;
@@ -385,7 +386,7 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
     }
     steps.push('`npm install` ran, and the lockfile is in the commit.');
     const commands = existsSync(join(project, '.lab', 'project.json')) ? readJson(join(project, '.lab', 'project.json')).commands ?? {} : {};
-    if (isEslint(commands.lint)) {
+    if (isCountable(commands.lint)) {
       const baseline = run('node .lab/bin/lab.mjs baseline', project);
       steps.push(baseline.status === 0 ? String(baseline.stdout ?? '').trim().split('\n').pop() : `\`lab baseline\` failed (exit ${baseline.status}): run \`npm run lab -- baseline\` and add it to the PR.`);
     }

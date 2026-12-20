@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { writeKit } from '../bin/installer.mjs';
 import { ensureBrief } from '../files/.lab/lib/brief.mjs';
 import { buildReceipt } from '../files/.lab/lib/receipt-step.mjs';
-import { isEslint, lintEntries, newProblems, recordRed, redTests } from '../files/.lab/lib/redbase.mjs';
+import { biomeEntries, isBiome, isCountable, isEslint, lintEntries, newProblems, recordRed, redTests } from '../files/.lab/lib/redbase.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
 import { loadSchema, readState, updateState, writeState } from '../files/.lab/lib/state.mjs';
 import { makeRepo } from './helpers.mjs';
@@ -51,6 +51,44 @@ test('redTests reads the file and the test name back for the receipt', () => {
     { file: 'e2e/cart.spec.ts', name: 'checkout' },
     { file: 'src/other.test.ts', name: '' },
   ]);
+});
+
+test('Biome: which commands are counted, and its JSON is read per file and rule', () => {
+  for (const yes of ['npx biome lint .', 'biome check', 'npx biome ci src', 'npx @biomejs/biome lint . --error-on-warnings']) assert.equal(isBiome(yes), true, yes);
+  for (const no of ['npm run lint', 'npx biome format .', 'npx eslint .', 'biomes lint', undefined]) assert.equal(isBiome(no), false, String(no));
+  for (const yes of ['npx biome lint .', 'npx eslint .']) assert.equal(isCountable(yes), true, yes);
+  assert.equal(isCountable('npm run lint'), false);
+
+  // Shaped as Biome 2.6.11 writes it on Windows: paths relative, with backslashes.
+  const diagnostic = (severity, category, file) => ({ severity, message: 'x', category, location: { path: file, start: { line: 1, column: 1 }, end: { line: 1, column: 2 } }, advices: [] });
+  const report = JSON.stringify({
+    summary: { errors: 2, warnings: 2 },
+    diagnostics: [
+      diagnostic('warning', 'lint/suspicious/noExplicitAny', 'src\\a.ts'),
+      diagnostic('warning', 'lint/suspicious/noExplicitAny', 'src\\a.ts'),
+      diagnostic('error', 'lint/suspicious/noDebugger', 'src\\a.ts'),
+      diagnostic('error', 'format', 'package.json'),
+      diagnostic('information', 'lint/style/useConst', 'src\\b.ts'),
+      { severity: 'error', message: 'no location', category: 'configuration' },
+      diagnostic('error', undefined, 'C:\\repo\\src\\broken.ts'),
+    ],
+    command: 'lint',
+  });
+  const entries = biomeEntries(report, 'c:\\repo');
+  assert.deepEqual(entries, [
+    { check: 'lint', file: '(no file)', rule: 'configuration', count: 1 },
+    { check: 'lint', file: 'package.json', rule: 'format', count: 1 },
+    { check: 'lint', file: 'src/a.ts', rule: 'lint/suspicious/noDebugger', count: 1 },
+    { check: 'lint', file: 'src/a.ts', rule: 'lint/suspicious/noExplicitAny', count: 2 },
+    // A full path is cut back to the repository, whatever the drive letter's case.
+    { check: 'lint', file: 'src/broken.ts', rule: 'parse-error', count: 1 },
+  ]);
+  assert.deepEqual(validate(loadSchema('baseline'), { mainSha: TREE, entries }), []);
+  assert.deepEqual(biomeEntries('{"summary": {}, "diagnostics": [], "command": "lint"}', '/repo'), []);
+  // Biome marks this reporter experimental: a shape that is not known is an error, so
+  // the caller fails the check, and never reads it as "no problems".
+  assert.throws(() => biomeEntries('{"summary": {"errors": 3}}', '/repo'), /not Biome JSON/);
+  assert.throws(() => biomeEntries('lint ━━━ The json reporter is experimental', '/repo'), SyntaxError);
 });
 
 // A change with a filled brief and passing checks, for a task that reads as a bug fix.

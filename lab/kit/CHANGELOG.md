@@ -199,6 +199,8 @@ tag `lab-kit-v0.1.0` on main.
   project's Vitest version.
 - On a first install the installer asks about each command: Enter accepts the proposal,
   a dash leaves it UNMAPPED, text replaces it. `--yes` takes the proposals as they are.
+- Biome's JSON is counted per file and rule like ESLint's, so a project on Biome gets
+  the lint baseline too.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
 
 ### Not in 0.1.0
@@ -210,8 +212,8 @@ request that came nearest to it.
   review seats, the receipt and `lab pr` against GitHub, `lab-checks` and `lab-gate` on a
   runner, `setup` (rulesets), `install-managed`, and the cloud path of `lab tools`. Stage 1
   of the protocol is where they are first tried.
-- **Lint:** only ESLint's JSON is counted. Biome, which the pilot app uses, needs its own
-  reader.
+- **Lint:** ESLint and Biome are counted against the baseline. Any other linter passes
+  or fails on its exit code.
 - **Bench:** the runner that starts trials, and the build bench. Labels, scoring,
   comparison and the plan are built.
 - **Live metrics** and the ledger of section 14, the auditor, and the homebase-lab Worker

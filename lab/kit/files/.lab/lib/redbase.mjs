@@ -93,6 +93,48 @@ export function runEslint(root, command) {
   }
 }
 
+// True for a Biome lint command: `npx biome lint|check|ci ...`.
+export const isBiome = (command) => /(^|\s)(npx\s+)?(@biomejs\/biome|biome)\s+(lint|check|ci)(\s|$)/.test(command ?? '');
+
+// Counts problems per file and rule from Biome's JSON reporter (read from Biome 2.6.11):
+// {diagnostics: [{severity, category, location: {path}}]}. Errors and warnings count,
+// as with ESLint; notes do not. The reporter is marked experimental by Biome, so a
+// shape this does not know is an error, never an empty list.
+export function biomeEntries(json, root) {
+  const report = JSON.parse(json);
+  if (!Array.isArray(report?.diagnostics)) throw new Error('the lint output is not Biome JSON');
+  const base = `${String(root).replaceAll('\\', '/').replace(/\/+$/, '')}/`;
+  const counts = new Map();
+  for (const diagnostic of report.diagnostics) {
+    if (diagnostic.severity !== 'error' && diagnostic.severity !== 'warning' && diagnostic.severity !== 'fatal') continue;
+    let file = String(diagnostic.location?.path ?? '(no file)').replaceAll('\\', '/');
+    if (file.toLowerCase().startsWith(base.toLowerCase())) file = file.slice(base.length);
+    const key = `${file.replace(/^\.\//, '')}\u0000${diagnostic.category ?? 'parse-error'}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([key, count]) => {
+      const [file, rule] = key.split('\u0000');
+      return { check: 'lint', file, rule, count };
+    })
+    .sort((a, b) => (a.file + a.rule < b.file + b.rule ? -1 : 1));
+}
+
+// True for a lint command whose output the lab can count per file and rule.
+export const isCountable = (command) => isEslint(command) || isBiome(command);
+
+// Runs the mapped lint command with JSON output and returns its problems, or null when
+// it left none to read (a crash: the caller treats that as a failed run).
+export function runLint(root, command) {
+  if (!isBiome(command)) return runEslint(root, command);
+  const result = spawnSync(`${command} --reporter=json`, { cwd: root, shell: true, encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 });
+  try {
+    return biomeEntries(result.stdout, root);
+  } catch {
+    return null;
+  }
+}
+
 // `lab baseline`: writes .lab/baseline.json from the lint problems on this commit.
 export function writeBaseline({ root, mainSha, entries }) {
   const baseline = assertValid(loadSchema('baseline'), { mainSha, entries }, '.lab/baseline.json');

@@ -12,7 +12,7 @@ import { judgeAcceptance } from '../lib/acceptance.mjs';
 import { briefPath, ensureBrief, readBriefFile } from '../lib/brief.mjs';
 import { buildReviewRecord, OUTSIDE_TASK, postReviewRecord, shipKitPr, startOutsideReview } from '../lib/outside.mjs';
 import { buildReceipt, shipPr } from '../lib/receipt-step.mjs';
-import { isEslint, recordRed, runEslint, writeBaseline } from '../lib/redbase.mjs';
+import { isCountable, recordRed, runLint, writeBaseline } from '../lib/redbase.mjs';
 import { applyChecks, runChecks, runRepro } from '../lib/checks.mjs';
 import { doctorCi, notebookLint, runCiChecks } from '../lib/ci.mjs';
 import { deployProblems, runDeploy } from '../lib/deploy.mjs';
@@ -388,11 +388,11 @@ function red(args) {
 function baseline() {
   const root = repoRoot(process.cwd());
   const project = loadConfig(root, 'project');
-  if (!isEslint(project.commands.lint)) {
-    console.log('No ESLint command is mapped as `lint` in .lab/project.json: there is nothing to baseline.');
+  if (!isCountable(project.commands.lint)) {
+    console.log('No ESLint or Biome command is mapped as `lint` in .lab/project.json: there is nothing to baseline.');
     return 1;
   }
-  const entries = runEslint(root, project.commands.lint);
+  const entries = runLint(root, project.commands.lint);
   if (entries === null) throw new Error('the linter left no JSON to read: run the lint command by hand to see why');
   writeBaseline({ root, mainSha: resolveCommit(root, 'HEAD'), entries });
   console.log(`Baseline written: ${entries.length} known lint problems in .lab/baseline.json. Commit it by PR.`);

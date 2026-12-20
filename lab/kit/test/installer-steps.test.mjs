@@ -90,9 +90,16 @@ test('with a runner the installer installs packages, writes the baseline and run
   const committed = repo.git('diff', '--name-only', 'main...HEAD').split('\n');
   assert.ok(committed.includes('package-lock.json') && committed.includes('.lab/baseline.json'), 'the lockfile and the baseline are in the commit');
 
-  // A project whose linter is not ESLint keeps its own script, and no baseline is taken:
-  // the lab cannot count that linter's output.
-  const other = setup(t, { name: 'pilot', private: true, scripts: { lint: 'biome check' }, devDependencies: { '@biomejs/biome': '2.0.0' } });
+  // A project on Biome gets Biome mapped directly, and a baseline too.
+  const biome = setup(t, { name: 'pilot', private: true, scripts: { lint: 'biome check' }, devDependencies: { '@biomejs/biome': '2.6.11' } });
+  const withBiome = runner();
+  runInstall({ project: biome.repo.root, homebase: biome.homebase.root, mode: 'install', env: biome.env, run: withBiome.run });
+  assert.deepEqual(withBiome.ran, ['npm install', 'node .lab/bin/lab.mjs baseline', 'node .lab/bin/lab.mjs doctor']);
+  assert.equal(JSON.parse(readFileSync(path.join(biome.repo.root, '.lab', 'project.json'), 'utf8')).commands.lint, 'npx biome lint .');
+
+  // A project on a linter the lab cannot count keeps its own script, and no baseline
+  // is taken.
+  const other = setup(t, { name: 'pilot', private: true, scripts: { lint: 'oxlint' }, devDependencies: { oxlint: '1.0.0' } });
   const second = runner();
   runInstall({ project: other.repo.root, homebase: other.homebase.root, mode: 'install', env: other.env, run: second.run });
   assert.deepEqual(second.ran, ['npm install', 'node .lab/bin/lab.mjs doctor']);

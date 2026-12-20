@@ -19,7 +19,7 @@ import { diffText, git, laneInputs, listFiles, mergeBase, showFile, status, tree
 import { computeLane, laneRank, maxLane } from './lanes.mjs';
 import { isMigration, migrationProblems } from './migrations.mjs';
 import { runRatchet } from './ratchet.mjs';
-import { isEslint, newProblems, readBaseline, runEslint } from './redbase.mjs';
+import { isCountable, newProblems, readBaseline, runLint } from './redbase.mjs';
 import { scanDiff } from './secrets.mjs';
 
 // The mapped commands each lane runs, in order, and which of them the lane needs.
@@ -321,10 +321,10 @@ export function runChecks({ root, state, lanes, project }) {
       }
       continue;
     }
-    if (name === 'lint' && isEslint(mapped)) {
+    if (name === 'lint' && isCountable(mapped)) {
       // Lint is counted per file and rule and compared with the baseline: only problems
-      // that are new fail.
-      const entries = runEslint(root, mapped);
+      // that are new fail. ESLint and Biome are the linters the lab can count.
+      const entries = runLint(root, mapped);
       const fresh = entries === null ? null : newProblems(entries, readBaseline(root));
       const passed = fresh !== null && fresh.length === 0;
       checks.push({ name, cmd: mapped, failKind: passed ? 'none' : fresh === null ? 'error' : 'found', exit: passed ? 0 : 1, testsRun: 0, skipped: 0, tree, flaky: false });
