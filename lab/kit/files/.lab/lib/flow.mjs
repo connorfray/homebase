@@ -213,7 +213,7 @@ export function nextStep({ root, branch, state, lanes, project }) {
     case 'shipped':
       return { lines: ['SHIPPED'], stop: true };
     default:
-      return { lines: [`The step "${state.phase}" is not part of this kit build yet.`], stop: true };
+      return { lines: [`NEEDS CONNOR: the state names a step this kit does not know ("${state.phase}").`], stop: true };
   }
 }
 

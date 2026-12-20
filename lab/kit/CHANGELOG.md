@@ -93,4 +93,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   built from the state for the head tree and refused when the state does not support
   it; `lab pr` puts it into the PR body, marks the PR ready and turns on auto-merge
   where section 0 allows it.
+- `lab resume` and `lab status`, in `lib/resume.mjs`. Resume rebuilds a change's state,
+  brief and notes from its PR when the session has none, reads what CI did, and ends
+  with `SHIPPED <url>`, a way back to the checks, or `NEEDS CONNOR`.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

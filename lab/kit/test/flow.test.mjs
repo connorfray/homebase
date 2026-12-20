@@ -223,9 +223,9 @@ test('note: plain notes and handoff notes for the current head', (t) => {
 });
 
 test('commands that need a change say so, and a step not built yet is named as such', (t) => {
-  const { lab, repo } = change(t, { phase: 'resume' });
+  const { lab, repo } = change(t, { phase: 'made-up' });
   assert.deepEqual(PHASES.slice(0, 5), ['red-main', 'brief', 'door', 'build', 'check']);
-  assert.match(lab('next').out, /The step "resume" is not part of this kit build yet\./);
+  assert.match(lab('next').out, /^NEEDS CONNOR: the state names a step this kit does not know \("made-up"\)\./);
   repo.git('switch', '-q', 'main');
   assert.equal(lab('brief').code, 1);
   assert.match(lab('brief').err, /no change is in progress on this branch/);

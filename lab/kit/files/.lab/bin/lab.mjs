@@ -10,10 +10,11 @@ import { ensureBrief, readBriefFile } from '../lib/brief.mjs';
 import { buildReceipt, shipPr } from '../lib/receipt-step.mjs';
 import { applyChecks, runChecks, runRepro } from '../lib/checks.mjs';
 import { applyDecisions, checkFinding, confirmFinding, describe, loadFindings } from '../lib/findings.mjs';
-import { addNote, clip, hasHandoff, nextStep, runBriefCheck } from '../lib/flow.mjs';
+import { addNote, clip, hasHandoff, nextStep, readNotes, runBriefCheck } from '../lib/flow.mjs';
+import { resumeChange, statusLines } from '../lib/resume.mjs';
 import { headline } from '../lib/gate.mjs';
 import { runGate } from '../lib/gate-run.mjs';
-import { currentBranch, git, laneInputs, repoRoot, repoSlug, resolveCommit, status, treeOf } from '../lib/git.mjs';
+import { currentBranch, git, laneInputs, repoRoot, repoSlug, resolveCommit, status, treeOf, tryGit } from '../lib/git.mjs';
 import { githubApi } from '../lib/github.mjs';
 import { computeLane, LANES } from '../lib/lanes.mjs';
 import { writeReviewBriefs } from '../lib/review-step.mjs';
@@ -336,7 +337,45 @@ function pr(args) {
   return result.ok ? 0 : 1;
 }
 
-const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr };
+// lab resume [<PR number>]: picks a change up from its PR and says where it stands.
+function resume(args) {
+  const { positionals } = parseArgs(args);
+  const root = repoRoot(process.cwd());
+  const number = positionals[0] === undefined ? undefined : Number.parseInt(positionals[0], 10);
+  if (positionals[0] !== undefined && !(number > 0)) throw new UsageError('usage: lab resume [<PR number>]');
+  const slug = repoSlug(root);
+  if (slug === null) throw new Error('origin is not a GitHub repository');
+  const result = resumeChange({
+    root,
+    number,
+    api: githubApi(slug),
+    project: loadConfig(root, 'project'),
+    checkout: (branch) => {
+      git(['fetch', '--quiet', 'origin', branch], { cwd: root });
+      if (tryGit(['switch', '--quiet', branch], { cwd: root }) === null) {
+        git(['switch', '--quiet', '--track', `origin/${branch}`], { cwd: root });
+      }
+    },
+  });
+  if (result.phase) {
+    updateState(root, currentBranch(root), (s) => {
+      s.phase = result.phase;
+    });
+  }
+  for (const line of clip(result.lines)) console.log(line);
+  return 0;
+}
+
+// lab status: where the current change stands. --retro lists what /lab-retro looks at.
+function statusCommand() {
+  const root = repoRoot(process.cwd());
+  const branch = currentBranch(root);
+  const state = branch === null ? null : readState(root, branch);
+  for (const line of clip(statusLines({ branch, state, notes: branch === null ? '' : readNotes(root, branch) }))) console.log(line);
+  return 0;
+}
+
+const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr, resume, status: statusCommand };
 
 function main(argv) {
   const [name, ...args] = argv;

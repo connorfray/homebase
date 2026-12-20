@@ -22,6 +22,18 @@ const getJson = (path) => JSON.parse(gh([path]));
 // Every page of a list endpoint, as one array.
 const getAll = (path) => JSON.parse(gh(['--paginate', '--slurp', path])).flat();
 
+// A pull request, as the lab's scripts use it.
+const prOf = (pr) => ({
+  number: pr.number,
+  url: pr.html_url,
+  draft: pr.draft === true,
+  headRef: pr.head?.ref ?? '',
+  headSha: pr.head?.sha ?? '',
+  body: pr.body ?? '',
+  merged: pr.merged === true || Boolean(pr.merged_at),
+  state: pr.state ?? 'open',
+});
+
 // The api object gate-run.mjs uses, for one repository ("owner/name").
 export function githubApi(repo, { releaseSchema } = {}) {
   return {
@@ -57,7 +69,14 @@ export function githubApi(repo, { releaseSchema } = {}) {
     findPr(branch) {
       const owner = repo.split('/')[0];
       const [pr] = getJson(`repos/${repo}/pulls?state=open&head=${owner}:${encodeURIComponent(branch)}`);
-      return pr ? { number: pr.number, url: pr.html_url, draft: pr.draft === true } : null;
+      return pr ? prOf(pr) : null;
+    },
+    getPrByNumber(number) {
+      try {
+        return prOf(getJson(`repos/${repo}/pulls/${number}`));
+      } catch {
+        return null;
+      }
     },
     createDraft({ title, body, head }) {
       const input = JSON.stringify({ title, body, head, base: 'main', draft: true });
