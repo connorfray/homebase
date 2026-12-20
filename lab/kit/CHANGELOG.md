@@ -31,4 +31,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Guard, part 5: G10 (only the exact `lab-reviewer` dispatch, or `lab-scout`), G12
   (outside text and MCP tools), G14 (GitHub MCP writes) and the reviewer read guard, in
   `files/.lab/lib/guard-agents.mjs`.
+- Records: schemas for state, canary, finding, review, review record, receipt, gate
+  comment and verdict file, and `files/.lab/lib/receipt.mjs`, which writes and strictly
+  reads the records kept in PR text and gives kit files their LF digests.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

@@ -1,0 +1,73 @@
+{
+  "title": "The sticky review record that /lab-review posts on a PR: <!-- lab-review:v1 {...} -->",
+  "type": "object",
+  "properties": {
+    "target": {
+      "enum": [
+        "pr",
+        "commit"
+      ]
+    },
+    "head": {
+      "$ref": "#/$defs/sha"
+    },
+    "tree": {
+      "$ref": "#/$defs/sha"
+    },
+    "seats": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "verdict": {
+      "enum": [
+        "PASS",
+        "FINDINGS"
+      ]
+    },
+    "findings": {
+      "type": "object",
+      "properties": {
+        "open": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "confirmed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fixed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "open",
+        "confirmed",
+        "fixed",
+        "ids"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "target",
+    "head",
+    "tree",
+    "seats",
+    "verdict",
+    "findings"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    }
+  }
+}

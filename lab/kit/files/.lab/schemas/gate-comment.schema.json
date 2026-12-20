@@ -1,0 +1,162 @@
+{
+  "title": "The sticky gate comment lab-gate posts on a PR: <!-- lab-gate:v1 {...} -->",
+  "type": "object",
+  "properties": {
+    "mode": {
+      "enum": [
+        "observe",
+        "enforce"
+      ]
+    },
+    "head": {
+      "$ref": "#/$defs/sha"
+    },
+    "ciLane": {
+      "$ref": "#/$defs/lane"
+    },
+    "receiptLane": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/lane"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "seatsOnHead": {
+      "type": "boolean"
+    },
+    "unreviewedDelta": {
+      "$ref": "#/$defs/unreviewedDelta"
+    },
+    "diffGuard": {
+      "type": "object",
+      "properties": {
+        "fail": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "warn": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "decided": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "fail",
+        "warn",
+        "decided"
+      ],
+      "additionalProperties": false
+    },
+    "scope": {
+      "$ref": "#/$defs/scope"
+    },
+    "riskPaths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "kit": {
+      "enum": [
+        "match",
+        "drift",
+        "modified"
+      ]
+    },
+    "workflowsChanged": {
+      "type": "boolean"
+    },
+    "actionsPinned": {
+      "type": "boolean"
+    },
+    "verdict": {
+      "enum": [
+        "PASS",
+        "PASS-WITH-WARNINGS",
+        "FAIL",
+        "NO-RECEIPT"
+      ]
+    }
+  },
+  "required": [
+    "mode",
+    "head",
+    "ciLane",
+    "receiptLane",
+    "seatsOnHead",
+    "diffGuard",
+    "scope",
+    "riskPaths",
+    "kit",
+    "workflowsChanged",
+    "actionsPinned",
+    "verdict"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "lane": {
+      "enum": [
+        "docs",
+        "quick",
+        "standard",
+        "critical"
+      ]
+    },
+    "unreviewedDelta": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "lines": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "files",
+        "lines"
+      ],
+      "additionalProperties": false
+    },
+    "scope": {
+      "type": "object",
+      "properties": {
+        "unpredicted": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "growth": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "unpredicted",
+        "growth"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

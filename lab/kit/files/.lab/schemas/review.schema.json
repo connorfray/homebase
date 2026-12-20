@@ -1,0 +1,251 @@
+{
+  "title": "A review file: one seat's report on one tree",
+  "type": "object",
+  "properties": {
+    "input_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "reviewed_tree": {
+      "$ref": "#/$defs/sha"
+    },
+    "verdict": {
+      "enum": [
+        "FINDINGS",
+        "NO_FINDINGS",
+        "INCOMPLETE"
+      ]
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    }
+  },
+  "required": [
+    "input_sha256",
+    "reviewed_tree",
+    "verdict",
+    "findings"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "finding": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9]*-[0-9]+-[0-9]+$"
+        },
+        "round": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "seat": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reviewer": {
+          "type": "object",
+          "properties": {
+            "family": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "effort": {
+              "type": "string"
+            },
+            "where": {
+              "enum": [
+                "session",
+                "worker"
+              ]
+            }
+          },
+          "required": [
+            "family",
+            "model",
+            "effort",
+            "where"
+          ],
+          "additionalProperties": false
+        },
+        "input_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "reviewed_tree": {
+          "$ref": "#/$defs/sha"
+        },
+        "severity": {
+          "enum": [
+            "P0",
+            "P1",
+            "P2"
+          ]
+        },
+        "category": {
+          "enum": [
+            "correctness",
+            "security",
+            "data",
+            "concurrency",
+            "contract",
+            "test-gap",
+            "performance",
+            "config",
+            "supply-chain",
+            "scope"
+          ]
+        },
+        "file": {
+          "type": "string"
+        },
+        "line_start": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "line_end": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "claim": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "evidence": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "repro": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "test",
+                "command",
+                "none"
+              ]
+            },
+            "command": {
+              "type": "string"
+            },
+            "test_body": {
+              "type": "string"
+            },
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "status": {
+          "enum": [
+            "unverified",
+            "confirmed",
+            "inconclusive",
+            "refuted",
+            "fixed",
+            "deferred",
+            "accepted"
+          ]
+        },
+        "disposition": {
+          "type": "object",
+          "properties": {
+            "by": {
+              "enum": [
+                "script",
+                "round2",
+                "connor"
+              ]
+            },
+            "how": {
+              "type": "string"
+            },
+            "exit": {
+              "type": "integer"
+            },
+            "tree": {
+              "$ref": "#/$defs/sha"
+            },
+            "ref": {
+              "type": "string"
+            },
+            "at": {
+              "$ref": "#/$defs/iso"
+            }
+          },
+          "required": [
+            "by",
+            "how",
+            "at"
+          ],
+          "additionalProperties": false
+        },
+        "replies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "by": {
+                "enum": [
+                  "lead"
+                ]
+              },
+              "text": {
+                "type": "string",
+                "maxLength": 500
+              }
+            },
+            "required": [
+              "by",
+              "text"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "id",
+        "round",
+        "seat",
+        "reviewer",
+        "input_sha256",
+        "reviewed_tree",
+        "severity",
+        "category",
+        "file",
+        "line_start",
+        "line_end",
+        "claim",
+        "evidence",
+        "repro",
+        "confidence",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "iso": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    }
+  }
+}
