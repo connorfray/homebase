@@ -149,4 +149,6 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - `lab bench plan` and `lab bench score` (`lib/bench.mjs`, `bench/`): label hashes,
   scoring by script, paired comparison of arms, and a run's size and cost printed first.
   Nothing in it starts a trial.
+- The test ratchet (`lib/ratchet.mjs`), from the standard lane up: the runners' own test
+  lists on the base and on the head; fewer tests or more skips fail.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

@@ -15,6 +15,7 @@ import { findItems, judge } from './diffguard.mjs';
 import { decidedRules } from './gate.mjs';
 import { diffText, git, laneInputs, status, treeOf } from './git.mjs';
 import { computeLane, laneRank, maxLane } from './lanes.mjs';
+import { runRatchet } from './ratchet.mjs';
 import { isEslint, newProblems, readBaseline, runEslint } from './redbase.mjs';
 import { scanDiff } from './secrets.mjs';
 
@@ -195,6 +196,20 @@ export function runChecks({ root, state, lanes, project }) {
       lines.push(`- ${name}: FAIL (${why})`, ...tail.slice(-3).map((line) => `    ${line.slice(0, 160)}`));
       ok = false;
     }
+  }
+  // The test ratchet, from the standard lane up: no fewer tests than the base, no more
+  // skips. It is static, so it runs even when a test above failed.
+  if (laneRank(lane) >= laneRank('standard')) {
+    const ratchet = runRatchet({ root, base: state.base, commands: project.commands });
+    lines.push(...ratchet.lines);
+    const counted = Object.values(ratchet.head);
+    if (counted.length > 0 || !ratchet.ok) {
+      checks.push({
+        name: 'ratchet', cmd: 'lab check ratchet', failKind: ratchet.ok ? 'none' : 'found', exit: ratchet.ok ? 0 : 1,
+        testsRun: counted.reduce((sum, count) => sum + count.tests, 0), skipped: counted.reduce((sum, count) => sum + count.skipped, 0), tree, flaky: false,
+      });
+    }
+    if (!ratchet.ok) ok = false;
   }
   return { ok, checks, lines, lane, computed, open: guard.open };
 }
