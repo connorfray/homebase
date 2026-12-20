@@ -9,6 +9,7 @@ import { test } from 'node:test';
 
 import { buildRelease, installProblems, KIT, kitVersion, listTree, proposeCommands, runInstall, writeKit } from '../bin/installer.mjs';
 import { checkKitReceipt } from '../files/.lab/lib/gate-run.mjs';
+import { MERGE_TARGETS } from '../files/.lab/lib/merge.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
 import { kitDrift, MIN_CLAUDE_CODE } from '../files/.lab/lib/start.mjs';
 import { makeRepo } from './helpers.mjs';
@@ -168,9 +169,16 @@ test('the gate\'s kit-receipt check accepts exactly what the installer wrote', (
   runInstall({ project: repo.root, homebase: homebase.root, mode: 'install', env: plainEnv(repo) });
   const release = buildRelease();
   const changed = repo.git('diff', '--name-only', 'main...HEAD').split('\n').map((file) => ({ path: file, content: readFileSync(path.join(repo.root, file), 'utf8') }));
-  const receipt = { kind: 'kit-install', kitVersion: release.kitVersion, kitCommit: COMMIT, files: release.files };
-  const check = (files) => checkKitReceipt({ receipt, source: { merged: true, release }, lockVersion: null, changed: files });
+  const receipt = { kind: 'kit-install', kitVersion: release.kitVersion, kitCommit: readJson(path.join(repo.root, '.lab/lock.json')).kitCommit, files: release.files };
+  // What the gate reads from homebase at the kit commit, and from main.
+  const mergeSources = Object.fromEntries(Object.entries(MERGE_TARGETS).map(([target, m]) => [target, readFileSync(path.join(KIT, 'merge', m.source), 'utf8')]));
+  const onMain = new Set(repo.git('ls-tree', '-r', '--name-only', 'main').split('\n'));
+  const baseContent = (file) => (onMain.has(file) ? repo.git('show', `main:${file}`) : null);
+  const check = (files) => checkKitReceipt({ receipt, source: { merged: true, release, mergeSources }, lockVersion: null, changed: files, baseContent });
   assert.deepEqual(check(changed), { ok: true });
+  // A merged file with one more line than the merge gives does not hold.
+  const loosened = changed.map((file) => (file.path === '.claude/settings.json' ? { ...file, content: file.content.replace('"disableAllHooks": false', '"disableAllHooks": true') } : file));
+  assert.match(check(loosened).reason, /\.claude\/settings\.json is not what merging the release into main's copy gives/);
   // One extra file, or one kit file altered, and it does not hold.
   assert.match(check([...changed, { path: 'src/backdoor.ts', content: 'x' }]).reason, /not part of the kit release/);
   const tampered = changed.map((file) => (file.path === '.lab/rules.json' ? { ...file, content: '{}' } : file));

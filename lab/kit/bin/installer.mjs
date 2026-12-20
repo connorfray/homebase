@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { mergeClaudeMd, mergeLines, mergeSettings, unmergeClaudeMd, unmergeLines, unmergeSettings } from '../files/.lab/lib/merge.mjs';
+import { MERGE_TARGETS, unmergeClaudeMd, unmergeLines, unmergeSettings } from '../files/.lab/lib/merge.mjs';
 import { digestText } from '../files/.lab/lib/receipt.mjs';
 import { assertValid } from '../files/.lab/lib/schema.mjs';
 import { kitDrift, MIN_CLAUDE_CODE } from '../files/.lab/lib/start.mjs';
@@ -21,12 +21,7 @@ export const KIT = dirname(dirname(fileURLToPath(import.meta.url)));
 // The release's own pins. dependency-cruiser 18.9.1 is the version section 5 was tested on.
 export const DEV_DEPENDENCIES = { 'dependency-cruiser': '18.9.1' };
 // Where each merge file goes, and how it is merged in.
-const MERGES = [
-  { source: 'settings.lab.json', target: '.claude/settings.json', merge: (existing, lab) => `${JSON.stringify(mergeSettings(existing ? JSON.parse(existing) : {}, JSON.parse(lab)), null, 2)}\n` },
-  { source: 'CLAUDE.lab.md', target: 'CLAUDE.md', merge: (existing, lab) => mergeClaudeMd(existing ?? '', lab) },
-  { source: 'gitignore.lab', target: '.gitignore', merge: (existing, lab) => mergeLines(existing ?? '', lab) },
-  { source: 'gitattributes.lab', target: '.gitattributes', merge: (existing, lab) => mergeLines(existing ?? '', lab) },
-];
+const MERGES = Object.entries(MERGE_TARGETS).map(([target, m]) => ({ target, ...m }));
 // package.json scripts the installer proposes as lab commands, when the project has them.
 const PROPOSALS = { typecheck: ['typecheck', 'check', 'tsc'], lint: ['lint'], build: ['build'] };
 // The commands of a repo made by `install --new`, mapped to the files in seed/new/. Unit

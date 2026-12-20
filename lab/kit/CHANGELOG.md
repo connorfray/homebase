@@ -172,4 +172,6 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   (`npx playwright install --with-deps chromium`); a failed install fails the check.
 - Acceptance verdicts (`lib/acceptance.mjs`): `lab check` runs each acceptance check's
   verify-by command and records VERIFIED, NOT VERIFIED or INCONCLUSIVE with its evidence.
+- The gate recomputes a kit PR's merged files from main's copy and the release's merge
+  sources, holds seeded files, the lock and package.json to what a kit PR may write.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

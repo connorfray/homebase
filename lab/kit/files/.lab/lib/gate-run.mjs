@@ -18,6 +18,7 @@ import { findItems, judge } from './diffguard.mjs';
 import { gateCommentText, judgeGate } from './gate.mjs';
 import { diffText, git, laneInputs, listFiles, showFile, treeOf } from './git.mjs';
 import { computeLane, labelLane, maxLane } from './lanes.mjs';
+import { MERGE_TARGETS } from './merge.mjs';
 import { digestText, MARKERS, readRecord, renderRecord } from './receipt.mjs';
 import { assertValid } from './schema.mjs';
 
@@ -57,7 +58,8 @@ function compareVersions(a, b) {
 //   lockVersion  the kit version in main's lock, or null before the first install
 //   changed      [{path, content}] for every changed file; content is null when deleted
 // Returns {ok} or {ok: false, reason}.
-export function checkKitReceipt({ receipt, source, lockVersion, changed }) {
+//   baseContent  (path) => the file's text on main, or null when main has no such file
+export function checkKitReceipt({ receipt, source, lockVersion, changed, baseContent = () => null }) {
   if (!source?.merged) return { ok: false, reason: 'the kit commit is not merged on homebase main' };
   const { release } = source;
   if (release.kitVersion !== receipt.kitVersion) {
@@ -66,20 +68,85 @@ export function checkKitReceipt({ receipt, source, lockVersion, changed }) {
   if (lockVersion !== null && compareVersions(release.kitVersion, lockVersion) < 0) {
     return { ok: false, reason: `kit ${release.kitVersion} is older than the installed ${lockVersion}` };
   }
-  // Files the installer merges into or seeds, plus what npm rewrites.
-  const projectOwned = new Set([...Object.keys(release.merged), ...release.seeded, '.lab/lock.json']);
+  const sameText = (a, b) => String(a).replace(/\r\n/g, '\n') === String(b).replace(/\r\n/g, '\n');
   for (const file of changed) {
-    const base = file.path.slice(file.path.lastIndexOf('/') + 1);
-    if (Object.hasOwn(release.files, file.path)) {
-      if (file.content === null) return { ok: false, reason: `${file.path} is a kit file and was deleted` };
-      if (digestText(file.content) !== release.files[file.path]) {
-        return { ok: false, reason: `${file.path} differs from the release` };
+    const { path, content } = file;
+    const name = path.slice(path.lastIndexOf('/') + 1);
+    if (Object.hasOwn(release.files, path)) {
+      if (content === null) return { ok: false, reason: `${path} is a kit file and was deleted` };
+      if (digestText(content) !== release.files[path]) return { ok: false, reason: `${path} differs from the release` };
+    } else if (Object.hasOwn(release.merged, path)) {
+      // A merged file is recomputed: main's copy with the release's part merged in.
+      const lab = source.mergeSources?.[path];
+      const target = MERGE_TARGETS[path];
+      if (typeof lab !== 'string' || !target) return { ok: false, reason: `${path} could not be recomputed: the release's merge source for it was not read` };
+      if (content === null) return { ok: false, reason: `${path} is merged by the kit and was deleted` };
+      let expected;
+      try {
+        expected = target.merge(baseContent(path), lab);
+      } catch (error) {
+        return { ok: false, reason: `${path} could not be recomputed (${error.message.split('\n')[0]})` };
       }
-    } else if (!projectOwned.has(file.path) && base !== 'package.json' && base !== 'package-lock.json') {
-      return { ok: false, reason: `${file.path} is not part of the kit release` };
+      if (!sameText(content, expected)) return { ok: false, reason: `${path} is not what merging the release into main's copy gives` };
+    } else if (release.seeded.includes(path)) {
+      // A seeded file is written once and is the project's from then on.
+      if (baseContent(path) !== null) return { ok: false, reason: `${path} is the project's own file: a kit PR does not change it` };
+    } else if (path === '.lab/lock.json') {
+      const problem = lockProblem(content, receipt, release);
+      if (problem) return { ok: false, reason: `.lab/lock.json ${problem}` };
+    } else if (name === 'package.json') {
+      const problem = packageJsonProblem(baseContent(path), content, release);
+      if (problem) return { ok: false, reason: `${path}: ${problem}` };
+    } else if (name !== 'package-lock.json') {
+      // A lockfile cannot be recomputed; the Dependencies check reads it.
+      return { ok: false, reason: `${path} is not part of the kit release` };
     }
   }
   return { ok: true };
+}
+
+// The lock a kit PR writes must name the release the receipt names.
+function lockProblem(content, receipt, release) {
+  if (content === null) return 'was deleted';
+  let lock;
+  try {
+    lock = JSON.parse(content);
+  } catch {
+    return 'is not JSON';
+  }
+  if (lock.kitVersion !== release.kitVersion) return `says kit ${lock.kitVersion}, not ${release.kitVersion}`;
+  if (lock.kitCommit !== receipt.kitCommit) return 'names another kit commit than the receipt';
+  if (JSON.stringify(Object.entries(lock.files ?? {}).sort()) !== JSON.stringify(Object.entries(release.files).sort())) return "lists other files than the release's";
+  return null;
+}
+
+// In package.json a kit PR may set only `scripts.lab` and the release's pinned
+// devDependencies, plus the coverage package at the project's own Vitest version.
+function packageJsonProblem(before, after, release) {
+  if (before === null) return 'a kit PR does not add a package.json';
+  if (after === null) return 'a kit PR does not delete a package.json';
+  let was;
+  let now;
+  try {
+    [was, now] = [JSON.parse(before), JSON.parse(after)];
+  } catch {
+    return 'is not JSON';
+  }
+  if (now.scripts?.lab !== undefined && now.scripts.lab !== 'node .lab/bin/lab.mjs') return '`scripts.lab` is not the kit script';
+  for (const [dep, version] of Object.entries(release.devDependencies)) {
+    if (now.devDependencies?.[dep] !== undefined && now.devDependencies[dep] !== version && now.devDependencies[dep] !== was.devDependencies?.[dep]) return `${dep} is not the release's pinned ${version}`;
+  }
+  const coverage = now.devDependencies?.['@vitest/coverage-istanbul'];
+  if (coverage !== undefined && coverage !== was.devDependencies?.['@vitest/coverage-istanbul'] && coverage !== now.devDependencies?.vitest) return '@vitest/coverage-istanbul is not at the project\'s Vitest version';
+  // With the kit's own keys taken out, nothing else may differ.
+  const strip = (pkg) => {
+    const copy = JSON.parse(JSON.stringify(pkg));
+    if (copy.scripts) delete copy.scripts.lab;
+    for (const dep of [...Object.keys(release.devDependencies), '@vitest/coverage-istanbul']) if (copy.devDependencies) delete copy.devDependencies[dep];
+    for (const key of ['scripts', 'devDependencies']) if (copy[key] && Object.keys(copy[key]).length === 0) delete copy[key];
+    return JSON.stringify(copy);
+  };
+  return strip(was) === strip(now) ? null : 'changes more than `scripts.lab` and the release\'s pinned packages';
 }
 
 // Everything judgeGate() needs, read from git and from the PR as data.
@@ -118,6 +185,7 @@ export function gatherFacts({ root, base, head, pr, labelsEver, comments, config
         source: kitRelease(value.kitCommit),
         lockVersion: lock?.kitVersion ?? null,
         changed: changedPaths.map((path) => ({ path, content: showFile(root, head, path) })),
+        baseContent: (path) => showFile(root, base, path),
       });
     } catch (error) {
       kitReceipt = { ok: false, reason: `the release could not be read (${error.message})` };

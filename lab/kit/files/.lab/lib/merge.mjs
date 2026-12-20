@@ -51,6 +51,17 @@ export function mergeSettings(existing, lab) {
   return merged;
 }
 
+// Where each file of the kit's merge/ folder goes, and how it is merged into what the
+// project already has there. The installer writes these files with it, and the gate
+// recomputes them with it for a kit PR.
+//   merge(existing, lab)  existing is the project's text, or null when it has no such file
+export const MERGE_TARGETS = {
+  '.claude/settings.json': { source: 'settings.lab.json', merge: (existing, lab) => `${JSON.stringify(mergeSettings(existing ? JSON.parse(existing) : {}, JSON.parse(lab)), null, 2)}\n` },
+  'CLAUDE.md': { source: 'CLAUDE.lab.md', merge: (existing, lab) => mergeClaudeMd(existing ?? '', lab) },
+  '.gitignore': { source: 'gitignore.lab', merge: (existing, lab) => mergeLines(existing ?? '', lab) },
+  '.gitattributes': { source: 'gitattributes.lab', merge: (existing, lab) => mergeLines(existing ?? '', lab) },
+};
+
 // The reverse of mergeSettings, for `uninstall`: the kit's hook groups, deny rules, env
 // values and switches are taken out, and the project's own settings stay.
 export function unmergeSettings(existing, lab) {

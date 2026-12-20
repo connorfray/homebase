@@ -4,6 +4,8 @@
 
 import { execFileSync } from 'node:child_process';
 
+import { MERGE_TARGETS } from './merge.mjs';
+import { digestText } from './receipt.mjs';
 import { assertValid } from './schema.mjs';
 
 // Where the kit is released from.
@@ -132,7 +134,17 @@ export function githubApi(repo, { releaseSchema } = {}) {
       const text = gh(['-H', 'Accept: application/vnd.github.raw', `repos/${KIT_REPO}/contents/lab/kit/release.json?ref=${kitCommit}`]);
       const release = JSON.parse(text);
       if (releaseSchema) assertValid(releaseSchema, release, 'release.json');
-      return { merged, release };
+      // The merge sources at that commit, each held to the digest the release records,
+      // so the gate can recompute the merged files of a kit PR.
+      const mergeSources = {};
+      for (const [target, digest] of Object.entries(release.merged)) {
+        const name = MERGE_TARGETS[target]?.source;
+        if (!name) throw new Error(`the release merges into ${target}, which this gate does not know how to merge`);
+        const lab = gh(['-H', 'Accept: application/vnd.github.raw', `repos/${KIT_REPO}/contents/lab/kit/merge/${name}?ref=${kitCommit}`]);
+        if (digestText(lab) !== digest) throw new Error(`lab/kit/merge/${name} at that commit does not match the release's digest`);
+        mergeSources[target] = lab;
+      }
+      return { merged, release, mergeSources };
     },
   };
 }
