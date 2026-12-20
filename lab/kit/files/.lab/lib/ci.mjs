@@ -13,6 +13,7 @@ import { changedFiles, importedPaths, listFiles, mergeBase, showFile } from './g
 import { labelLane } from './lanes.mjs';
 import { lintNotebook } from './notebook.mjs';
 import { readRecord } from './receipt.mjs';
+import { runRedFirst } from './redfirst.mjs';
 import { assertValid } from './schema.mjs';
 import { kitDrift } from './start.mjs';
 import { loadSchema } from './state.mjs';
@@ -36,7 +37,7 @@ export function baseConfig(root, base, name) {
 //   labels  the PR's labels (a `lab:<lane>` label raises the lane)
 //   prBody  the PR's body, read for the receipt's `diff-guard ok` decisions
 // Returns {ok, lines, evidence}.
-export function runCiChecks({ root, base, labels = [], prBody = '', evidencePath }) {
+export function runCiChecks({ root, base, labels = [], prBody = '', evidencePath, redFirst = runRedFirst }) {
   const lanes = baseConfig(root, base, 'lanes');
   const project = baseConfig(root, base, 'project');
   if (lanes.value === null || project.value === null) {
@@ -58,12 +59,22 @@ export function runCiChecks({ root, base, labels = [], prBody = '', evidencePath
   if (!project.fromBase) lines.push('The base branch has no .lab/project.json yet: only the built-in checks ran.');
   // A lane the labels raise is already in `run.lane` through state.lane.effective.
   const evidence = run.checks.map((check) => ({ name: check.name, exit: check.exit, testsRun: check.testsRun, skipped: check.skipped, durationSec: 0 }));
+  // Strict red-first: the tests the receipt names as red must fail on the base and pass
+  // on the head. Without the base's own project.json the PR would choose what runs.
+  let ok = run.ok;
+  const redTests = record.status === 'ok' && record.value.kind === 'change' ? record.value.redTests : [];
+  if (redTests.length > 0 && project.fromBase && run.checks.length > 0) {
+    const red = redFirst({ root, base: from, tests: redTests });
+    lines.push(...red.lines);
+    evidence.push({ name: 'red-first', exit: red.ok ? 0 : 1, testsRun: redTests.length, skipped: 0, durationSec: 0 });
+    if (!red.ok) ok = false;
+  }
   if (evidence.length > 0) evidence[0].durationSec = Math.round((Date.now() - started) / 1000);
   if (evidencePath) {
     mkdirSync(dirname(evidencePath), { recursive: true });
     writeFileSync(evidencePath, `${JSON.stringify({ lane: run.lane ?? null, checks: evidence }, null, 2)}\n`);
   }
-  return { ok: run.ok, lines, evidence, lane: run.lane ?? null };
+  return { ok, lines, evidence, lane: run.lane ?? null };
 }
 
 // Lints docs/lab/ at HEAD against `base`. Returns {errors, warnings}.

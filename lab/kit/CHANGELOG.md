@@ -161,4 +161,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   ignored. `lab-checks` gets the pinned gitleaks with `lab tools` and requires it.
 - Installer `update` and `repair` save the project's own edits to kit files as a patch
   in `.lab/tmp/` before they overwrite them.
+- Strict red-first in `lab-checks` (`lib/redfirst.mjs`): each test the receipt names as
+  red is copied onto the base tree, where it must fail an assertion, and must pass on
+  the head.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
