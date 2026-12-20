@@ -41,4 +41,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   one list of secret patterns and scans added lines; `lib/diffguard.mjs` finds focused
   or skipped tests, type-check suppressions, skip-CI markers and the rest of the
   diff-guard list, and says which need Connor's `diff-guard ok` in each lane.
+- Git layer and the first command: `lib/git.mjs` (every call ignores `.gitattributes`
+  from the change, and it finds the files CLAUDE.md and AGENTS.md import) and
+  `bin/lab.mjs` with `lab size`, which prints the lane of the current change and why.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
