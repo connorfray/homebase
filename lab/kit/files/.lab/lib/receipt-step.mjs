@@ -4,7 +4,8 @@
 // The receipt is a claim the gate checks, not a verdict. It is refused here, before it is
 // written, when the state does not support it.
 
-import { checkBrief } from './brief.mjs';
+import { checkBrief, looksLikeFix } from './brief.mjs';
+import { redTests } from './redbase.mjs';
 import { countFindings, loadFindings, standing } from './findings.mjs';
 import { readNotes } from './flow.mjs';
 import { changedFiles, git, resolveCommit, status, treeOf } from './git.mjs';
@@ -34,6 +35,11 @@ export function buildReceipt({ root, branch, state, lanes, project, lock, briefT
   const failed = checks.filter((check) => check.exit !== 0 && !check.flaky);
   if (failed.length > 0) problems.push(`checks failed on this tree: ${failed.map((c) => c.name).join(', ')}`);
   if (state.pendingCard !== undefined) problems.push('a card is waiting for Connor');
+  // A bug fix needs a test that was seen failing on the old code.
+  const notAFix = state.approvals.some((approval) => approval.kind === 'not a fix');
+  if (looksLikeFix(state.task.text) && !notAFix && redTests(state.checks).length === 0) {
+    problems.push('this is a bug fix and no test was recorded failing first: `npm run lab -- red "npx vitest run <file> -t <name>"` before the fix, or Connor answers `not a fix`');
+  }
 
   const findings = loadFindings(root, branch).map((entry) => entry.finding);
   const open = standing(findings);
@@ -84,7 +90,7 @@ export function buildReceipt({ root, branch, state, lanes, project, lock, briefT
     scope,
     reviews: state.reviews,
     findings: countFindings(findings),
-    redTests: [],
+    redTests: redTests(state.checks),
     approvals: state.approvals,
     decisions: state.decisions,
     hotfix: /^hotfix\b/i.test(state.task.text),

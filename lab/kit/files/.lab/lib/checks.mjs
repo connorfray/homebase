@@ -15,6 +15,7 @@ import { findItems, judge } from './diffguard.mjs';
 import { decidedRules } from './gate.mjs';
 import { diffText, git, laneInputs, status, treeOf } from './git.mjs';
 import { computeLane, laneRank, maxLane } from './lanes.mjs';
+import { isEslint, newProblems, readBaseline, runEslint } from './redbase.mjs';
 import { scanDiff } from './secrets.mjs';
 
 // The mapped commands each lane runs, in order, and which of them the lane needs.
@@ -169,6 +170,19 @@ export function runChecks({ root, state, lanes, project }) {
       } else {
         lines.push(`- ${name}: UNMAPPED`);
       }
+      continue;
+    }
+    if (name === 'lint' && isEslint(mapped)) {
+      // Lint is counted per file and rule and compared with the baseline: only problems
+      // that are new fail.
+      const entries = runEslint(root, mapped);
+      const fresh = entries === null ? null : newProblems(entries, readBaseline(root));
+      const passed = fresh !== null && fresh.length === 0;
+      checks.push({ name, cmd: mapped, failKind: passed ? 'none' : fresh === null ? 'error' : 'found', exit: passed ? 0 : 1, testsRun: 0, skipped: 0, tree, flaky: false });
+      if (passed) lines.push(`- lint: pass${entries.length > 0 ? ` (${entries.length} known problems are in the baseline)` : ''}`);
+      else if (fresh === null) lines.push('- lint: FAIL (the linter left no JSON to read)');
+      else lines.push(`- lint: FAIL (${fresh.length} new: ${fresh.slice(0, 3).map((e) => `${e.file} ${e.rule} +${e.count}`).join('; ')})`);
+      if (!passed) ok = false;
       continue;
     }
     const { check, tail } = runMapped(root, name, mapped, tree);

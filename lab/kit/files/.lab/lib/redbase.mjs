@@ -1,0 +1,101 @@
+// Two checks that compare against "before" (PROTOCOL.md section 5):
+//   lab red       a bug fix's named test must fail an assertion on the old code first,
+//                 so a test that proves nothing is noticed before the fix is written
+//   lab baseline  today's lint failures on main are recorded, so only new ones fail
+
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
+
+import { isAllowedRepro } from './findings.mjs';
+import { assertValid } from './schema.mjs';
+import { loadSchema } from './state.mjs';
+
+const RED = 'red:';
+const TIMEOUT_MS = 20 * 60 * 1000;
+
+// `lab red <command>`: runs the named test on the current tree and records it only if it
+// fails on an assertion. A pass, a crash or a compile error proves nothing.
+//   command  `npx vitest run <file> [-t <name>]` or `npx playwright test <file> [-g <name>]`
+//   run      (command) => {exit, assertion, testsRun}
+// Returns {ok, check?, lines}.
+export function recordRed({ command, tree, run }) {
+  if (!isAllowedRepro(command) || command.trim() === 'npx tsc -b') {
+    return { ok: false, lines: ['Name the test as `npx vitest run <file> [-t <name>]` or `npx playwright test <file> [-g <name>]`.'] };
+  }
+  const result = run(command.trim());
+  if (result.exit === 0) {
+    return { ok: false, lines: ['The test passes on the code as it is, so it does not show the bug.', 'Write it so it fails for the reason Connor reported, before you write the fix.'] };
+  }
+  if (!result.assertion) {
+    return { ok: false, lines: ['The test did not fail on an assertion (a crash, a timeout or a compile error).', 'That is not evidence of the bug: make it run, and fail on an `expect`.'] };
+  }
+  const check = { name: `${RED}${command.trim()}`, cmd: command.trim(), failKind: 'assertion', exit: 1, testsRun: result.testsRun ?? 1, skipped: 0, tree, flaky: false };
+  return { ok: true, check, lines: ['Recorded: the test fails on an assertion on this tree.', 'Now write the fix. The same test must pass in `npm run lab -- check`.'] };
+}
+
+// The red tests of a change, for its receipt: [{file, name}].
+export function redTests(checks) {
+  return checks
+    .filter((check) => check.name.startsWith(RED) && check.failKind === 'assertion')
+    .map((check) => {
+      const m = /^npx (?:vitest run|playwright test) (\S+)(?: -[tg] (.+))?$/.exec(check.cmd);
+      return { file: m?.[1] ?? check.cmd, name: (m?.[2] ?? '').replace(/^["']|["']$/g, '') };
+    });
+}
+
+// Counts problems per file and rule from ESLint's JSON output: [{check, file, rule, count}].
+export function lintEntries(json, root) {
+  const results = JSON.parse(json);
+  if (!Array.isArray(results)) throw new Error('the lint output is not ESLint JSON');
+  const counts = new Map();
+  for (const result of results) {
+    const file = relative(root, result.filePath).split(sep).join('/');
+    for (const message of result.messages ?? []) {
+      if (message.severity !== 2 && message.severity !== 1) continue;
+      const key = `${file}\u0000${message.ruleId ?? 'parse-error'}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  return [...counts.entries()]
+    .map(([key, count]) => {
+      const [file, rule] = key.split('\u0000');
+      return { check: 'lint', file, rule, count };
+    })
+    .sort((a, b) => (a.file + a.rule < b.file + b.rule ? -1 : 1));
+}
+
+// The problems that are new against the baseline: more of a rule in a file than before.
+export function newProblems(entries, baseline) {
+  const before = new Map((baseline?.entries ?? []).map((e) => [`${e.check}\u0000${e.file}\u0000${e.rule}`, e.count]));
+  return entries
+    .map((e) => ({ ...e, count: e.count - (before.get(`${e.check}\u0000${e.file}\u0000${e.rule}`) ?? 0) }))
+    .filter((e) => e.count > 0);
+}
+
+export function readBaseline(root) {
+  const path = join(root, '.lab', 'baseline.json');
+  if (!existsSync(path)) return null;
+  return assertValid(loadSchema('baseline'), JSON.parse(readFileSync(path, 'utf8')), '.lab/baseline.json');
+}
+
+// True for a lint command whose output the lab can count per file and rule.
+export const isEslint = (command) => /(^|\s)(npx\s+)?eslint(\s|$)/.test(command ?? '');
+
+// Runs ESLint with JSON output and returns its problems, or null when it left none to
+// read (a crash: the caller treats that as a failed run).
+export function runEslint(root, command) {
+  const result = spawnSync(`${command} --format json`, { cwd: root, shell: true, encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 });
+  try {
+    return lintEntries(result.stdout, root);
+  } catch {
+    return null;
+  }
+}
+
+// `lab baseline`: writes .lab/baseline.json from the lint problems on this commit.
+export function writeBaseline({ root, mainSha, entries }) {
+  const baseline = assertValid(loadSchema('baseline'), { mainSha, entries }, '.lab/baseline.json');
+  writeFileSync(join(root, '.lab', 'baseline.json'), `${JSON.stringify(baseline, null, 2)}\n`);
+  return baseline;
+}

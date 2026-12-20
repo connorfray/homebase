@@ -128,4 +128,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Guest models (`lib/guest.mjs`): `lab guest start` makes a guest branch with the same
   brief, `lab guest pr` opens it as an outside PR that is never auto-merged, and
   `lab adopt` takes a guest's ticket into a Claude lead's change as unreviewed work.
+- `lab red` and `lab baseline` (`lib/redbase.mjs`): a bug fix's test must be recorded
+  failing on an assertion before the fix, and lint is counted per file and rule against
+  a baseline so that only new problems fail.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
