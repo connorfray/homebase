@@ -144,4 +144,6 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   starts with the gate enforcing and reviews on.
 - Installer `install-managed` and `optional/managed/`: the managed settings file and a
   managed copy of the guard that acts only in a repo that has the kit.
+- `fixture/`: a tiny npm-workspaces app with a Worker, a must-fail case for each
+  architecture rule, and `check-rules.mjs`, which runs the real dependency-cruiser on them.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

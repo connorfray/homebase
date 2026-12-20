@@ -1,0 +1,16 @@
+{
+  "name": "lab-kit-fixture",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "depcruise": "depcruise apps packages"
+  },
+  "devDependencies": {
+    "dependency-cruiser": "18.9.1",
+    "typescript": "6.0.3"
+  }
+}
