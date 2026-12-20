@@ -1,0 +1,234 @@
+// `lab next`, `lab brief` and `lab note`, through the command line in a real repository.
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+
+import { briefPath, checkBrief, looksLikeFix } from '../files/.lab/lib/brief.mjs';
+import { hasHandoff, MAX_LINES, PHASES, readNotes } from '../files/.lab/lib/flow.mjs';
+import { validate } from '../files/.lab/lib/schema.mjs';
+import { loadSchema, readState, updateState, writeState } from '../files/.lab/lib/state.mjs';
+import { makeRepo } from './helpers.mjs';
+
+const lanes = JSON.parse(readFileSync(new URL('../files/.lab/lanes.json', import.meta.url), 'utf8'));
+const SHA256 = 'b'.repeat(64);
+const ISO = '2026-12-19T17:31:36Z';
+const project = {
+  commands: {}, extraRiskGlobs: [], oneWayDoorGlobs: [], trustBoundaryGlobs: [], contractGlobs: [], ignoreForSize: [],
+  regressionDir: 'test/regression', githubPlan: 'pro', gateMode: 'observe', reviews: 'off',
+  outsideReview: { providers: [], tiers: [], mode: 'off', spotRate: 0 },
+  budgets: {
+    docs: { targetUsd: 0.4, ceilingUsd: 1.5 }, quick: { targetUsd: 0.85, ceilingUsd: 3 },
+    standard: { targetUsd: 3.55, ceilingUsd: 10 }, critical: { targetUsd: 7.7, ceilingUsd: 22 },
+  },
+  deploy: { mode: 'none' },
+};
+
+// A repository with a change at the brief step.
+function change(t, { task = 'add a dark mode switch to settings', phase = 'brief', extra = {} } = {}) {
+  const repo = makeRepo(t, { kit: true });
+  repo.write('.gitignore', '.lab/work/\n.lab/tmp/\n');
+  repo.write('.lab/project.json', `${JSON.stringify(project)}\n`);
+  const base = repo.commit('install the kit');
+  repo.git('switch', '-q', '-c', 'lab/x');
+  writeState(repo.root, 'lab/x', {
+    base,
+    phase,
+    lane: { predicted: 'docs', computed: null, labeled: null, raised: null, effective: 'docs', reasons: [] },
+    task: { text: task, promptSha256: SHA256 },
+    approvals: [], decisions: [], checks: [], acceptance: [], reviews: [],
+    meter: { reliable: false, contextPeak: 0, transcripts: {} },
+    budget: { ceilingUsd: 1.5, prSpendUsd: 0, raisesUsd: [] },
+    canaries: {}, outsideText: [],
+    ...extra,
+  });
+  const { GITHUB_REPOSITORY: _r, GITHUB_EVENT_PATH: _e, ...env } = repo.env;
+  const lab = (...args) => {
+    const result = spawnSync(process.execPath, [path.join(repo.root, '.lab', 'bin', 'lab.mjs'), ...args], { cwd: repo.root, env, encoding: 'utf8' });
+    return { code: result.status, out: result.stdout, err: result.stderr, lines: result.stdout.trimEnd().split('\n') };
+  };
+  const state = () => readState(repo.root, 'lab/x');
+  return { repo, lab, state, file: briefPath(repo.root, 'lab/x') };
+}
+
+// Fills in the brief the script made.
+function fill(file, { paths = ['src/settings/DarkMode.tsx', 'src/settings/DarkMode.test.tsx'], lines = 80, regression = null, append = '' } = {}) {
+  let text = readFileSync(file, 'utf8');
+  text = text
+    .replace('## Goal\n\nTODO', '## Goal\n\nA switch in settings that turns dark mode on and off.')
+    .replace(/- TODO: `<command that fails today>` \(evidence: test\)/, '- The switch toggles the theme: `npx vitest run src/settings/DarkMode.test.tsx` (evidence: test)')
+    .replace('The highest level that works.\n\nTODO', 'The highest level that works.\n\nThe settings page component.')
+    .replace('## Out of scope\n\nTODO', '## Out of scope\n\nA system-theme option.')
+    .replace('Paths:\n- TODO', `Paths:\n${paths.map((p) => `- ${p}`).join('\n')}`)
+    .replace('Counted lines: TODO', `Counted lines: ${lines}`);
+  if (regression !== null) text = text.replace(/(Otherwise "not a fix"\.\n\n)(TODO|not a fix)/, `$1${regression}`);
+  writeFileSync(file, text + append);
+  return text + append;
+}
+
+test('next at the brief step: makes the brief and says what is still open, in at most 15 lines', (t) => {
+  const { lab, file } = change(t);
+  const step = lab('next');
+  assert.equal(step.code, 0, step.err);
+  assert.match(step.lines[0], /^Step 2, brief\. Fill in \.lab\/work\/lab\/x\/brief\.md\./);
+  assert.match(step.out, /Then run `npm run lab -- brief --check`\./);
+  assert.match(step.out, /Still open:\n- "Goal" is not filled in/);
+  assert.ok(step.lines.length <= MAX_LINES);
+  const text = readFileSync(file, 'utf8');
+  assert.match(text, /<owner-words>\nadd a dark mode switch to settings\n<\/owner-words>/);
+  assert.match(text, /Branch: lab\/x\n/);
+  assert.match(text, /Otherwise "not a fix"\.\n\nnot a fix\n/);
+  assert.match(text, /lessons: unavailable/);
+  // Running it again does not overwrite what the lead wrote.
+  writeFileSync(file, text.replace('## Goal\n\nTODO', '## Goal\n\nMine.'));
+  lab('next');
+  assert.match(readFileSync(file, 'utf8'), /## Goal\n\nMine\./);
+});
+
+test('brief --check refuses an unfinished brief and moves a finished one on to build', (t) => {
+  const { lab, state, file } = change(t);
+  lab('brief');
+  const open = lab('brief', '--check');
+  assert.equal(open.code, 1);
+  assert.match(open.out, /^The brief is not complete:\n/);
+  for (const part of ['"Goal" is not filled in', '"Test seam" is not filled in', '"Out of scope" is not filled in', 'no predicted paths', '"Counted lines" is not a number']) {
+    assert.ok(open.out.includes(part), part);
+  }
+  assert.equal(state().phase, 'brief');
+
+  fill(file);
+  const done = lab('brief', '--check');
+  assert.equal(done.code, 0, done.out + done.err);
+  assert.match(done.lines[0], /^Brief complete\. Predicted lane: quick \(2 paths, 80 lines\)\.$/);
+  assert.match(done.lines[1], /^Step 4, build \(lane quick\)\. Make the smallest change/);
+  const after = state();
+  assert.deepEqual([after.phase, after.lane.predicted, after.lane.effective, after.budget.ceilingUsd], ['build', 'quick', 'quick', 3]);
+  assert.deepEqual(validate(loadSchema('state'), after), []);
+});
+
+test("the brief must keep Connor's words, the rule line and real acceptance checks", (t) => {
+  const { lab, file } = change(t);
+  lab('brief');
+  const good = fill(file);
+  const problemsOf = (text) => checkBrief(text, { task: 'add a dark mode switch to settings', lanes, project }).problems;
+  assert.deepEqual(problemsOf(good), []);
+  assert.deepEqual(problemsOf(good.replace(/\n/g, '\r\n')), [], 'a CRLF file reads the same');
+  assert.match(problemsOf(good.replace('add a dark mode switch to settings\n</owner-words>', 'add a dark mode switch and refactor the settings page\n</owner-words>')).join('\n'), /Connor's words were changed/);
+  assert.match(problemsOf(good.replace('no unrequested refactors.', 'refactor freely.')).join('\n'), /smallest-change rule line is missing/);
+  assert.match(problemsOf(good.replace(' (evidence: test)', '')).join('\n'), /without "evidence: live run \| test \| type check \| none"/);
+  assert.match(problemsOf(good.replace('`npx vitest run src/settings/DarkMode.test.tsx`', 'run the tests')).join('\n'), /without a verify-by command in backticks/);
+  assert.match(problemsOf(good.replace(/- The switch toggles.*\n/, '')).join('\n'), /not filled in|no acceptance check/);
+  assert.match(problemsOf(good.replace('- src/settings/DarkMode.tsx', '- ../outside.ts')).join('\n'), /a predicted path cannot be read/);
+});
+
+test('a task that reads as a bug fix needs a named regression test, unless Connor says `not a fix`', (t) => {
+  for (const words of ['fix the cart total', 'the login page is broken', 'Checkout crashes on empty carts', "search doesn't work", 'wrong total in the cart']) {
+    assert.equal(looksLikeFix(words), true, words);
+  }
+  for (const words of ['add a dark mode switch', 'rename the prefix helper', 'add a suffix option']) {
+    assert.equal(looksLikeFix(words), false, words);
+  }
+  const { lab, state, repo, file } = change(t, { task: 'fix the cart total' });
+  lab('brief');
+  assert.match(readFileSync(file, 'utf8'), /Otherwise "not a fix"\.\n\nTODO\n/);
+  fill(file, { regression: 'not a fix' });
+  assert.match(lab('brief', '--check').out, /reads as a bug fix: name the test that fails on the old code/);
+  updateState(repo.root, 'lab/x', (s) => {
+    s.approvals.push({ kind: 'not a fix', value: 'not a fix', promptSha256: SHA256, at: ISO });
+  });
+  assert.equal(lab('brief', '--check').code, 0);
+  assert.equal(state().phase, 'build');
+});
+
+test('a one-way door needs an approach, a rollback and Connor\'s `go` before building', (t) => {
+  const { lab, state, repo, file } = change(t);
+  lab('brief');
+  fill(file, { paths: ['src/auth/session.ts', 'src/auth/session.test.ts'] });
+  const missing = lab('brief', '--check');
+  assert.equal(missing.code, 1);
+  assert.match(missing.out, /a one-way door needs an "## Approach" section/);
+  assert.match(missing.out, /a one-way door needs a "## Rollback" section/);
+  fill(file, { paths: ['src/auth/session.ts'], append: `\n## Approach\n\n${'line\n'.repeat(11)}\n## Rollback\n\nRevert the PR.\n` });
+  assert.match(lab('brief', '--check').out, /the approach is over 10 lines/);
+  writeFileSync(file, readFileSync(file, 'utf8').replace('line\n'.repeat(11), 'Rotate session ids on login.\n'));
+
+  const card = lab('brief', '--check');
+  assert.equal(card.code, 0, card.out);
+  assert.match(card.out, /Predicted lane: critical/);
+  assert.match(card.out, /NEEDS CONNOR: this change goes through a one-way door\./);
+  assert.match(card.out, /Reply with one of these, as your whole message: `go`, `stop`/);
+  let now = state();
+  assert.deepEqual([now.phase, now.pendingCard, now.budget.ceilingUsd], ['door', { id: 'one-way-door', replies: ['go', 'stop'] }, 22]);
+  // Asking again does not get past it.
+  assert.match(lab('next').out, /^NEEDS CONNOR: this change goes through a one-way door\./);
+  assert.equal(state().phase, 'door');
+  // A `go` recorded before the card was closed does not count either.
+  updateState(repo.root, 'lab/x', (s) => {
+    s.approvals.push({ kind: 'go', value: 'go', promptSha256: SHA256, at: ISO });
+  });
+  assert.match(lab('next').out, /^NEEDS CONNOR/);
+  // The prompt hook closes the card when Connor answers it.
+  updateState(repo.root, 'lab/x', (s) => {
+    delete s.pendingCard;
+  });
+  assert.match(lab('next').out, /^Step 4, build \(lane critical\)\./);
+  now = state();
+  assert.equal(now.phase, 'build');
+});
+
+test('a red main waits for `main red ok`, then goes on to the brief', (t) => {
+  const { lab, state, repo } = change(t, { phase: 'red-main', extra: { pendingCard: { id: 'red-main', replies: ['main red ok <reason>', 'stop'] } } });
+  const card = lab('next');
+  assert.match(card.out, /^NEEDS CONNOR: main is red\.\n/);
+  assert.match(card.out, /`main red ok <reason>`, `stop`/);
+  assert.equal(state().phase, 'red-main');
+  updateState(repo.root, 'lab/x', (s) => {
+    s.approvals.push({ kind: 'main red ok', value: 'main red ok this is the fix', promptSha256: SHA256, at: ISO });
+    delete s.pendingCard;
+  });
+  assert.match(lab('next').out, /^Step 2, brief\./);
+  assert.equal(state().phase, 'brief');
+});
+
+test('the build step says what to do next from what is on disk', (t) => {
+  const { lab, repo } = change(t, { phase: 'build' });
+  assert.match(lab('next').out, /Write the failing test first, then the change\. Commit on this branch\./);
+  repo.write('src/a.ts', 'export const a = 1;\n');
+  assert.match(lab('next').out, /Commit your work on this branch: the checks run on a committed tree\./);
+  repo.commit('add a');
+  const committed = lab('next');
+  assert.doesNotMatch(committed.out, /Write the failing test first|Commit your work/);
+  assert.match(committed.out, /When the change is committed, run `npm run lab -- check`\./);
+});
+
+test('note: plain notes and handoff notes for the current head', (t) => {
+  const { lab, repo } = change(t, { phase: 'build' });
+  assert.equal(lab('note', 'tried a CSS variable;\n  it flickered on load').out, 'Note saved.\n');
+  assert.equal(hasHandoff(repo.root, 'lab/x'), false);
+  assert.equal(lab('note', '--handoff', 'done: switch. in progress: tests. next: lab check').out, 'Handoff note saved for this head.\n');
+  assert.equal(hasHandoff(repo.root, 'lab/x'), true);
+  const notes = readNotes(repo.root, 'lab/x').trimEnd().split('\n');
+  assert.equal(notes.length, 2);
+  assert.match(notes[0], /^- \d{4}-\d\d-\d\dT[\d:.]+Z tried a CSS variable; it flickered on load$/);
+  assert.match(notes[1], /^- \S+ \[handoff [0-9a-f]{40}\] done: switch\./);
+  // A new commit: the handoff note is for an older head.
+  repo.write('src/a.ts', 'x\n');
+  repo.commit('more');
+  assert.equal(hasHandoff(repo.root, 'lab/x'), false);
+  assert.equal(lab('note').code, 2);
+  assert.equal(lab('note', '   ').code, 1);
+  assert.equal(lab('note', 'a', 'b').code, 2);
+});
+
+test('commands that need a change say so, and a step not built yet is named as such', (t) => {
+  const { lab, repo } = change(t, { phase: 'check' });
+  assert.deepEqual(PHASES.slice(0, 5), ['red-main', 'brief', 'door', 'build', 'check']);
+  assert.match(lab('next').out, /The step "check" is not part of this kit build yet\./);
+  repo.git('switch', '-q', 'main');
+  assert.equal(lab('brief').code, 1);
+  assert.match(lab('brief').err, /no change is in progress on this branch/);
+  assert.equal(lab('note', 'x').code, 1);
+  assert.match(lab('help').out, /Commands: size, gate, start, next, brief, note/);
+});

@@ -1,0 +1,123 @@
+// `lab next` (PROTOCOL.md section 4): the state machine. It prints one next step, in at
+// most 15 lines, until SHIPPED or NEEDS CONNOR. The script owns the state: each step is
+// re-derived from what is on disk, so a skipped step is simply the step printed again.
+
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+import { applyBrief, briefPath, checkBrief, ensureBrief, readBriefFile } from './brief.mjs';
+import { resolveCommit, status, treeOf } from './git.mjs';
+import { branchDir, updateState } from './state.mjs';
+
+export const MAX_LINES = 15;
+// The phases, in order. A phase names the step the change is waiting at.
+export const PHASES = ['red-main', 'brief', 'door', 'build', 'check', 'review', 'findings', 'receipt', 'pr', 'ci', 'shipped'];
+
+const hasApproval = (state, kind) => state.approvals.some((approval) => approval.kind === kind);
+const card = (reason, lines) => ({ lines: [`NEEDS CONNOR: ${reason}`, ...lines], stop: true });
+
+export const notesPath = (root, branch) => join(branchDir(root, branch), 'notes.md');
+
+// Appends a note. A handoff note names the head it was written at, so the script can
+// tell whether one exists for the current head.
+export function addNote(root, branch, text, { handoff = false, now = new Date() } = {}) {
+  const clean = String(text).replace(/\s+/g, ' ').trim();
+  if (clean === '') throw new Error('the note is empty');
+  const head = handoff ? ` [handoff ${resolveCommit(root, 'HEAD')}]` : '';
+  const path = notesPath(root, branch);
+  mkdirSync(dirname(path), { recursive: true });
+  appendFileSync(path, `- ${now.toISOString()}${head} ${clean}\n`);
+}
+
+export function readNotes(root, branch) {
+  try {
+    return readFileSync(notesPath(root, branch), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  }
+}
+
+// True when a handoff note exists for the current head: a card that ends the session is
+// shown only then (section 8, "Handoffs").
+export function hasHandoff(root, branch) {
+  return readNotes(root, branch).includes(`[handoff ${resolveCommit(root, 'HEAD')}]`);
+}
+
+// Runs `lab brief --check`: reads the brief and, when it is complete, moves the change on.
+// Returns {ok, problems, state}.
+export function runBriefCheck({ root, branch, state, lanes, project }) {
+  const text = readBriefFile(root, branch);
+  if (text === null) return { ok: false, problems: ['there is no brief yet: run `npm run lab -- brief`'], state };
+  const brief = checkBrief(text, { task: state.task.text, lanes, project, notAFix: hasApproval(state, 'not a fix') });
+  if (brief.problems.length > 0) return { ok: false, problems: brief.problems, state };
+  const next = updateState(root, branch, (s) => (s.phase === 'brief' ? applyBrief(s, brief, project) : s));
+  return { ok: true, problems: [], state: next, brief };
+}
+
+// The next step for a change: {lines, stop}. `stop` is true when the lead must stop and
+// wait (a card for Connor, or the end).
+export function nextStep({ root, branch, state, lanes, project }) {
+  const run = (command) => `\`npm run lab -- ${command}\``;
+  switch (state.phase) {
+    case 'red-main': {
+      if (hasApproval(state, 'main red ok')) {
+        const next = updateState(root, branch, (s) => {
+          s.phase = 'brief';
+        });
+        return nextStep({ root, branch, state: next, lanes, project });
+      }
+      return card('main is red.', [
+        'While main is red, only a revert or a fix for main goes ahead.',
+        'Recommendation: `stop`, unless this task is that fix.',
+        'Reply with one of these, as your whole message: `main red ok <reason>`, `stop`',
+      ]);
+    }
+    case 'brief': {
+      ensureBrief(root, branch, state);
+      const shown = briefPath(root, branch).slice(root.length + 1).replace(/\\/g, '/');
+      const text = readBriefFile(root, branch);
+      const { problems } = checkBrief(text, { task: state.task.text, lanes, project, notAFix: hasApproval(state, 'not a fix') });
+      const lines = [
+        `Step 2, brief. Fill in ${shown}. The script made it: keep its headings.`,
+        "Leave Connor's words as they are. Replace each TODO.",
+        'Each acceptance check: `- <what>: `<command that fails today>` (evidence: test)`.',
+        `Then run ${run('brief --check')}.`,
+      ];
+      if (problems.length > 0) lines.push('Still open:', ...problems.slice(0, 8).map((p) => `- ${p}`));
+      return { lines, stop: false };
+    }
+    case 'door': {
+      if (hasApproval(state, 'go') && state.pendingCard === undefined) {
+        const next = updateState(root, branch, (s) => {
+          s.phase = 'build';
+        });
+        return nextStep({ root, branch, state: next, lanes, project });
+      }
+      return card('this change goes through a one-way door.', [
+        'Show Connor the Approach and Rollback sections of the brief, word for word.',
+        'Recommendation: `go` if the rollback is one he can run himself.',
+        'Reply with one of these, as your whole message: `go`, `stop`',
+      ]);
+    }
+    case 'build': {
+      const dirty = status(root).length > 0;
+      const changed = treeOf(root, 'HEAD') !== treeOf(root, state.base);
+      const lines = [`Step 4, build (lane ${state.lane.effective}). Make the smallest change that passes the acceptance checks.`];
+      if (!changed && !dirty) lines.push('Write the failing test first, then the change. Commit on this branch.');
+      else if (dirty) lines.push('Commit your work on this branch: the checks run on a committed tree.');
+      lines.push(`Keep notes: ${run('note "<what you tried, what failed, why>"')}.`, `When the change is committed, run ${run('check')}.`);
+      return { lines, stop: false };
+    }
+    case 'shipped':
+      return { lines: ['SHIPPED'], stop: true };
+    default:
+      return { lines: [`The step "${state.phase}" is not part of this kit build yet.`], stop: true };
+  }
+}
+
+// Keeps a step to the line limit.
+export function clip(lines) {
+  if (lines.length <= MAX_LINES) return lines;
+  return [...lines.slice(0, MAX_LINES - 1), `(and ${lines.length - MAX_LINES + 1} more lines)`];
+}

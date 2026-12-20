@@ -77,4 +77,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   lock, the hook canaries of this session, the Claude Code version, fork mode, local
   settings, a clean tree, a fresh main and a red main, then makes the branch and the
   first state from the captured task.
+- `lab next`, `lab brief` and `lab note`: the state machine's core in `lib/flow.mjs`
+  and the brief in `lib/brief.mjs`, through the red-main card, the brief, the one-way
+  door and the build step.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

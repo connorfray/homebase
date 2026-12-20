@@ -6,13 +6,16 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { ensureBrief } from '../lib/brief.mjs';
+import { addNote, clip, nextStep, runBriefCheck } from '../lib/flow.mjs';
 import { headline } from '../lib/gate.mjs';
 import { runGate } from '../lib/gate-run.mjs';
-import { git, laneInputs, repoRoot, repoSlug, resolveCommit } from '../lib/git.mjs';
+import { currentBranch, git, laneInputs, repoRoot, repoSlug, resolveCommit } from '../lib/git.mjs';
 import { githubApi } from '../lib/github.mjs';
 import { computeLane, LANES } from '../lib/lanes.mjs';
 import { assertValid } from '../lib/schema.mjs';
 import { beginChange, pendingTask, startProblems } from '../lib/start.mjs';
+import { readState } from '../lib/state.mjs';
 
 const KIT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -183,7 +186,59 @@ function start() {
   return 0;
 }
 
-const COMMANDS = { size, gate, start };
+// The change in progress on the current branch, with the rule files every step needs.
+function currentChange() {
+  const root = repoRoot(process.cwd());
+  const branch = currentBranch(root);
+  const state = branch === null ? null : readState(root, branch);
+  return { root, branch, state, lanes: loadConfig(root, 'lanes'), project: loadConfig(root, 'project') };
+}
+
+function printStep(step) {
+  for (const line of clip(step.lines)) console.log(line);
+}
+
+// lab next: the state machine. With no change in progress it starts one.
+function next() {
+  const change = currentChange();
+  if (change.state === null) return start();
+  printStep(nextStep(change));
+  return 0;
+}
+
+// lab brief: makes the brief from its template. lab brief --check: reads it back.
+function brief(args) {
+  const { flags } = parseArgs(args);
+  const change = currentChange();
+  if (change.state === null) throw new Error('no change is in progress on this branch: run `npm run lab -- next`');
+  if (!flags.check) {
+    ensureBrief(change.root, change.branch, change.state);
+    printStep(nextStep(change));
+    return 0;
+  }
+  const result = runBriefCheck(change);
+  if (!result.ok) {
+    console.log('The brief is not complete:');
+    for (const problem of clip(result.problems.map((p) => `- ${p}`))) console.log(problem);
+    return 1;
+  }
+  console.log(`Brief complete. Predicted lane: ${result.state.lane.predicted} (${result.brief.predictedPaths.length} paths, ${result.brief.predictedLines} lines).`);
+  printStep(nextStep({ ...change, state: result.state }));
+  return 0;
+}
+
+// lab note "<text>": a note for the PR body. --handoff marks it for the current head.
+function note(args) {
+  const { flags, positionals } = parseArgs(args);
+  const change = currentChange();
+  if (change.state === null) throw new Error('no change is in progress on this branch');
+  if (positionals.length !== 1) throw new UsageError('usage: lab note "<text>" [--handoff]');
+  addNote(change.root, change.branch, positionals[0], { handoff: flags.handoff === true });
+  console.log(flags.handoff ? 'Handoff note saved for this head.' : 'Note saved.');
+  return 0;
+}
+
+const COMMANDS = { size, gate, start, next, brief, note };
 
 function main(argv) {
   const [name, ...args] = argv;
