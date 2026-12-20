@@ -174,4 +174,6 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   verify-by command and records VERIFIED, NOT VERIFIED or INCONCLUSIVE with its evidence.
 - The gate recomputes a kit PR's merged files from main's copy and the release's merge
   sources, holds seeded files, the lock and package.json to what a kit PR may write.
+- Escalation: a confirmed P0 from round 1 adds one review seat to the rounds that
+  follow, on the same budget.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

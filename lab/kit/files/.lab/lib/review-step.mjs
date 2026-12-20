@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { reviewPath, seatsWithoutReview } from './capture.mjs';
+import { loadFindings } from './findings.mjs';
 import { changedFiles, diffText, listFiles, mergeBase, showFile, status, treeOf } from './git.mjs';
 import { readBrief, sealBrief } from './review.mjs';
 import { branchDir, listBriefs } from './state.mjs';
@@ -37,6 +38,23 @@ function fixedFindings(root, branch, round) {
   return lines.length > 0 ? `Re-check that each of these is fixed:\n${lines.join('\n')}` : 'None.';
 }
 
+// Escalation (section 2): a confirmed P0 in round 1 adds one review seat to the rounds
+// that follow: more depth, on the same budget. A finding counts once its repro has
+// confirmed it, and still counts after it is fixed.
+export function escalation(root, branch) {
+  const p0 = loadFindings(root, branch)
+    .map((entry) => entry.finding)
+    .find((finding) => finding.round === 1 && finding.severity === 'P0' && ['confirmed', 'fixed'].includes(finding.status));
+  return p0 ? { extra: 1, why: `${p0.id} is a confirmed P0 from round 1` } : { extra: 0, why: null };
+}
+
+// The review seats a change needs now: the lane's, plus one on escalation. A lane
+// without seats has none to add to.
+export function seatsFor(root, branch, state) {
+  const base = SEATS[state.lane.effective];
+  return base === 0 ? 0 : base + escalation(root, branch).extra;
+}
+
 // The round the current head belongs to: the round of the briefs already written for
 // this tree, or one more than the last round that has briefs.
 export function roundFor(root, branch, headTree) {
@@ -55,7 +73,7 @@ export function roundFor(root, branch, headTree) {
 // Writes the diff and the briefs for the current head. Returns {ok, round, seats, lines}
 // or {ok: false, lines} with the reason.
 export function writeReviewBriefs({ root, branch, state }) {
-  const seats = SEATS[state.lane.effective];
+  const seats = seatsFor(root, branch, state);
   if (seats === 0) return { ok: false, lines: [`A ${state.lane.effective} change has no review seats.`] };
   // Nothing uncommitted or untracked may sit in the tree: a note left there could coach
   // the reviewer, and a nested CLAUDE.md or AGENTS.md reaches it even with omitClaudeMd.
@@ -100,6 +118,8 @@ export function writeReviewBriefs({ root, branch, state }) {
   }
   const open = seatsWithoutReview(root, branch, headTree);
   const lines = [`Step 6, review: round ${round}, ${seats} seat${seats > 1 ? 's' : ''}.`];
+  const raised = escalation(root, branch);
+  if (raised.extra > 0) lines.push(`One seat more than the lane's ${SEATS[state.lane.effective]}: ${raised.why}. The budget stays the same.`);
   if (open.length === 0) {
     lines.push('Every seat has reported. Run `npm run lab -- next`.');
   } else {

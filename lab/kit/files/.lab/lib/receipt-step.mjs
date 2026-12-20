@@ -13,7 +13,7 @@ import { firstFileMatch } from './glob.mjs';
 import { isGatePath } from './guard-files.mjs';
 import { parseNumstat } from './lanes.mjs';
 import { upsertRecord } from './receipt.mjs';
-import { SEATS } from './review-step.mjs';
+import { seatsFor } from './review-step.mjs';
 import { assertValid } from './schema.mjs';
 import { loadSchema } from './state.mjs';
 import { loadTemplate, render } from './templates.mjs';
@@ -48,7 +48,7 @@ export function buildReceipt({ root, branch, state, lanes, project, lock, briefT
   }
 
   // Seats: each required seat reviewed this tree, or the change since is a small delta.
-  const required = project.reviews === 'on' ? SEATS[state.lane.effective] : 0;
+  const required = project.reviews === 'on' ? seatsFor(root, branch, state) : 0;
   const done = state.reviews.filter((review) => review.verdict !== 'INCOMPLETE');
   const onHead = done.filter((review) => review.reviewedTree === tree).length;
   let unreviewedDelta;

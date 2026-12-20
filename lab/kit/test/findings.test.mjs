@@ -16,6 +16,7 @@ import {
   reproOf,
   standing,
 } from '../files/.lab/lib/findings.mjs';
+import { escalation, seatsFor, writeReviewBriefs } from '../files/.lab/lib/review-step.mjs';
 import { checkCapture, sealBrief } from '../files/.lab/lib/review.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
 import { loadSchema, readState, updateState, writeState } from '../files/.lab/lib/state.mjs';
@@ -122,6 +123,37 @@ test('confirm: a crash is INCONCLUSIVE, and only the finding\'s own repro can re
   assert.deepEqual([at('R1-1-3').repro.kind, at('R1-1-3').repro.command], ['command', 'npx vitest run src/cart.test.ts -t total']);
   assert.throws(() => confirmFinding({ ...args, id: 'R1-1-1', headTree: tree, override: 'node evil.js', run: FAILS }), /a repro must be/);
   assert.throws(() => confirmFinding({ ...args, id: 'R9-9-9', headTree: tree, run: FAILS }), /there is no finding R9-9-9/);
+});
+
+test('escalation: a confirmed P0 in round 1 adds one review seat, on the same budget', (t) => {
+  const { repo, tree, fix, args, state } = reviewed(t, [raw({ severity: 'P0' }), raw({ claim: 'Second.' })]);
+  const seats = () => seatsFor(repo.root, 'lab/x', state());
+  // A claim alone raises nothing, and neither does a confirmed P1.
+  assert.deepEqual([seats(), escalation(repo.root, 'lab/x')], [1, { extra: 0, why: null }]);
+  confirmFinding({ ...args, id: 'R1-1-2', headTree: tree, run: FAILS });
+  assert.equal(seats(), 1);
+  confirmFinding({ ...args, id: 'R1-1-1', headTree: tree, run: FAILS });
+  assert.deepEqual(escalation(repo.root, 'lab/x'), { extra: 1, why: 'R1-1-1 is a confirmed P0 from round 1' });
+  assert.equal(seats(), 2);
+  // More depth, same budget: the ceiling is the lane's.
+  assert.equal(state().budget.ceilingUsd, 10);
+  // The fix's review, round 2, gets two seats where the standard lane has one.
+  fix();
+  const briefs = writeReviewBriefs({ root: repo.root, branch: 'lab/x', state: state() });
+  assert.deepEqual([briefs.ok, briefs.round, briefs.seats, briefs.open.length], [true, 2, 2, 2]);
+  assert.ok(briefs.lines.includes("One seat more than the lane's 1: R1-1-1 is a confirmed P0 from round 1. The budget stays the same."), briefs.lines.join('\n'));
+  // It still counts once the finding is fixed.
+  checkFinding({ ...args, id: 'R1-1-1', headTree: repo.git('rev-parse', 'HEAD^{tree}'), run: PASSES });
+  assert.equal(seats(), 2);
+  // A lane without seats has none to add to.
+  updateState(repo.root, 'lab/x', (s) => { s.lane.effective = 'quick'; });
+  assert.equal(seats(), 0);
+});
+
+test('escalation: a P0 that its own repro refutes raises nothing', (t) => {
+  const { repo, tree, args, state } = reviewed(t, [raw({ severity: 'P0' })]);
+  assert.equal(confirmFinding({ ...args, id: 'R1-1-1', headTree: tree, run: PASSES }), 'refuted');
+  assert.equal(seatsFor(repo.root, 'lab/x', state()), 1);
 });
 
 test('confirm runs on the reviewed tree only, and a closed finding is not reopened', (t) => {

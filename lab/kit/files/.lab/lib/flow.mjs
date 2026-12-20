@@ -9,7 +9,7 @@ import { applyBrief, briefPath, checkBrief, ensureBrief, readBriefFile } from '.
 import { applyDecisions, describe, loadFindings, standing } from './findings.mjs';
 import { resolveCommit, status, treeOf } from './git.mjs';
 import { OUTSIDE_TASK } from './outside.mjs';
-import { SEATS } from './review-step.mjs';
+import { SEATS, seatsFor } from './review-step.mjs';
 import { branchDir, updateState } from './state.mjs';
 
 export const MAX_LINES = 15;
@@ -130,7 +130,7 @@ export function nextStep({ root, branch, state, lanes, project }) {
       };
     case 'review': {
       const headTree = treeOf(root, 'HEAD');
-      const seats = SEATS[state.lane.effective];
+      const seats = seatsFor(root, branch, state);
       const done = state.reviews.filter((r) => r.reviewedTree === headTree && r.verdict !== 'INCOMPLETE');
       if (done.length >= seats) {
         const found = done.some((r) => r.verdict === 'FINDINGS');
@@ -192,7 +192,7 @@ export function nextStep({ root, branch, state, lanes, project }) {
       const headTree = treeOf(root, 'HEAD');
       const onHead = state.reviews.filter((r) => r.reviewedTree === headTree && r.verdict !== 'INCOMPLETE').length;
       const next = updateState(root, branch, (s) => {
-        s.phase = onHead >= SEATS[s.lane.effective] ? 'receipt' : 'review';
+        s.phase = onHead >= seatsFor(root, branch, s) ? 'receipt' : 'review';
       });
       return nextStep({ root, branch, state: next, lanes, project });
     }
