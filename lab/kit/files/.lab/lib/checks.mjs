@@ -34,6 +34,13 @@ const NEEDED = { docs: [], quick: ['typecheck', 'unit'], standard: ['typecheck',
 const TEST_COMMANDS = new Set(['unit', 'e2e']);
 const TIMEOUT_MS = 20 * 60 * 1000;
 
+// The browser install of section 5, "End to end": Chromium only, with its system packages.
+export const BROWSER_INSTALL = 'npx playwright install --with-deps chromium';
+// True when the mapped end-to-end command is Playwright and the environment asks for the
+// install (lab-checks sets LAB_INSTALL_BROWSERS).
+export const needsBrowser = (mapped, env) => /^npx playwright test\b/.test(mapped ?? '') && env.LAB_INSTALL_BROWSERS === '1';
+const installBrowser = (root) => spawnSync(BROWSER_INSTALL, { cwd: root, shell: true, encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+
 // Reads a Vitest or Playwright JSON report: {testsRun, skipped, failed, assertion}.
 // `assertion` is true when every failure is an assertion error. Null when unreadable.
 export function readReport(path) {
@@ -225,6 +232,17 @@ export function runChecks({ root, state, lanes, project }) {
       else lines.push(`- lint: FAIL (${fresh.length} new: ${fresh.slice(0, 3).map((e) => `${e.file} ${e.rule} +${e.count}`).join('; ')})`);
       if (!passed) ok = false;
       continue;
+    }
+    // A runner has no browser until one is installed. lab-checks asks for this; on the
+    // laptop the browser is already there, and installing with --with-deps needs sudo.
+    if (name === 'e2e' && needsBrowser(mapped, process.env)) {
+      const installed = installBrowser(root);
+      if (installed.status !== 0) {
+        checks.push({ name, cmd: mapped, failKind: 'error', exit: 1, testsRun: 0, skipped: 0, tree, flaky: false });
+        lines.push(`- e2e: FAIL (the browser could not be installed: \`${BROWSER_INSTALL}\` exited ${installed.status ?? 'with no status'})`);
+        ok = false;
+        continue;
+      }
     }
     const { check, tail } = runMapped(root, name, mapped, tree);
     checks.push(check);

@@ -168,4 +168,6 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   so `lab red` and strict red-first work for Playwright specs.
 - `lab status --retro` (`lib/retro.mjs`): recent changes with their failed and flaky
   checks, findings, replies, decisions, spend and notes, for `/lab-retro`.
+- In `lab-checks`, Chromium is installed for Playwright before an end-to-end run
+  (`npx playwright install --with-deps chromium`); a failed install fails the check.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
