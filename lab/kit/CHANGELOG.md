@@ -28,4 +28,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   redirects, programs that write, move or delete files, git commands that rewrite
   paths, link creation, inline code that names a protected path, and running a
   `.lab/hooks/` script by hand. A `cd` earlier in the command line is taken into account.
+- Guard, part 5: G10 (only the exact `lab-reviewer` dispatch, or `lab-scout`), G12
+  (outside text and MCP tools), G14 (GitHub MCP writes) and the reviewer read guard, in
+  `files/.lab/lib/guard-agents.mjs`.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

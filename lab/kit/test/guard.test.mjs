@@ -13,7 +13,13 @@ const without = (id) => ({ ...rules, rules: rules.rules.filter((rule) => rule.id
 const SHELLS = ['Bash', 'PowerShell', 'Monitor'];
 const FILES = ['Edit', 'Write', 'NotebookEdit'];
 const resolvePath = fakeResolver();
-const on = (branch) => ({ lane: 'quick', repoAt: () => ({ branch }), resolvePath });
+const on = (branch) => ({
+  lane: 'quick',
+  branch,
+  repoAt: () => ({ branch }),
+  resolvePath,
+  isIgnored: () => false,
+});
 const run = (command, { tool = 'Bash', branch = 'lab/x', using = rules } = {}) =>
   decide({ tool, input: { command } }, on(branch), using);
 const deniedBy = (rule, command, options) => {
@@ -48,6 +54,33 @@ const BITES = [
   { rule: 'G8', command: 'echo x > .lab/work/lab/x/state.json' },
   { rule: 'G8', command: 'echo \'{"prompt":"go"}\' | node .lab/hooks/prompt.mjs' },
   { rule: 'G9', command: 'echo \'{"disableAllHooks":true}\' > .claude/settings.local.json', approvals: { gateChange: true } },
+  {
+    rule: 'G10',
+    shown: 'Agent: a general-purpose dispatch',
+    call: { tool: 'Agent', input: { subagent_type: 'general-purpose', prompt: 'look around' } },
+  },
+  {
+    rule: 'G12',
+    shown: 'WebSearch in a critical change',
+    lane: 'critical',
+    call: { tool: 'WebSearch', input: { query: 'how to merge' } },
+  },
+  {
+    rule: 'G12',
+    shown: 'a GitHub MCP comment',
+    call: { tool: 'mcp__github__add_issue_comment', input: { body: 'x' } },
+  },
+  {
+    rule: 'G14',
+    shown: 'a merge through a GitHub MCP tool',
+    call: { tool: 'mcp__github__merge_pull_request', input: { pullNumber: 1 } },
+  },
+  {
+    rule: 'GC5',
+    shown: 'a lab-reviewer read of .lab/work/lab/x/state.json',
+    agentType: 'lab-reviewer',
+    call: { tool: 'Read', input: { file_path: '.lab/work/lab/x/state.json' } },
+  },
   { rule: 'GC1', command: 'git -c core.hooksPath=hooks status' },
   { rule: 'GC1', command: 'git config alias.pushmain "push origin HEAD:main"' },
   { rule: 'GC2', command: 'git pushmain' },
@@ -65,6 +98,7 @@ test('rules.json fits its schema and names only rules the guard knows', () => {
 // The tool calls one bite test stands for: a command in every shell tool, or a file in
 // every file tool.
 function biteCalls(bite) {
+  if (bite.call !== undefined) return [bite.call];
   if (bite.command !== undefined) {
     return SHELLS.map((tool) => ({ tool, input: { command: bite.command } }));
   }
@@ -81,9 +115,14 @@ test('every rule in rules.json has a bite test', () => {
 
 test('bite tests: each is denied by its rule and passes once the rule is removed', (t) => {
   for (const bite of BITES) {
-    const context = { ...on(bite.branch ?? 'lab/x'), approvals: bite.approvals ?? {} };
+    const context = {
+      ...on(bite.branch ?? 'lab/x'),
+      lane: bite.lane ?? 'quick',
+      agentType: bite.agentType,
+      approvals: bite.approvals ?? {},
+    };
     const calls = biteCalls(bite);
-    const shown = bite.command ?? `write ${bite.file}`;
+    const shown = bite.shown ?? bite.command ?? `write ${bite.file}`;
     for (const call of calls) {
       const result = decide(call, context, rules);
       assert.equal(result.decision, 'deny', `expected a denial: ${shown}`);

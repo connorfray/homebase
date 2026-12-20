@@ -13,6 +13,15 @@
 // A rule that is not in rules.json is not applied. That is how kit-test shows that each
 // bite test fails once its rule is removed. A rule id this code does not know throws.
 
+import {
+  AGENT_TOOL,
+  decideAgent,
+  decideOutside,
+  decideRead,
+  isMcpTool,
+  READ_TOOLS,
+  WEB_TOOLS,
+} from './guard-agents.mjs';
 import { decideFileTool, FILE_TOOLS } from './guard-files.mjs';
 import { checkProgram, mentionedPrograms } from './guard-tools.mjs';
 import { changedDir, checkDotNet, checkWrites } from './guard-writes.mjs';
@@ -24,7 +33,7 @@ const SHELL_DIALECTS = {
   PowerShell: ['powershell'],
   Monitor: ['bash', 'powershell'],
 };
-const KNOWN_RULES = new Set(['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'G9', 'GC1', 'GC2', 'GC3', 'GC4']);
+const KNOWN_RULES = new Set(['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'G9', 'G10', 'G12', 'G14', 'GC1', 'GC2', 'GC3', 'GC4', 'GC5']);
 const ALLOW = Object.freeze({ decision: 'allow' });
 
 // Words that may stand before a command without changing which program runs.
@@ -72,7 +81,11 @@ export function activeRules(rules, tool, lane) {
   for (const rule of rules.rules) {
     if (!KNOWN_RULES.has(rule.id)) throw new Error(`guard: unknown rule ${rule.id}`);
     const inLane = rule.lanes === 'all' || rule.lanes.includes(lane);
-    if (inLane && rule.tools.includes(tool)) active.add(rule.id);
+    // A tools entry that ends in "*" names every tool with that prefix, such as "mcp__*".
+    const forTool = rule.tools.some((entry) =>
+      entry.endsWith('*') ? tool.startsWith(entry.slice(0, -1)) : entry === tool,
+    );
+    if (inLane && forTool) active.add(rule.id);
   }
   return active;
 }
@@ -338,5 +351,10 @@ export function decide(call, context, rules) {
   const active = activeRules(rules, call.tool, context.lane);
   if (SHELL_DIALECTS[call.tool]) return decideShell(call, active, context);
   if (FILE_TOOLS[call.tool]) return decideFileTool(call, active, context) ?? ALLOW;
+  if (call.tool === AGENT_TOOL) return decideAgent(call, active, context) ?? ALLOW;
+  if (WEB_TOOLS.has(call.tool) || isMcpTool(call.tool)) {
+    return decideOutside(call, active, context, rules) ?? ALLOW;
+  }
+  if (READ_TOOLS.has(call.tool)) return decideRead(call, active, context) ?? ALLOW;
   return ALLOW;
 }

@@ -73,6 +73,30 @@
       "fail": "closed"
     },
     {
+      "id": "G10",
+      "tools": ["Agent"],
+      "pattern": "anything but lab-reviewer with the exact brief prompt and no model, or lab-scout",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G12",
+      "tools": ["WebFetch", "WebSearch", "mcp__*"],
+      "pattern": "outside text. WebFetch, WebSearch and MCP tools on the read-only allowlist: logged in every lane, and denied in critical unless Connor typed `allow web`. Any other MCP tool, except homebase-lab's lab_* tools and G14's GitHub write tools: denied in every lane, and `allow web` does not lift it",
+      "lanes": "all",
+      "decision": "log-or-deny",
+      "fail": "closed"
+    },
+    {
+      "id": "G14",
+      "tools": ["mcp__*"],
+      "pattern": "GitHub MCP tools that merge, delete, or write files or branches, such as merge_pull_request, create_or_update_file, push_files and delete_file",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
       "id": "GC1",
       "tools": ["Bash", "PowerShell", "Monitor"],
       "pattern": "a -c, --config-env or GIT_CONFIG_* setting, a git config write or a git remote change for alias, remote, push, branch, url, include, includeIf, core.hooksPath, core.fsmonitor or credential; GIT_DIR or GIT_WORK_TREE set in a statement of its own",
@@ -100,6 +124,14 @@
       "id": "GC4",
       "tools": ["Bash", "PowerShell", "Monitor"],
       "pattern": "a command line with an unclosed quote, bracket or here-document that mentions git, gh, wrangler or claude",
+      "lanes": "all",
+      "decision": "deny",
+      "fail": "closed"
+    },
+    {
+      "id": "GC5",
+      "tools": ["Read", "Grep", "Glob"],
+      "pattern": "a lab-reviewer read of .lab/work/ (except its brief and its diff), of another ignored path except node_modules/, of .git/, or of a file outside the repository; every other agent passes at once",
       "lanes": "all",
       "decision": "deny",
       "fail": "closed"
