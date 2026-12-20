@@ -76,14 +76,18 @@ export function recordIncomplete(root, branch, seat, headTree) {
   });
 }
 
-// Reads a file from a byte offset to its end.
+export const MAX_READ_BYTES = 16 * 1024 * 1024;
+
+// Reads a file from a byte offset, up to MAX_READ_BYTES.
 function readFrom(path, offset) {
   const fd = openSync(path, 'r');
   try {
     const size = fstatSync(fd).size;
     // A transcript that shrank was replaced: start over.
     const from = offset > size ? 0 : offset;
-    const buffer = Buffer.alloc(size - from);
+    // At most 16 MB per call, so a hook that meters on every tool call stays fast. What
+    // is left is read on the next call.
+    const buffer = Buffer.alloc(Math.min(size - from, MAX_READ_BYTES));
     readSync(fd, buffer, 0, buffer.length, from);
     return { buffer, from };
   } finally {
@@ -103,6 +107,10 @@ export function meterTranscript(root, branch, transcriptPath, sessionId, prices)
     try {
       const { buffer, from } = readFrom(transcriptPath, prior?.offset ?? 0);
       result = meterChunk(buffer, prices, from === 0 ? {} : { offset: from, lastMessageId: prior?.lastMessageId });
+      // A full read without one whole line cannot be priced: step over it, and say so.
+      if (result.offset === from && buffer.length === MAX_READ_BYTES) {
+        result = { ...result, offset: from + buffer.length, reliable: false };
+      }
     } catch {
       meter.reliable = false;
       return;

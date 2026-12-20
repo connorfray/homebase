@@ -111,4 +111,8 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Deploys: `lab deploy` (`lib/deploy.mjs`), the laptop deploy that refuses unless HEAD
   is a clean, green `origin/main` and always logs out of Cloudflare, and the optional
   `optional/.github/workflows/lab-deploy.yml` for deploy on merge.
+- The guard hook now prices the lead's transcript on each call, so the budget brake
+  works on real spend. Three small commands in `lib/small-steps.mjs`:
+  `lab size --raise`, `lab scout-brief` and `lab handoff` (read back by
+  `lab resume <subject>`).
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

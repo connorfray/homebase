@@ -11,7 +11,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { captureInputs } from '../lib/capture.mjs';
+import { captureInputs, meterTranscript } from '../lib/capture.mjs';
 import { currentBranch, isIgnored, tryGit } from '../lib/git.mjs';
 import { decide } from '../lib/guard.mjs';
 import { fireCanary } from '../lib/hook-util.mjs';
@@ -59,7 +59,19 @@ function main() {
     '.lab/rules.json',
   );
   const branch = currentBranch(ROOT);
-  const state = branch === null ? null : readState(ROOT, branch);
+  let state = branch === null ? null : readState(ROOT, branch);
+  // The budget brake (G13) needs the PR's spend: price the new part of the lead's own
+  // transcript. Subagents are metered when they stop. This fails open: a meter that
+  // cannot run never blocks a call by itself.
+  if (state !== null && agentType === undefined && typeof input.transcript_path === 'string') {
+    try {
+      const prices = assertValid(loadSchema('prices'), JSON.parse(readFileSync(join(ROOT, '.lab', 'prices.json'), 'utf8')), '.lab/prices.json');
+      meterTranscript(ROOT, branch, input.transcript_path, typeof input.session_id === 'string' ? input.session_id : 'unknown', prices);
+      state = readState(ROOT, branch);
+    } catch {
+      // the spend stays as it was
+    }
+  }
   const context = {
     // With no change in progress there is no lane yet: rules for every lane still apply.
     lane: state?.lane.effective ?? 'standard',
