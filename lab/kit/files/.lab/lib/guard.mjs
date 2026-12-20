@@ -4,13 +4,16 @@
 // reads no files and runs no commands, so kit-test can try every rule on every system.
 //
 //   call     {tool, input}: the tool name and its input as Claude Code hands them to a hook
-//   context  {lane, mainBranch?, repoAt(spec)}: repoAt resolves the repository a git
-//            command names ({dirs, gitDir, workTree}) and returns {branch} or null
+//   context  {lane, mainBranch?, approvals?, repoAt(spec), resolvePath(raw)}: repoAt
+//            resolves the repository a git command names ({dirs, gitDir, workTree}) and
+//            returns {branch} or null; resolvePath is the resolver of paths.mjs; approvals
+//            holds Connor's recorded replies for this PR, such as {gateChange: true}
 //   rules    the parsed .lab/rules.json
 //
 // A rule that is not in rules.json is not applied. That is how kit-test shows that each
 // bite test fails once its rule is removed. A rule id this code does not know throws.
 
+import { decideFileTool, FILE_TOOLS } from './guard-files.mjs';
 import { checkProgram, mentionedPrograms } from './guard-tools.mjs';
 import { beforeDashes, deny, hasShortFlag, isOption, programName } from './guard-util.mjs';
 import { parseCommands, tokenize } from './shell.mjs';
@@ -20,7 +23,7 @@ const SHELL_DIALECTS = {
   PowerShell: ['powershell'],
   Monitor: ['bash', 'powershell'],
 };
-const KNOWN_RULES = new Set(['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'GC1', 'GC2', 'GC3', 'GC4']);
+const KNOWN_RULES = new Set(['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'G9', 'GC1', 'GC2', 'GC3', 'GC4']);
 const ALLOW = Object.freeze({ decision: 'allow' });
 
 // Words that may stand before a command without changing which program runs.
@@ -319,5 +322,6 @@ function decideShell(call, active, context) {
 export function decide(call, context, rules) {
   const active = activeRules(rules, call.tool, context.lane);
   if (SHELL_DIALECTS[call.tool]) return decideShell(call, active, context);
+  if (FILE_TOOLS[call.tool]) return decideFileTool(call, active, context) ?? ALLOW;
   return ALLOW;
 }

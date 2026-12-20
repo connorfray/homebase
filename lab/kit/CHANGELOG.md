@@ -20,4 +20,8 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Guard, part 2: G4 (GitHub writes through gh, curl and the PowerShell web cmdlets),
   G5 (wrangler and cf beyond a local allowlist, `lab deploy`, `npm run deploy*`) and
   G6 (a nested claude), in `files/.lab/lib/guard-tools.mjs`.
+- Guard, part 3: G7 (kit, workflow and Claude settings files, lifted by `gate change`),
+  G8 (lab state) and G9 (local and user settings) for the Edit, Write and NotebookEdit
+  tools, in `files/.lab/lib/guard-files.mjs`, with the path resolver in `paths.mjs`
+  that follows `..`, `~`, either slash and links before a path is matched.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

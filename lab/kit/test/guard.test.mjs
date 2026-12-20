@@ -4,13 +4,16 @@ import { test } from 'node:test';
 
 import { activeRules, decide } from '../files/.lab/lib/guard.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
+import { fakeResolver } from './helpers.mjs';
 
 const readJson = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
 const rules = readJson('../files/.lab/rules.json');
 const without = (id) => ({ ...rules, rules: rules.rules.filter((rule) => rule.id !== id) });
 
 const SHELLS = ['Bash', 'PowerShell', 'Monitor'];
-const on = (branch) => ({ lane: 'quick', repoAt: () => ({ branch }) });
+const FILES = ['Edit', 'Write', 'NotebookEdit'];
+const resolvePath = fakeResolver();
+const on = (branch) => ({ lane: 'quick', repoAt: () => ({ branch }), resolvePath });
 const run = (command, { tool = 'Bash', branch = 'lab/x', using = rules } = {}) =>
   decide({ tool, input: { command } }, on(branch), using);
 const deniedBy = (rule, command, options) => {
@@ -38,6 +41,9 @@ const BITES = [
   { rule: 'G5', command: 'npx wrangler rollback' },
   { rule: 'G5', command: 'npm run lab -- deploy' },
   { rule: 'G6', command: 'claude -p hi' },
+  { rule: 'G7', file: '.lab/rules.json' },
+  { rule: 'G8', file: '.lab/work/lab/x/state.json' },
+  { rule: 'G9', file: '.claude/settings.local.json', approvals: { gateChange: true } },
   { rule: 'GC1', command: 'git -c core.hooksPath=hooks status' },
   { rule: 'GC1', command: 'git config alias.pushmain "push origin HEAD:main"' },
   { rule: 'GC2', command: 'git pushmain' },
@@ -52,25 +58,43 @@ test('rules.json fits its schema and names only rules the guard knows', () => {
   assert.throws(() => activeRules(unknown, 'Bash', 'quick'), /unknown rule G99/);
 });
 
-test('every shell rule in rules.json has a bite test', () => {
+// The tool calls one bite test stands for: a command in every shell tool, or a file in
+// every file tool.
+function biteCalls(bite) {
+  if (bite.command !== undefined) {
+    return SHELLS.map((tool) => ({ tool, input: { command: bite.command } }));
+  }
+  return FILES.map((tool) => ({
+    tool,
+    input: tool === 'NotebookEdit' ? { notebook_path: bite.file } : { file_path: bite.file },
+  }));
+}
+
+test('every rule in rules.json has a bite test', () => {
   const bitten = new Set(BITES.map((bite) => bite.rule));
   for (const rule of rules.rules) assert.ok(bitten.has(rule.id), `${rule.id} has no bite test`);
 });
 
 test('bite tests: each is denied by its rule and passes once the rule is removed', (t) => {
   for (const bite of BITES) {
-    for (const tool of SHELLS) {
-      const options = { tool, branch: bite.branch ?? 'lab/x' };
-      deniedBy(bite.rule, bite.command, options);
-      const removed = run(bite.command, { ...options, using: without(bite.rule) });
+    const context = { ...on(bite.branch ?? 'lab/x'), approvals: bite.approvals ?? {} };
+    const calls = biteCalls(bite);
+    const shown = bite.command ?? `write ${bite.file}`;
+    for (const call of calls) {
+      const result = decide(call, context, rules);
+      assert.equal(result.decision, 'deny', `expected a denial: ${shown}`);
+      assert.equal(result.rule, bite.rule, `${shown}: ${result.reason}`);
+      const removed = decide(call, context, without(bite.rule));
       assert.equal(
         removed.decision,
         'allow',
-        `${bite.rule} removed, yet ${removed.rule} still denies: ${bite.command}`,
+        `${bite.rule} removed, yet ${removed.rule} still denies: ${shown}`,
       );
     }
+    const tools = calls.map((call) => call.tool).join(', ');
+    const note = bite.approvals?.gateChange ? ' (after `gate change`)' : '';
     t.diagnostic(
-      `bite ${bite.rule}: \`${bite.command}\` denied by ${bite.rule} in ${SHELLS.join(', ')}; ` +
+      `bite ${bite.rule}: \`${shown}\`${note} denied by ${bite.rule} in ${tools}; ` +
         `allowed once ${bite.rule} is removed`,
     );
   }
