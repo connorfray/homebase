@@ -4,6 +4,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -14,6 +15,7 @@ import { isEslint, recordRed, runEslint, writeBaseline } from '../lib/redbase.mj
 import { applyChecks, runChecks, runRepro } from '../lib/checks.mjs';
 import { doctorCi, notebookLint, runCiChecks } from '../lib/ci.mjs';
 import { deployProblems, runDeploy } from '../lib/deploy.mjs';
+import { canaryReport, doctorLines, runDoctor } from '../lib/doctor.mjs';
 import { readReviewGuide, reviewGuide } from '../lib/docx.mjs';
 import { applyDecisions, checkFinding, confirmFinding, describe, loadFindings } from '../lib/findings.mjs';
 import { addNote, clip, hasHandoff, nextStep, readNotes, runBriefCheck } from '../lib/flow.mjs';
@@ -427,8 +429,26 @@ function ciBase(root, flags) {
 // lab doctor --ci: what must hold in the repository itself.
 function doctor(args) {
   const { flags } = parseArgs(args);
-  if (!flags.ci) throw new UsageError('only `lab doctor --ci` is built so far');
   const root = repoRoot(process.cwd());
+  if (flags.canaries) {
+    // Each hook's last fire: /lab-doctor runs this after it has started the scout once.
+    const report = canaryReport({ root, env: process.env });
+    for (const line of doctorLines(report)) console.log(line);
+    return report.some((r) => r.status === 'fail') ? 1 : 0;
+  }
+  if (!flags.ci) {
+    const kit = readJson(join(KIT, 'settings.lab.json'));
+    const { hooks: _hooks, permissions, env: kitEnv, ...switches } = kit;
+    const results = runDoctor({
+      root,
+      lock: loadConfig(root, 'lock', { optional: true }),
+      expected: { deny: permissions.deny, switches, env: kitEnv },
+      env: process.env,
+      home: homedir(),
+    });
+    for (const line of doctorLines(results)) console.log(line);
+    return results.some((r) => r.status === 'fail') ? 1 : 0;
+  }
   // In CI the base is known, so the notebook is linted too.
   let base = null;
   if (process.env.LAB_BASE_SHA) {

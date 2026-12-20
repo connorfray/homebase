@@ -131,4 +131,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - `lab red` and `lab baseline` (`lib/redbase.mjs`): a bug fix's test must be recorded
   failing on an assertion before the fix, and lint is counted per file and rule against
   a baseline so that only new problems fail.
+- `lab doctor` (`lib/doctor.mjs`): kit files against the lock, the project's settings
+  against the kit's, local and user settings, skills, the session's switches and the
+  tools. `lab doctor --canaries` lists each hook's last fire in this session.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

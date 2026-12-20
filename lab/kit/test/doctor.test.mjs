@@ -1,0 +1,134 @@
+// `lab doctor` and `lab doctor --canaries` (PROTOCOL.md section 12).
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+
+import { writeKit } from '../bin/installer.mjs';
+import { canaryReport, doctorLines, HOOK_EVENTS, runDoctor } from '../files/.lab/lib/doctor.mjs';
+import { recordCanary } from '../files/.lab/lib/state.mjs';
+import { makeRepo } from './helpers.mjs';
+
+const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
+const kit = JSON.parse(read('../files/.lab/settings.lab.json'));
+const { hooks: _hooks, permissions, env: kitEnv, ...switches } = kit;
+const expected = { deny: permissions.deny, switches, env: kitEnv };
+const ISO = '2026-12-19T17:31:36Z';
+const PROBES = { git: () => 'git version 2.56.1.windows.2', node: () => 'v26.15.0', gitleaks: () => '8.30.1', ghAuth: () => 'Logged in' };
+const SESSION = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 's1', CLAUDE_CODE_FORK_SUBAGENT: '0' };
+
+function installed(t) {
+  const repo = makeRepo(t);
+  writeKit({ project: repo.root, kitCommit: 'a'.repeat(40) });
+  repo.commit('install the kit');
+  const home = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'lab-kit-home-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const lock = JSON.parse(readFileSync(path.join(repo.root, '.lab', 'lock.json'), 'utf8'));
+  const doctor = (overrides = {}) => runDoctor({ root: repo.root, lock, expected, env: SESSION, home, probes: PROBES, ...overrides });
+  const failed = (overrides) => doctor(overrides).filter((r) => r.status === 'fail').map((r) => r.name);
+  return { repo, home, lock, doctor, failed };
+}
+
+test('the kit ships the settings doctor compares against, the same as the merge source', () => {
+  assert.deepEqual(kit, JSON.parse(read('../merge/settings.lab.json')));
+});
+
+test('a fresh install in a live session is all ok', (t) => {
+  const { doctor } = installed(t);
+  const results = doctor();
+  assert.deepEqual(results.filter((r) => r.status !== 'ok'), []);
+  const lines = doctorLines(results);
+  assert.equal(lines.at(-1), 'Doctor: all checks passed.');
+  assert.match(lines[0], /^ok {3}kit files: kit 0\.1\.0, \d+ files match the lock$/);
+  for (const name of ['project settings', 'local settings', 'skills', 'agent teams', 'code mode', 'fork mode', 'git', 'node', 'gitleaks', 'GitHub login']) {
+    assert.ok(results.some((r) => r.name === name), name);
+  }
+});
+
+test('each broken thing is found on its own, with a fix', (t) => {
+  const { repo, home, failed, doctor } = installed(t);
+  assert.deepEqual(failed({ lock: null }), ['kit files']);
+  assert.deepEqual(failed({ env: { ...SESSION, CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1' } }), ['agent teams']);
+  assert.deepEqual(failed({ env: { ...SESSION, CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1' } }), ['code mode']);
+  assert.deepEqual(failed({ env: { ...SESSION, CLAUDE_CODE_FORK_SUBAGENT: '1' } }), ['fork mode']);
+  assert.deepEqual(failed({ probes: { ...PROBES, git: () => 'git version 2.39.2' } }), ['git']);
+  assert.deepEqual(failed({ probes: { ...PROBES, node: () => 'v20.11.0' } }), ['node']);
+  assert.deepEqual(failed({ probes: { ...PROBES, gitleaks: () => null } }), ['gitleaks']);
+  // gh not logged in cannot be told from gh missing: it is "cannot check", with a fix.
+  const gh = doctor({ probes: { ...PROBES, ghAuth: () => null } }).find((r) => r.name === 'GitHub login');
+  assert.deepEqual([gh.status, gh.fix], ['unknown', 'Connor runs `gh auth login`.']);
+
+  repo.write('.lab/rules.json', '{"rules": [], "mcpReadOnly": []}');
+  assert.deepEqual(failed(), ['kit files']);
+  repo.git('checkout', '--', '.lab/rules.json');
+
+  const settingsPath = path.join(repo.root, '.claude', 'settings.json');
+  const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
+  repo.write('.claude/settings.json', JSON.stringify({ ...settings, disableAllHooks: true, hooks: { ...settings.hooks, PreToolUse: [] }, permissions: { deny: settings.permissions.deny.filter((r) => r !== 'Workflow') } }));
+  const broken = doctor().find((r) => r.name === 'project settings');
+  assert.equal(broken.status, 'fail');
+  assert.match(broken.detail, /no kit hook for PreToolUse; deny rule missing: Workflow; disableAllHooks is not false/);
+  repo.git('checkout', '--', '.claude/settings.json');
+
+  repo.write('.claude/settings.local.json', '{"disableAllHooks": true}');
+  assert.deepEqual(failed(), ['local settings']);
+  repo.write('.claude/settings.local.json', '{}');
+
+  const skill = path.join(repo.root, '.claude', 'skills', 'lab', 'SKILL.md');
+  repo.write('.claude/skills/lab/SKILL.md', readFileSync(skill, 'utf8').replace('disable-model-invocation: true\n', ''));
+  assert.deepEqual(failed(), ['kit files', 'skills']);
+  repo.git('checkout', '--', '.claude/skills/lab/SKILL.md');
+
+  // The user file: disableAllHooks there is overridden by the project file (ok, and said
+  // so), but auto-continue at a usage limit is not.
+  mkdirSync(path.join(home, '.claude'), { recursive: true });
+  writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ disableAllHooks: true, autoContinueAtUsageLimit: true }));
+  const withUser = doctor();
+  assert.match(withUser.find((r) => r.name === 'user settings').detail, /the project file's false overrides it/);
+  assert.equal(withUser.find((r) => r.name === 'usage limit').status, 'fail');
+});
+
+test('outside a session, the session checks are "cannot check", not failures', (t) => {
+  const { doctor } = installed(t);
+  const results = doctor({ env: {} });
+  assert.equal(results.find((r) => r.name === 'fork mode').status, 'unknown');
+  assert.deepEqual(results.filter((r) => r.status === 'fail'), []);
+  assert.equal(doctorLines(results).at(-1), 'Doctor: all checks passed, 1 could not be checked.');
+});
+
+test('canaries: every hook must have fired in this session, on a supported version', (t) => {
+  const { repo } = installed(t);
+  const report = (env = SESSION) => canaryReport({ root: repo.root, env });
+  assert.deepEqual(report().map((r) => r.status), HOOK_EVENTS.map(() => 'fail'));
+  assert.match(report()[0].detail, /has never fired here/);
+  for (const event of HOOK_EVENTS) recordCanary(repo.root, { event, cliVersion: '2.1.337', permissionMode: 'auto', sessionId: 's1', at: ISO });
+  assert.deepEqual(report().map((r) => r.status), HOOK_EVENTS.map(() => 'ok'));
+  assert.match(report()[2].detail, /^fired 2026-12-19T17:31:36Z \(Claude Code 2\.1\.337, auto mode\)$/);
+  assert.equal(doctorLines(report()).at(-1), 'Doctor: all checks passed.');
+  // Another session's canaries vouch for nothing.
+  const other = report({ ...SESSION, CLAUDE_CODE_SESSION_ID: 's2' });
+  assert.ok(other.every((r) => r.status === 'fail' && /in another session/.test(r.detail)));
+  recordCanary(repo.root, { event: 'Stop', cliVersion: '2.1.300', permissionMode: 'auto', sessionId: 's1', at: ISO });
+  assert.match(report().find((r) => r.name === 'hook Stop').detail, /below 2\.1\.314/);
+  assert.ok(report({}).every((r) => r.status === 'unknown'));
+});
+
+test('command line: doctor and doctor --canaries', (t) => {
+  const { repo } = installed(t);
+  const { GITHUB_REPOSITORY: _r, GITHUB_EVENT_PATH: _e, CLAUDECODE: _c, CLAUDE_CODE_SESSION_ID: _s, CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: _a, CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: _m, ...env } = repo.env;
+  const lab = (...args) => {
+    const result = spawnSync(process.execPath, [path.join(repo.root, '.lab', 'bin', 'lab.mjs'), ...args], { cwd: repo.root, env, encoding: 'utf8' });
+    return { code: result.status, out: result.stdout };
+  };
+  const full = lab('doctor');
+  assert.match(full.out, /^ok {3}kit files: kit 0\.1\.0/);
+  assert.match(full.out, /ok {3}project settings: hooks, deny rules and switches are in place/);
+  assert.match(full.out, /\nDoctor: /);
+  const canaries = lab('doctor', '--canaries');
+  assert.equal(canaries.code, 1);
+  assert.match(canaries.out, /^FAIL hook SessionStart: has never fired here\n/);
+  assert.match(canaries.out, /Doctor: 7 checks failed\.\n$/);
+});

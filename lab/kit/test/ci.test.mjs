@@ -135,5 +135,6 @@ test('doctor --ci: kit files match the lock, actions are pinned, CLAUDE.md stays
   assert.match(drift.out, /- kit files match the lock: FAIL \(\.lab\/rules\.json changed\)/);
   assert.match(drift.out, /- actions pinned to full SHAs: FAIL \(\.github\/workflows\/extra\.yml: actions\/checkout@v7\)/);
   assert.match(drift.out, /- CLAUDE\.md under 200 lines: FAIL \(251 lines\)/);
-  assert.equal(lab(['doctor']).code, 2);
+  // Without --ci it is the full doctor, which finds the same drift.
+  assert.equal(lab(['doctor']).code, 1);
 });
