@@ -1,0 +1,7 @@
+# The lab's gitleaks config (lab/PROTOCOL.md section 5). The Secrets check passes this
+# file with --config, so a .gitleaks.toml in the repo, which a PR could edit, is not read.
+# It is gitleaks' own default rule set, with nothing allowed.
+title = "lab kit"
+
+[extend]
+useDefault = true

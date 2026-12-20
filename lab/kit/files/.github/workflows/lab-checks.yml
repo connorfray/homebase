@@ -34,8 +34,11 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
+      # The pinned gitleaks, sha256 checked, for the Secrets check.
+      - run: node .lab/bin/lab.mjs tools
       - run: node .lab/bin/lab.mjs check --ci --evidence "$RUNNER_TEMP/lab-checks/evidence.json"
         env:
+          LAB_REQUIRE_GITLEAKS: "1"
           LAB_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           LAB_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
           LAB_PR_BODY: ${{ github.event.pull_request.body }}

@@ -1,0 +1,3 @@
+# Kept empty on purpose. The Secrets check passes this folder with
+# --gitleaks-ignore-path, so a .gitleaksignore at the repo root, which a PR could edit,
+# is not read.

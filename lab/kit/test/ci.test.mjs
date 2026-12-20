@@ -47,7 +47,7 @@ test('check --ci runs the base branch\'s commands for the computed lane and writ
   assert.match(run.out, /- secrets: pass\n- diff-guard: pass\n- typecheck: pass\n- lint: UNMAPPED\n- depcruise: UNMAPPED\n- unit: pass \(3 tests, 0 skipped\)/);
   const written = JSON.parse(readFileSync(evidence, 'utf8'));
   assert.equal(written.lane, 'quick');
-  assert.deepEqual(written.checks.map((c) => [c.name, c.exit, c.testsRun]), [['secrets', 0, 0], ['diff-guard', 0, 0], ['typecheck', 0, 0], ['unit', 0, 3]]);
+  assert.deepEqual(written.checks.filter((c) => c.name !== 'gitleaks').map((c) => [c.name, c.exit, c.testsRun]), [['secrets', 0, 0], ['diff-guard', 0, 0], ['typecheck', 0, 0], ['unit', 0, 3]]);
   assert.ok(written.checks.every((c) => Number.isInteger(c.durationSec) && Number.isInteger(c.skipped)));
   // No session state is made in CI.
   assert.equal(existsSync(path.join(repo.root, '.lab', 'work')), false);

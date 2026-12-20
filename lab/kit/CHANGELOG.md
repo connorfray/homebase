@@ -156,4 +156,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - The static D1 migrations check (`lib/migrations.mjs`): old migrations unchanged,
   numbers without gaps or repeats, and `-- lab: destructive-ok <reason>` on a DROP, a
   RENAME or a DELETE without WHERE.
+- gitleaks in the Secrets check (`lib/gitleaks.mjs`, `.lab/gitleaks/`): the change's
+  commits are scanned with the kit's own config and ignore file, with `gitleaks:allow`
+  ignored. `lab-checks` gets the pinned gitleaks with `lab tools` and requires it.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

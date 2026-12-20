@@ -86,6 +86,8 @@ test('a passing run records every check with the tree and moves the change on', 
   assert.match(run.out, /- secrets: pass\n- diff-guard: pass\n- typecheck: pass\n- lint: UNMAPPED\n- depcruise: UNMAPPED\n- unit: pass \(5 tests, 1 skipped\)\n/);
   const now = state();
   assert.deepEqual(validate(loadSchema('state'), now), []);
+  // gitleaks adds a check of its own where it is installed (the laptop, not CI runners).
+  now.checks = now.checks.filter((c) => c.name !== 'gitleaks');
   assert.deepEqual(now.checks.map((c) => [c.name, c.exit, c.tree === tree]), [
     ['secrets', 0, true], ['diff-guard', 0, true], ['typecheck', 0, true], ['unit', 0, true],
   ]);
@@ -176,7 +178,7 @@ test('the lane rises with what the diff shows, and with it the checks and the ce
   updateState(docs.repo.root, 'lab/x', (s) => {
     s.lane.effective = 'docs';
   });
-  assert.equal(docs.lab('check').out.split('\n').filter((l) => l.startsWith('- ')).length, 2);
+  assert.equal(docs.lab('check').out.split('\n').filter((l) => l.startsWith('- ') && !l.startsWith('- gitleaks')).length, 2);
 });
 
 test('a secret in the diff fails the step', (t) => {
@@ -221,7 +223,7 @@ test('a re-run on a new tree replaces the older results of the same checks', (t)
   assert.equal(lab('check').code, 0);
   const now = state();
   const tree = repo.git('rev-parse', 'HEAD^{tree}');
-  assert.equal(now.checks.length, 4);
+  assert.equal(now.checks.filter((c) => c.name !== 'gitleaks').length, 4);
   assert.ok(now.checks.every((c) => c.tree === tree && c.exit === 0));
   assert.equal(now.phase, 'receipt');
 });

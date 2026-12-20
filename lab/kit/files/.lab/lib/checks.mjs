@@ -14,6 +14,7 @@ import { isLockfile, lockfileProblems } from './deps.mjs';
 import { parseDiff } from './diff.mjs';
 import { findItems, judge } from './diffguard.mjs';
 import { decidedRules } from './gate.mjs';
+import { runGitleaks } from './gitleaks.mjs';
 import { diffText, git, laneInputs, listFiles, mergeBase, showFile, status, treeOf } from './git.mjs';
 import { computeLane, laneRank, maxLane } from './lanes.mjs';
 import { isMigration, migrationProblems } from './migrations.mjs';
@@ -156,6 +157,11 @@ export function runChecks({ root, state, lanes, project }) {
     if (problems.length > 0) ok = false;
   };
 
+  // The second secret scanner: gitleaks on the change's commits, with the kit's config.
+  // lab-checks requires it; on a laptop without it, only the lab's own patterns ran.
+  const leaks = runGitleaks({ root, base: state.base, required: process.env.LAB_REQUIRE_GITLEAKS === '1' });
+  if (leaks.status === 'missing' && leaks.problems.length === 0) lines.push("- gitleaks: not installed here, so only the lab's own patterns ran");
+  else builtin('gitleaks', 'gitleaks git', leaks.problems);
   const files = parseDiff(diffText(root, state.base, 'HEAD'));
   builtin('secrets', 'lab check secrets', scanDiff(files).map((hit) => `${hit.file}:${hit.line} ${hit.what}`));
   const messages = git(['log', '--format=%B%x00', `${state.base}..HEAD`], { cwd: root }).split('\0').map((m) => m.trim()).filter(Boolean);

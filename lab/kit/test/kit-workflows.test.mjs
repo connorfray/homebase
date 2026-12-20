@@ -39,6 +39,7 @@ test('lab-checks: runs PR code, so it holds a read-only token, no secret and no 
   const runs = text.split('\n').filter((line) => /^\s*(-\s+)?run:/.test(line)).map((line) => line.replace(/^\s*(-\s+)?run:\s*/, ''));
   assert.deepEqual(runs, [
     'npm ci',
+    'node .lab/bin/lab.mjs tools',
     'node .lab/bin/lab.mjs check --ci --evidence "$RUNNER_TEMP/lab-checks/evidence.json"',
     'node .lab/bin/lab.mjs doctor --ci',
     'test "$RESULT" = "success"',
