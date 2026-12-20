@@ -70,7 +70,7 @@ test('the guard hook covers every guarded tool, blocks on failure and has a time
 
 test('every hook script the settings name exists in the kit, or is on the short list still to come', () => {
   // Hooks not built yet. This list only shrinks: a script that exists may not stay on it.
-  const pending = ['handback.mjs', 'subagent-stop.mjs'];
+  const pending = [];
   const named = new Set();
   for (const groups of Object.values(lab.hooks)) {
     for (const group of groups) {

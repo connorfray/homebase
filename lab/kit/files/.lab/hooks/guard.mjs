@@ -11,12 +11,13 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { currentBranch, isIgnored, status, treeOf, tryGit } from '../lib/git.mjs';
+import { captureInputs } from '../lib/capture.mjs';
+import { currentBranch, isIgnored, tryGit } from '../lib/git.mjs';
 import { decide } from '../lib/guard.mjs';
 import { fireCanary } from '../lib/hook-util.mjs';
 import { createPathResolver } from '../lib/paths.mjs';
 import { assertValid } from '../lib/schema.mjs';
-import { approvalsOf, listBriefs, loadSchema, readState, updateState } from '../lib/state.mjs';
+import { approvalsOf, loadSchema, readState, updateState } from '../lib/state.mjs';
 
 const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob']);
@@ -70,12 +71,7 @@ function main() {
     resolvePath: createPathResolver({ root: ROOT, cwd, home: homedir() }),
     isIgnored: (repoPath) => isIgnored(ROOT, repoPath),
     // What G11 checks a reviewer's report against.
-    capture: () => ({
-      briefs: branch === null ? [] : listBriefs(ROOT, branch),
-      headTree: treeOf(ROOT, 'HEAD'),
-      clean: status(ROOT).length === 0,
-      schema: loadSchema('review-report'),
-    }),
+    capture: () => captureInputs(ROOT, branch),
   };
   const result = decide({ tool, input: input.tool_input }, context, rules);
 

@@ -60,4 +60,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   checks a reviewer's report against its brief, the current tree and the report
   schema; guard rule G11 applies those checks to SubagentHandback (protocol section 9).
   With it, every guard rule G1 to G14 has a bite test in the kit-test log.
+- The last two hooks: `handback.mjs` and `subagent-stop.mjs`, with `lib/capture.mjs`.
+  They write the review file of an accepted report, mark a seat INCOMPLETE when capture
+  fails twice, and add each subagent's usage to the meter and the PR spend.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
