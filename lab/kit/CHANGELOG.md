@@ -134,4 +134,6 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - `lab doctor` (`lib/doctor.mjs`): kit files against the lock, the project's settings
   against the kit's, local and user settings, skills, the session's switches and the
   tools. `lab doctor --canaries` lists each hook's last fire in this session.
+- `lab tools` (`lib/tools.mjs`): downloads the pinned gitleaks 8.30.1 for a cloud
+  session and checks its sha256 before unpacking anything.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

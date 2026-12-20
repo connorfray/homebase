@@ -30,6 +30,7 @@ import { writeReviewBriefs } from '../lib/review-step.mjs';
 import { assertValid } from '../lib/schema.mjs';
 import { runSelftest, selftestLines } from '../lib/selftest.mjs';
 import { raiseLane, readHandoff, writeHandoff, writeScoutBrief } from '../lib/small-steps.mjs';
+import { downloadBytes, extractTarGz, installGitleaks } from '../lib/tools.mjs';
 import { beginChange, pendingTask, startProblems } from '../lib/start.mjs';
 import { readState, updateState } from '../lib/state.mjs';
 
@@ -395,6 +396,13 @@ function baseline() {
   return 0;
 }
 
+// lab tools: gets the pinned gitleaks for a cloud session, checking its sha256.
+async function tools() {
+  const result = await installGitleaks({ root: repoRoot(process.cwd()), download: downloadBytes, extract: extractTarGz });
+  for (const line of result.lines) console.log(line);
+  return result.ok ? 0 : 1;
+}
+
 // lab notebook lint: checks docs/lab/ against the code it cites.
 function notebook(args) {
   const { flags, positionals } = parseArgs(args, ['base']);
@@ -700,9 +708,9 @@ function statusCommand() {
   return 0;
 }
 
-const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr, resume, status: statusCommand, doctor, selftest, deploy, 'scout-brief': scoutBrief, handoff, notebook, 'review-doc': reviewDoc, guest, adopt: adoptCommand, red, baseline };
+const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr, resume, status: statusCommand, doctor, selftest, deploy, 'scout-brief': scoutBrief, handoff, notebook, 'review-doc': reviewDoc, guest, adopt: adoptCommand, red, baseline, tools };
 
-function main(argv) {
+async function main(argv) {
   const [name, ...args] = argv;
   if (name === undefined || name === 'help' || name === '--help') {
     console.log(`Usage: npm run lab -- <command>\nCommands: ${Object.keys(COMMANDS).join(', ')}\nLanes: ${LANES.join(', ')}`);
@@ -714,11 +722,11 @@ function main(argv) {
     return 2;
   }
   try {
-    return command(args) ?? 0;
+    return (await command(args)) ?? 0;
   } catch (error) {
     console.error(`lab ${name}: ${error.message}`);
     return error instanceof UsageError ? 2 : 1;
   }
 }
 
-process.exitCode = main(process.argv.slice(2));
+process.exitCode = await main(process.argv.slice(2));
