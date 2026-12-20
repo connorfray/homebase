@@ -53,6 +53,28 @@ export function githubApi(repo, { releaseSchema } = {}) {
       if (existingId === null) gh(['--method', 'POST', `repos/${repo}/issues/${number}/comments`, '--input', '-'], { input });
       else gh(['--method', 'PATCH', `repos/${repo}/issues/comments/${existingId}`, '--input', '-'], { input });
     },
+    // The open PR for a branch of this repository, or null.
+    findPr(branch) {
+      const owner = repo.split('/')[0];
+      const [pr] = getJson(`repos/${repo}/pulls?state=open&head=${owner}:${encodeURIComponent(branch)}`);
+      return pr ? { number: pr.number, url: pr.html_url, draft: pr.draft === true } : null;
+    },
+    createDraft({ title, body, head }) {
+      const input = JSON.stringify({ title, body, head, base: 'main', draft: true });
+      const pr = JSON.parse(gh(['--method', 'POST', `repos/${repo}/pulls`, '--input', '-'], { input }));
+      return { number: pr.number, url: pr.html_url, draft: true };
+    },
+    updateBody(number, body) {
+      gh(['--method', 'PATCH', `repos/${repo}/pulls/${number}`, '--input', '-'], { input: JSON.stringify({ body }) });
+    },
+    // Marking a PR ready and turning on auto-merge have no REST route: these two use the
+    // gh commands, which need the laptop (the cloud proxy rejects GraphQL).
+    markReady(number) {
+      execFileSync('gh', ['pr', 'ready', String(number), '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
+    },
+    enableAutoMerge(number) {
+      execFileSync('gh', ['pr', 'merge', String(number), '--auto', '--squash', '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
+    },
     // The workflow runs for a commit: [{name, status, conclusion}]. Read through the
     // Actions API, which a fine-grained token can call (the Checks API it cannot).
     mainRuns(sha) {

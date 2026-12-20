@@ -89,4 +89,8 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - `lab findings`: step 7, in `lib/findings.mjs`. A finding is confirmed by a failing
   assertion in its repro on the reviewed tree, fixed when the same repro passes on a
   later tree, refuted by its own repro passing, and otherwise settled only by Connor.
+- `lab receipt` and `lab pr`: steps 8 to 10, in `lib/receipt-step.mjs`. The receipt is
+  built from the state for the head tree and refused when the state does not support
+  it; `lab pr` puts it into the PR body, marks the PR ready and turns on auto-merge
+  where section 0 allows it.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

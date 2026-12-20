@@ -6,10 +6,11 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ensureBrief } from '../lib/brief.mjs';
+import { ensureBrief, readBriefFile } from '../lib/brief.mjs';
+import { buildReceipt, shipPr } from '../lib/receipt-step.mjs';
 import { applyChecks, runChecks, runRepro } from '../lib/checks.mjs';
 import { applyDecisions, checkFinding, confirmFinding, describe, loadFindings } from '../lib/findings.mjs';
-import { addNote, clip, nextStep, runBriefCheck } from '../lib/flow.mjs';
+import { addNote, clip, hasHandoff, nextStep, runBriefCheck } from '../lib/flow.mjs';
 import { headline } from '../lib/gate.mjs';
 import { runGate } from '../lib/gate-run.mjs';
 import { currentBranch, git, laneInputs, repoRoot, repoSlug, resolveCommit, status, treeOf } from '../lib/git.mjs';
@@ -292,7 +293,50 @@ function findings(args) {
   return 0;
 }
 
-const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings };
+// lab receipt: shows the receipt the PR would carry, or why it cannot be written yet.
+function receipt() {
+  const change = currentChange();
+  if (change.state === null) throw new Error('no change is in progress on this branch: run `npm run lab -- next`');
+  const built = buildReceipt({ ...change, lock: loadConfig(change.root, 'lock', { optional: true }), briefText: readBriefFile(change.root, change.branch) });
+  if (built.problems) {
+    console.log('The receipt cannot be written yet:');
+    for (const line of clip(built.problems.map((p) => `- ${p}`))) console.log(line);
+    return 1;
+  }
+  const r = built.receipt;
+  console.log(`Receipt for ${r.head.slice(0, 12)}: lane ${r.lane}, ${r.checks.length} checks, ${r.reviews.length} review seats, ${r.findings.ids.length} findings.`);
+  if (r.scope.unpredicted.length > 0) console.log(`Not predicted by the brief: ${r.scope.unpredicted.slice(0, 5).join(', ')}`);
+  return 0;
+}
+
+// lab pr: pushes the branch and opens the PR. --draft at the brief step; without it, the
+// PR gets its receipt, is marked ready and, where it qualifies, set to auto-merge.
+function pr(args) {
+  const { flags } = parseArgs(args);
+  const change = currentChange();
+  if (change.state === null) throw new Error('no change is in progress on this branch: run `npm run lab -- next`');
+  const slug = repoSlug(change.root);
+  if (slug === null) throw new Error('origin is not a GitHub repository');
+  const result = shipPr({
+    change,
+    lock: loadConfig(change.root, 'lock', { optional: true }),
+    briefText: readBriefFile(change.root, change.branch),
+    draft: flags.draft === true,
+    hasHandoff: hasHandoff(change.root, change.branch),
+    api: githubApi(slug),
+    // One explicit refspec to this branch: the only push the guard allows.
+    push: (branch) => git(['push', '--quiet', '--set-upstream', 'origin', `${branch}:${branch}`], { cwd: change.root }),
+  });
+  for (const line of clip(result.lines)) console.log(line);
+  if (result.phase) {
+    updateState(change.root, change.branch, (s) => {
+      s.phase = result.phase;
+    });
+  }
+  return result.ok ? 0 : 1;
+}
+
+const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr };
 
 function main(argv) {
   const [name, ...args] = argv;

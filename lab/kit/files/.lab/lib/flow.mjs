@@ -195,6 +195,21 @@ export function nextStep({ root, branch, state, lanes, project }) {
       });
       return nextStep({ root, branch, state: next, lanes, project });
     }
+    case 'receipt':
+      return {
+        lines: [
+          `Step 8, receipt (lane ${state.lane.effective}). The checks${SEATS[state.lane.effective] > 0 && project.reviews === 'on' ? ' and reviews' : ''} are done.`,
+          `1. Save a handoff note: ${run('note --handoff "<done; in progress; what failed and why; next step>"')}.`,
+          `2. Run ${run('pr')}. It writes the receipt into the PR, marks it ready and sets auto-merge where the change qualifies.`,
+          'Do not merge, and do not edit the PR yourself.',
+        ],
+        stop: false,
+      };
+    case 'ci':
+      return {
+        lines: ['The PR is ready and CI is running.', 'Type `/clear`. When CI finishes, type `/lab-resume`.'],
+        stop: true,
+      };
     case 'shipped':
       return { lines: ['SHIPPED'], stop: true };
     default:
