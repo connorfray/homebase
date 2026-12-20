@@ -136,4 +136,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   tools. `lab doctor --canaries` lists each hook's last fire in this session.
 - `lab tools` (`lib/tools.mjs`): downloads the pinned gitleaks 8.30.1 for a cloud
   session and checks its sha256 before unpacking anything.
+- Installer `setup` (`bin/setup.mjs`): merge options, Dependabot and the `lab-main`
+  ruleset through `gh api`. Installer `uninstall`: removes the kit files and the kit's
+  part of the merged files on its own branch, and keeps the project's own lab files.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

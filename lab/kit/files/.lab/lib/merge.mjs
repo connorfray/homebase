@@ -51,6 +51,48 @@ export function mergeSettings(existing, lab) {
   return merged;
 }
 
+// The reverse of mergeSettings, for `uninstall`: the kit's hook groups, deny rules, env
+// values and switches are taken out, and the project's own settings stay.
+export function unmergeSettings(existing, lab) {
+  const result = { ...existing };
+  for (const key of Object.keys(lab)) {
+    if (!['hooks', 'permissions', 'env'].includes(key) && result[key] === lab[key]) delete result[key];
+  }
+  const hooks = {};
+  for (const [event, groups] of Object.entries(existing.hooks ?? {})) {
+    const own = (Array.isArray(groups) ? groups : []).filter((group) => !isLabGroup(group));
+    if (own.length > 0) hooks[event] = own;
+  }
+  if (Object.keys(hooks).length > 0) result.hooks = hooks;
+  else delete result.hooks;
+  if (isPlainObject(existing.permissions)) {
+    const deny = (existing.permissions.deny ?? []).filter((rule) => !(lab.permissions?.deny ?? []).includes(rule));
+    result.permissions = { ...existing.permissions, deny };
+    if (deny.length === 0) delete result.permissions.deny;
+    if (Object.keys(result.permissions).length === 0) delete result.permissions;
+  }
+  if (isPlainObject(existing.env)) {
+    const env = Object.fromEntries(Object.entries(existing.env).filter(([key, value]) => lab.env?.[key] !== value));
+    if (Object.keys(env).length > 0) result.env = env;
+    else delete result.env;
+  }
+  return result;
+}
+
+// Takes a marked block or section out again. The text around it stays.
+export function unmergeMarked(existing, open, close) {
+  const text = String(existing ?? '').replace(/\r\n/g, '\n');
+  const start = text.indexOf(open);
+  const end = text.indexOf(close, start);
+  if (start < 0 || end < start) return text;
+  const before = text.slice(0, start).replace(/\n+$/, '\n');
+  const after = text.slice(end + close.length).replace(/^\n+/, '');
+  const joined = `${before}${before !== '' && after !== '' ? '\n' : ''}${after}`;
+  return joined.trim() === '' ? '' : joined;
+}
+export const unmergeClaudeMd = (existing) => unmergeMarked(existing, BLOCK_OPEN, BLOCK_CLOSE);
+export const unmergeLines = (existing) => unmergeMarked(existing, LINES_OPEN, LINES_CLOSE);
+
 // CLAUDE.md: the kit's marked block replaces the block that is there, or is added at the
 // end. The project's own text is kept as it is.
 export function mergeClaudeMd(existing, block) {

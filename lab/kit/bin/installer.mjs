@@ -7,11 +7,11 @@
 //   seed/    written once; the project owns them from then on
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { mergeClaudeMd, mergeLines, mergeSettings } from '../files/.lab/lib/merge.mjs';
+import { mergeClaudeMd, mergeLines, mergeSettings, unmergeClaudeMd, unmergeLines, unmergeSettings } from '../files/.lab/lib/merge.mjs';
 import { digestText } from '../files/.lab/lib/receipt.mjs';
 import { assertValid } from '../files/.lab/lib/schema.mjs';
 import { MIN_CLAUDE_CODE } from '../files/.lab/lib/start.mjs';
@@ -163,6 +163,8 @@ export function installProblems({ project, homebase, mode, env = process.env, ki
   }
   const lockPath = join(project, '.lab', 'lock.json');
   const lock = existsSync(lockPath) ? readJson(lockPath) : null;
+  if (mode === 'uninstall' && lock === null) return [...problems.filter((p) => !p.startsWith('homebase')), 'the kit is not installed here'];
+  if (mode === 'uninstall') return problems.filter((p) => !p.startsWith('homebase'));
   if (mode === 'install' && lock !== null) problems.push(`the kit is already installed (${lock.kitVersion}): use \`update\``);
   if (mode !== 'install' && lock === null) problems.push('the kit is not installed here: use `install`');
   if (mode === 'update' && lock !== null && compareVersions(kitVersion(kit), lock.kitVersion) < 0) {
@@ -174,12 +176,63 @@ export function installProblems({ project, homebase, mode, env = process.env, ki
   return problems;
 }
 
+// Takes the kit out of a project folder: the kit files and the lock are deleted, and the
+// kit's part is taken out of the merged files. Seeded files (the notebook, project.json,
+// the architecture rules) are the project's own and stay. Returns {removed, unmerged}.
+export function removeKit({ project, kit = KIT }) {
+  const lockPath = join(project, '.lab', 'lock.json');
+  const lock = readJson(lockPath);
+  const removed = [];
+  for (const path of [...Object.keys(lock.files), '.lab/lock.json']) {
+    if (existsSync(join(project, path))) {
+      rmSync(join(project, path));
+      removed.push(path);
+    }
+  }
+  const unmerged = [];
+  const rewrite = (path, change) => {
+    const full = join(project, path);
+    if (!existsSync(full)) return;
+    const next = change(readFileSync(full, 'utf8'));
+    if (next.trim() === '' || next.trim() === '{}') rmSync(full);
+    else writeFileSync(full, next);
+    unmerged.push(path);
+  };
+  const lab = readJson(join(kit, 'merge', 'settings.lab.json'));
+  rewrite('.claude/settings.json', (text) => `${JSON.stringify(unmergeSettings(JSON.parse(text), lab), null, 2)}\n`);
+  rewrite('CLAUDE.md', unmergeClaudeMd);
+  rewrite('.gitignore', unmergeLines);
+  rewrite('.gitattributes', unmergeLines);
+  rewrite('package.json', (text) => {
+    const pkg = JSON.parse(text);
+    if (pkg.scripts?.lab === 'node .lab/bin/lab.mjs') delete pkg.scripts.lab;
+    for (const [name, version] of Object.entries(DEV_DEPENDENCIES)) if (pkg.devDependencies?.[name] === version) delete pkg.devDependencies[name];
+    return `${JSON.stringify(pkg, null, 2)}\n`;
+  });
+  return { removed, unmerged };
+}
+
 // install, update and repair: checks, a branch, the kit files and one commit.
 // Returns {ok, lines, branch?}.
 export function runInstall({ project, homebase, mode, env = process.env, kit = KIT }) {
   const git = gitWith(env);
   const problems = installProblems({ project, homebase, mode, env, kit });
   if (problems.length > 0) return { ok: false, lines: ['The installer cannot run:', ...problems.map((p) => `- ${p}`)] };
+  if (mode === 'uninstall') {
+    git(project, 'switch', '--quiet', '--create', 'lab/uninstall-kit');
+    const result = removeKit({ project, kit });
+    git(project, 'add', '--all');
+    git(project, 'commit', '--quiet', '--message', 'Uninstall the lab kit');
+    return {
+      ok: true,
+      branch: 'lab/uninstall-kit',
+      lines: [
+        `Lab kit removed on branch lab/uninstall-kit: ${result.removed.length} files deleted, ${result.unmerged.length} files unmerged.`,
+        "Kept, since they are the project's own: .lab/project.json, .lab/quarantine.json, .dependency-cruiser.cjs and docs/lab/.",
+        "Open the PR yourself (the lab script is gone from this branch) and merge it. Then remove the repo's ruleset if you no longer want it.",
+      ],
+    };
+  }
   const version = kitVersion(kit);
   const branch = { install: `lab/install-kit-${version}`, update: `lab/kit-${version}`, repair: 'lab/repair' }[mode];
   git(project, 'switch', '--quiet', '--create', branch);

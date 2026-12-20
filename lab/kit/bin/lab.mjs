@@ -4,16 +4,29 @@
 //   node lab\kit\bin\lab.mjs release                                in homebase
 // Run it in a plain PowerShell window, with every Claude Code session closed.
 
+import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { buildRelease, KIT, runInstall } from './installer.mjs';
+import { setupApi, setupRepo } from './setup.mjs';
 
 const HOMEBASE = dirname(dirname(KIT));
 
 function main(argv) {
   const [command] = argv;
-  if (['install', 'update', 'repair'].includes(command)) {
+  if (command === 'setup') {
+    if (process.env.CLAUDECODE === '1') {
+      console.error('lab: setup changes repository protection. Close every session and run it in a plain PowerShell window.');
+      return 1;
+    }
+    const url = execFileSync('git', ['remote', 'get-url', 'origin'], { encoding: 'utf8' }).trim();
+    const m = /github\.com[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(url);
+    if (!m) throw new Error('origin is not a GitHub repository');
+    for (const line of setupRepo({ api: setupApi(`${m[1]}/${m[2]}`), enforce: argv.includes('--enforce') })) console.log(line);
+    return 0;
+  }
+  if (['install', 'update', 'repair', 'uninstall'].includes(command)) {
     if (argv.includes('--new')) {
       console.error('lab: `install --new` is not built yet. Use `install` in a repo that has a package.json.');
       return 2;
@@ -29,8 +42,8 @@ function main(argv) {
     console.log(`Commit it in a homebase PR. After the merge, tag main: git tag lab-kit-v${release.kitVersion}`);
     return 0;
   }
-  console.error('Usage: lab.mjs install | update | repair | release');
-  console.error('Not built yet: install --new, setup, install-managed, uninstall.');
+  console.error('Usage: lab.mjs install | update | repair | uninstall | setup [--enforce] | release');
+  console.error('Not built yet: install --new, install-managed.');
   return 2;
 }
 
