@@ -10,4 +10,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Schemas: a small validator in `files/.lab/lib/schema.mjs` and the schemas of the
   config files (lanes, lock, project, prices, quarantine, baseline, release, components)
   in `files/.lab/schemas/` (protocol section 6). Unknown keys fail.
+- Shell reading for the guard: `files/.lab/lib/shell.mjs` splits a Bash or PowerShell
+  command line into its simple commands, nested ones included, and says when a quote
+  or bracket never closes (protocol section 12).
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
