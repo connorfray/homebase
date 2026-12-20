@@ -15,6 +15,7 @@ import { isEslint, recordRed, runEslint, writeBaseline } from '../lib/redbase.mj
 import { applyChecks, runChecks, runRepro } from '../lib/checks.mjs';
 import { doctorCi, notebookLint, runCiChecks } from '../lib/ci.mjs';
 import { deployProblems, runDeploy } from '../lib/deploy.mjs';
+import { caseProblems, compareArms, labelHash, planLines, summarize, summaryLines } from '../lib/bench.mjs';
 import { canaryReport, doctorLines, runDoctor } from '../lib/doctor.mjs';
 import { readReviewGuide, reviewGuide } from '../lib/docx.mjs';
 import { applyDecisions, checkFinding, confirmFinding, describe, loadFindings } from '../lib/findings.mjs';
@@ -396,6 +397,42 @@ function baseline() {
   return 0;
 }
 
+// lab bench plan <cases.json> --arms 4,5 --trials 3 --cost 0.40
+// lab bench score <cases.json> <trials.json> [--compare 4,5]
+// The parts of lab-bench that need no model: nothing here starts a run or spends money.
+function bench(args) {
+  const { flags, positionals } = parseArgs(args, ['arms', 'trials', 'cost', 'compare']);
+  const [action, casesFile, trialsFile] = positionals;
+  if (!['plan', 'score'].includes(action) || !casesFile) throw new UsageError('use `lab bench plan <cases.json> --arms <a,b> --trials <n> --cost <usd>` or `lab bench score <cases.json> <trials.json> [--compare <a,b>]`');
+  const cases = readJson(casesFile);
+  const problems = caseProblems(cases);
+  if (problems.length > 0) {
+    console.log('These cases cannot be used:');
+    for (const problem of problems) console.log(`- ${problem}`);
+    return 1;
+  }
+  if (action === 'plan') {
+    const arms = String(flags.arms ?? '').split(',').filter(Boolean);
+    const [trials, costPerTrialUsd] = [Number(flags.trials), Number(flags.cost)];
+    if (arms.length === 0 || !Number.isInteger(trials) || trials < 1 || !(costPerTrialUsd > 0)) throw new UsageError('plan needs --arms, --trials and --cost');
+    for (const line of planLines({ cases, arms, trials, costPerTrialUsd })) console.log(line);
+    console.log('Run it only when a decision depends on it. This command starts nothing.');
+    return 0;
+  }
+  if (!trialsFile) throw new UsageError('score needs the trials file');
+  const summary = summarize(cases, readJson(trialsFile));
+  console.log(`Label hash: ${labelHash(cases)}`);
+  for (const line of summaryLines(summary)) console.log(line);
+  if (flags.compare) {
+    const [a, b] = String(flags.compare).split(',');
+    const diff = compareArms(summary, a, b);
+    console.log(`Cases only arm ${a} caught: ${diff.onlyA.join(', ') || 'none'}`);
+    console.log(`Cases only arm ${b} caught: ${diff.onlyB.join(', ') || 'none'}`);
+    console.log(`Cases both caught: ${diff.both.length}. A gap smaller than the spread between two runs of one arm is not a difference.`);
+  }
+  return 0;
+}
+
 // lab tools: gets the pinned gitleaks for a cloud session, checking its sha256.
 async function tools() {
   const result = await installGitleaks({ root: repoRoot(process.cwd()), download: downloadBytes, extract: extractTarGz });
@@ -708,7 +745,7 @@ function statusCommand() {
   return 0;
 }
 
-const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr, resume, status: statusCommand, doctor, selftest, deploy, 'scout-brief': scoutBrief, handoff, notebook, 'review-doc': reviewDoc, guest, adopt: adoptCommand, red, baseline, tools };
+const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief, findings, receipt, pr, resume, status: statusCommand, doctor, selftest, deploy, 'scout-brief': scoutBrief, handoff, notebook, 'review-doc': reviewDoc, guest, adopt: adoptCommand, red, baseline, tools, bench };
 
 async function main(argv) {
   const [name, ...args] = argv;

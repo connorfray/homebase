@@ -146,4 +146,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   managed copy of the guard that acts only in a repo that has the kit.
 - `fixture/`: a tiny npm-workspaces app with a Worker, a must-fail case for each
   architecture rule, and `check-rules.mjs`, which runs the real dependency-cruiser on them.
+- `lab bench plan` and `lab bench score` (`lib/bench.mjs`, `bench/`): label hashes,
+  scoring by script, paired comparison of arms, and a run's size and cost printed first.
+  Nothing in it starts a trial.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
