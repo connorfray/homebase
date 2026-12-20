@@ -27,11 +27,7 @@ function main(argv) {
     return 0;
   }
   if (['install', 'update', 'repair', 'uninstall'].includes(command)) {
-    if (argv.includes('--new')) {
-      console.error('lab: `install --new` is not built yet. Use `install` in a repo that has a package.json.');
-      return 2;
-    }
-    const result = runInstall({ project: process.cwd(), homebase: HOMEBASE, mode: command });
+    const result = runInstall({ project: process.cwd(), homebase: HOMEBASE, mode: command, fresh: argv.includes('--new') });
     for (const line of result.lines) console.log(line);
     return result.ok ? 0 : 1;
   }
@@ -42,8 +38,8 @@ function main(argv) {
     console.log(`Commit it in a homebase PR. After the merge, tag main: git tag lab-kit-v${release.kitVersion}`);
     return 0;
   }
-  console.error('Usage: lab.mjs install | update | repair | uninstall | setup [--enforce] | release');
-  console.error('Not built yet: install --new, install-managed.');
+  console.error('Usage: lab.mjs install [--new] | update | repair | uninstall | setup [--enforce] | release');
+  console.error('Not built yet: install-managed.');
   return 2;
 }
 

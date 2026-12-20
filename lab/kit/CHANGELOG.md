@@ -139,4 +139,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Installer `setup` (`bin/setup.mjs`): merge options, Dependabot and the `lab-main`
   ruleset through `gh api`. Installer `uninstall`: removes the kit files and the kit's
   part of the merged files on its own branch, and keeps the project's own lab files.
+- Installer `install --new` and `seed/new/`: a private root package.json with npm
+  workspaces, a strict tsconfig, and ESLint, Vitest and Playwright configs. A new repo
+  starts with the gate enforcing and reviews on.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

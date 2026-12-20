@@ -28,6 +28,15 @@ const MERGES = [
 ];
 // package.json scripts the installer proposes as lab commands, when the project has them.
 const PROPOSALS = { typecheck: ['typecheck', 'check', 'tsc'], lint: ['lint'], build: ['build'] };
+// The commands of a repo made by `install --new`, mapped to the files in seed/new/. Unit
+// and end-to-end tests go straight to their runners, so `lab check` can add a report.
+export const NEW_COMMANDS = {
+  typecheck: 'npm run typecheck',
+  lint: 'npx eslint . --max-warnings 0',
+  unit: 'npx vitest run',
+  build: 'npm run build --workspaces --if-present',
+  e2e: 'npx playwright test',
+};
 
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
 const schemaOf = (name) => readJson(join(KIT, 'files', '.lab', 'schemas', `${name}.schema.json`));
@@ -87,7 +96,8 @@ export function proposeCommands(packageJson) {
 // does, so kit-test can run it on a plain folder.
 //   kitCommit  the homebase commit being installed
 //   now        the install time
-export function writeKit({ project, kit = KIT, kitCommit, now = new Date() }) {
+//   fresh      true for `install --new`: also writes seed/new/ and starts in enforce mode
+export function writeKit({ project, kit = KIT, kitCommit, now = new Date(), fresh = false }) {
   const result = { written: [], merged: [], seeded: [], kept: [] };
   const write = (path, content) => {
     const full = join(project, path);
@@ -105,6 +115,12 @@ export function writeKit({ project, kit = KIT, kitCommit, now = new Date() }) {
     write(m.target, m.merge(read(m.target), readFileSync(join(kit, 'merge', m.source), 'utf8')));
     result.merged.push(m.target);
   }
+  if (fresh) {
+    for (const path of listTree(join(kit, 'seed', 'new'))) {
+      write(path, readFileSync(join(kit, 'seed', 'new', path)));
+      result.seeded.push(path);
+    }
+  }
   const packageJson = read('package.json') === null ? null : JSON.parse(read('package.json'));
   for (const path of release.seeded) {
     if (read(path) !== null) {
@@ -114,7 +130,10 @@ export function writeKit({ project, kit = KIT, kitCommit, now = new Date() }) {
     let content = readFileSync(join(kit, 'seed', path), 'utf8');
     if (path === '.lab/project.json') {
       const seeded = JSON.parse(content);
-      seeded.commands = proposeCommands(packageJson);
+      seeded.commands = fresh ? { ...NEW_COMMANDS } : proposeCommands(packageJson);
+      // A new repo starts with the gate enforcing and reviews on; an existing one
+      // starts in observe mode with reviews off (section 2).
+      if (fresh) Object.assign(seeded, { gateMode: 'enforce', reviews: 'on' });
       content = `${JSON.stringify(seeded, null, 2)}\n`;
     }
     write(path, content);
@@ -141,7 +160,7 @@ const gitWith = (env) => (cwd, ...args) => execFileSync('git', args, { cwd, env,
 
 // Why the installer may not run: a list of reasons. Empty means go.
 //   mode  "install", "update" or "repair"
-export function installProblems({ project, homebase, mode, env = process.env, kit = KIT }) {
+export function installProblems({ project, homebase, mode, env = process.env, kit = KIT, fresh = false }) {
   const git = gitWith(env);
   const problems = [];
   // Second layer of G5 and G7: never from inside a session.
@@ -165,6 +184,8 @@ export function installProblems({ project, homebase, mode, env = process.env, ki
   const lock = existsSync(lockPath) ? readJson(lockPath) : null;
   if (mode === 'uninstall' && lock === null) return [...problems.filter((p) => !p.startsWith('homebase')), 'the kit is not installed here'];
   if (mode === 'uninstall') return problems.filter((p) => !p.startsWith('homebase'));
+  if (fresh && mode !== 'install') problems.push('`--new` goes with `install` only');
+  if (fresh && existsSync(join(project, 'package.json'))) problems.push('this repo already has a package.json: `--new` is for a new repo. Use `install`');
   if (mode === 'install' && lock !== null) problems.push(`the kit is already installed (${lock.kitVersion}): use \`update\``);
   if (mode !== 'install' && lock === null) problems.push('the kit is not installed here: use `install`');
   if (mode === 'update' && lock !== null && compareVersions(kitVersion(kit), lock.kitVersion) < 0) {
@@ -214,9 +235,9 @@ export function removeKit({ project, kit = KIT }) {
 
 // install, update and repair: checks, a branch, the kit files and one commit.
 // Returns {ok, lines, branch?}.
-export function runInstall({ project, homebase, mode, env = process.env, kit = KIT }) {
+export function runInstall({ project, homebase, mode, env = process.env, kit = KIT, fresh = false }) {
   const git = gitWith(env);
-  const problems = installProblems({ project, homebase, mode, env, kit });
+  const problems = installProblems({ project, homebase, mode, env, kit, fresh });
   if (problems.length > 0) return { ok: false, lines: ['The installer cannot run:', ...problems.map((p) => `- ${p}`)] };
   if (mode === 'uninstall') {
     git(project, 'switch', '--quiet', '--create', 'lab/uninstall-kit');
@@ -236,7 +257,7 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
   const version = kitVersion(kit);
   const branch = { install: `lab/install-kit-${version}`, update: `lab/kit-${version}`, repair: 'lab/repair' }[mode];
   git(project, 'switch', '--quiet', '--create', branch);
-  const result = writeKit({ project, kit, kitCommit: git(homebase, 'rev-parse', 'HEAD') });
+  const result = writeKit({ project, kit, kitCommit: git(homebase, 'rev-parse', 'HEAD'), fresh });
   git(project, 'add', '--all');
   if (git(project, 'status', '--porcelain') === '') {
     return { ok: true, branch, lines: [`Nothing to change: the project already holds kit ${version}.`] };
@@ -248,6 +269,7 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
     branch,
     lines: [
       `Lab kit ${version} written on branch ${branch}: ${result.written.length} kit files, ${result.merged.length} merged, ${result.seeded.length} seeded.`,
+      ...(fresh ? ['New repo: it starts with the gate enforcing and reviews on. After the merge, add the ruleset with both required checks: `lab.mjs setup --enforce`.'] : []),
       ...(result.seeded.includes('.lab/project.json') ? ['Check the commands in .lab/project.json: a command the lane needs and that is not mapped fails `lab check`.'] : []),
       ...(existsSync(join(project, 'package.json')) ? ['Run `npm install`, commit the lockfile, then:'] : ['Then:']),
       `npm run lab -- ${next}`,
