@@ -1,0 +1,274 @@
+// The guard hook, end to end: the real script in a real repository that has the kit's
+// files, given the JSON Claude Code hands a PreToolUse hook on stdin.
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+
+import { validate } from '../files/.lab/lib/schema.mjs';
+import {
+  approvalsOf,
+  canaryPath,
+  loadSchema,
+  readCanaries,
+  readState,
+  recordCanary,
+  statePath,
+  updateState,
+  withLock,
+  writeState,
+} from '../files/.lab/lib/state.mjs';
+import { makeRepo } from './helpers.mjs';
+
+const SHA = 'a'.repeat(40);
+const SHA256 = 'b'.repeat(64);
+const ISO = '2026-12-19T17:31:36Z';
+const newState = (overrides = {}) => ({
+  base: SHA,
+  phase: 'build',
+  lane: { predicted: 'quick', computed: null, labeled: null, raised: null, effective: 'quick', reasons: [] },
+  task: { text: 'add a dark mode switch', promptSha256: SHA256 },
+  approvals: [],
+  decisions: [],
+  checks: [],
+  acceptance: [],
+  reviews: [],
+  meter: { reliable: false, contextPeak: 0, transcripts: {} },
+  budget: { ceilingUsd: 3, prSpendUsd: 0, raisesUsd: [] },
+  canaries: {},
+  outsideText: [],
+  ...overrides,
+});
+
+// Runs the hook as Claude Code would. Returns {code, err}.
+function hook(repo, toolName, toolInput, extra = {}) {
+  const input = {
+    session_id: 'session-1',
+    transcript_path: path.join(repo.root, 'no-transcript.jsonl'),
+    cwd: repo.root,
+    permission_mode: 'auto',
+    hook_event_name: 'PreToolUse',
+    tool_name: toolName,
+    tool_input: toolInput,
+    ...extra,
+  };
+  const result = spawnSync(process.execPath, [path.join(repo.root, '.lab', 'hooks', 'guard.mjs')], {
+    cwd: repo.root,
+    env: repo.env,
+    input: typeof extra.raw === 'string' ? extra.raw : JSON.stringify(input),
+    encoding: 'utf8',
+  });
+  return { code: result.status, err: result.stderr, out: result.stdout };
+}
+const bash = (repo, command, extra) => hook(repo, 'Bash', { command }, extra);
+
+function labRepo(t) {
+  const repo = makeRepo(t, { kit: true });
+  repo.write('.gitignore', '.lab/work/\n.lab/tmp/\ndist/\n');
+  repo.commit('add the kit');
+  repo.git('switch', '-q', '-c', 'lab/x');
+  return repo;
+}
+
+test('allowed calls exit 0 and print nothing', (t) => {
+  const repo = labRepo(t);
+  for (const command of ['git status', 'npm test', 'git commit -m "work"', 'git push origin lab/x', 'git push -u origin HEAD']) {
+    assert.deepEqual(bash(repo, command), { code: 0, err: '', out: '' }, command);
+  }
+  assert.equal(hook(repo, 'Write', { file_path: path.join(repo.root, 'src', 'a.ts'), content: 'x' }).code, 0);
+  assert.equal(hook(repo, 'Edit', { file_path: 'src/a.ts' }).code, 0);
+});
+
+test('denied calls exit 2 and say which rule and why', (t) => {
+  const repo = labRepo(t);
+  for (const [command, rule] of [
+    ['git push origin main', 'G1'],
+    ['git push origin HEAD:main', 'G1'],
+    ['git push --force origin lab/x', 'G2'],
+    ['gh pr merge 3 --squash', 'G4'],
+    ['npx wrangler deploy', 'G5'],
+    ['claude -p hi', 'G6'],
+    ['echo x > .lab/rules.json', 'G7'],
+    ['node .lab/hooks/prompt.mjs', 'G8'],
+    ['git -c core.hooksPath=x status', 'GC1'],
+  ]) {
+    const result = bash(repo, command);
+    assert.equal(result.code, 2, command);
+    assert.match(result.err, new RegExp(`^lab guard ${rule}: `), command);
+  }
+  const write = hook(repo, 'Write', { file_path: '.lab/rules.json', content: '{}' });
+  assert.equal(write.code, 2);
+  assert.match(write.err, /^lab guard G7: /);
+  assert.equal(hook(repo, 'Agent', { subagent_type: 'general-purpose', prompt: 'x' }).code, 2);
+  assert.equal(hook(repo, 'mcp__github__merge_pull_request', {}).code, 2);
+});
+
+test('G3 reads the real branch: a commit is denied on main and allowed on a lab branch', (t) => {
+  const repo = labRepo(t);
+  assert.equal(bash(repo, 'git commit -m x').code, 0);
+  repo.git('switch', '-q', 'main');
+  const onMain = bash(repo, 'git commit -m x');
+  assert.equal(onMain.code, 2);
+  assert.match(onMain.err, /^lab guard G3: no commits on main/);
+  // On main, HEAD is main, so a HEAD push is a push to main.
+  assert.match(bash(repo, 'git push origin HEAD').err, /^lab guard G1: /);
+  // A command that names a folder that is no repository cannot be judged.
+  assert.match(bash(repo, 'git -C .. commit -m x').err, /^lab guard G3: cannot tell/);
+});
+
+test('paths are resolved from the folder the session is in', (t) => {
+  const repo = labRepo(t);
+  repo.write('apps/web/index.ts', 'x');
+  const inApp = { cwd: path.join(repo.root, 'apps', 'web') };
+  assert.match(hook(repo, 'Write', { file_path: '../../.lab/rules.json' }, inApp).err, /^lab guard G7: /);
+  assert.equal(hook(repo, 'Write', { file_path: 'index.ts' }, inApp).code, 0);
+  assert.match(bash(repo, 'rm ../../.github/workflows/lab-gate.yml', inApp).err, /^lab guard G7: /);
+  assert.match(hook(repo, 'Write', { file_path: path.join(repo.root, '.LAB', 'Rules.json') }).err, /^lab guard G7: /);
+});
+
+test('a recorded `gate change` lifts G7, and a denial without one writes the card', (t) => {
+  const repo = labRepo(t);
+  writeState(repo.root, 'lab/x', newState());
+  const denied = hook(repo, 'Write', { file_path: '.lab/rules.json' });
+  assert.equal(denied.code, 2);
+  assert.match(denied.err, /Connor can lift this by typing `gate change` as his whole message\.$/m);
+  assert.deepEqual(readState(repo.root, 'lab/x').pendingCard, { id: 'guard-G7', replies: ['gate change', 'stop'] });
+
+  updateState(repo.root, 'lab/x', (state) => {
+    state.approvals.push({ kind: 'reply', value: 'gate change', promptSha256: SHA256, at: ISO });
+  });
+  assert.equal(hook(repo, 'Write', { file_path: '.lab/rules.json' }).code, 0);
+  // G9 is not lifted by it.
+  assert.match(hook(repo, 'Write', { file_path: '.claude/settings.local.json' }).err, /^lab guard G9: /);
+  // Another branch's approval does not count here.
+  repo.git('switch', '-q', '-c', 'lab/y');
+  assert.equal(hook(repo, 'Write', { file_path: '.lab/rules.json' }).code, 2);
+});
+
+test('the lane, the budget and outside text come from the state of the current branch', (t) => {
+  const repo = labRepo(t);
+  // No change in progress: web tools pass.
+  assert.equal(hook(repo, 'WebSearch', { query: 'vitest json reporter' }).code, 0);
+
+  writeState(repo.root, 'lab/x', newState());
+  assert.equal(hook(repo, 'WebSearch', { query: 'vitest json reporter' }).code, 0);
+  assert.equal(hook(repo, 'WebFetch', { url: 'https://example.com/docs' }).code, 0);
+  assert.deepEqual(readState(repo.root, 'lab/x').outsideText, [
+    'WebSearch vitest json reporter',
+    'WebFetch https://example.com/docs',
+  ]);
+
+  updateState(repo.root, 'lab/x', (state) => {
+    state.lane.effective = 'critical';
+  });
+  const critical = hook(repo, 'WebSearch', { query: 'x' });
+  assert.match(critical.err, /^lab guard G12: .*`allow web`/);
+  assert.deepEqual(readState(repo.root, 'lab/x').pendingCard, { id: 'guard-G12', replies: ['allow web', 'stop'] });
+  // An MCP tool that is not on the list gets no card: `allow web` would not lift it.
+  const mcp = hook(repo, 'mcp__github__add_issue_comment', {});
+  assert.equal(mcp.code, 2);
+  assert.doesNotMatch(mcp.err, /Connor can lift this/);
+
+  updateState(repo.root, 'lab/x', (state) => {
+    state.budget.prSpendUsd = 3.5;
+  });
+  const paused = bash(repo, 'npm test');
+  assert.match(paused.err, /^lab guard G13: Budget pause: summarize the state for Connor\./);
+  assert.match(paused.err, /`budget \+<N>`/);
+  assert.equal(hook(repo, 'Read', { file_path: 'README.md' }).code, 0, 'reads still work during a pause');
+});
+
+test('a lab-reviewer is held to the repository, its brief and its diff', (t) => {
+  const repo = labRepo(t);
+  writeState(repo.root, 'lab/x', newState());
+  repo.write('.lab/work/lab/x/review-brief-1-1.md', 'INPUT abc\n');
+  repo.write('dist/app.js', 'x');
+  const reviewer = { agent_type: 'lab-reviewer' };
+  const read = (file, extra = reviewer) => hook(repo, 'Read', { file_path: file }, extra);
+  assert.equal(read('README.md').code, 0);
+  assert.equal(read('.lab/work/lab/x/review-brief-1-1.md').code, 0);
+  assert.equal(read(path.join(repo.root, '.lab', 'rules.json')).code, 0);
+  for (const file of ['.lab/work/lab/x/state.json', '.git/HEAD', 'dist/app.js', path.join(repo.root, '..', 'gitconfig')]) {
+    const result = read(file);
+    assert.equal(result.code, 2, file);
+    assert.match(result.err, /^lab guard GC5: /);
+  }
+  assert.match(hook(repo, 'Grep', { pattern: 'go', path: '.lab/work' }, reviewer).err, /^lab guard GC5: /);
+  // The lead and other agents read freely.
+  assert.equal(read('.lab/work/lab/x/state.json', {}).code, 0);
+  assert.equal(read('.git/HEAD', { agent_type: 'lab-scout' }).code, 0);
+});
+
+test('each guarded call leaves a canary for this session', (t) => {
+  const repo = labRepo(t);
+  assert.equal(existsSync(canaryPath(repo.root)), false);
+  const transcript = path.join(repo.root, 'transcript.jsonl');
+  writeFileSync(transcript, `${JSON.stringify({ type: 'attachment', version: '2.1.337' })}\n`);
+  bash(repo, 'git status', { session_id: 'session-7', permission_mode: 'default', transcript_path: transcript });
+  let [canary] = readCanaries(repo.root);
+  assert.deepEqual(
+    { ...canary, at: 'x' },
+    { event: 'PreToolUse', cliVersion: '2.1.337', permissionMode: 'default', sessionId: 'session-7', at: 'x' },
+  );
+  assert.ok(Math.abs(Date.now() - Date.parse(canary.at)) < 60_000);
+  // A denied call fires it too, and the latest fire replaces the one before.
+  bash(repo, 'git push origin main', { session_id: 'session-8' });
+  assert.equal(readCanaries(repo.root).length, 1);
+  [canary] = readCanaries(repo.root);
+  assert.deepEqual([canary.sessionId, canary.cliVersion], ['session-8', 'unknown']);
+  assert.deepEqual(validate(loadSchema('canary'), readCanaries(repo.root)), []);
+});
+
+test('it fails closed: unreadable input, rules or state is a denial', (t) => {
+  const repo = labRepo(t);
+  const garbage = hook(repo, 'Bash', {}, { raw: 'not json' });
+  assert.equal(garbage.code, 2);
+  assert.match(garbage.err, /^lab guard: denied, because the guard could not decide/);
+  assert.equal(hook(repo, 'Bash', {}, { raw: '{}' }).code, 2);
+  assert.equal(hook(repo, 'Bash', {}).code, 2, 'a Bash call with no command');
+
+  writeState(repo.root, 'lab/x', newState());
+  writeFileSync(statePath(repo.root, 'lab/x'), '{"approvals": [{"value": "gate change"}]}');
+  const forged = hook(repo, 'Write', { file_path: '.lab/rules.json' });
+  assert.equal(forged.code, 2);
+  assert.match(forged.err, /does not fit its schema/);
+  writeState(repo.root, 'lab/x', newState());
+
+  const rulesPath = path.join(repo.root, '.lab', 'rules.json');
+  const rules = JSON.parse(readFileSync(rulesPath, 'utf8'));
+  writeFileSync(rulesPath, JSON.stringify({ ...rules, rules: [...rules.rules, { ...rules.rules[0], id: 'G99' }] }));
+  assert.match(bash(repo, 'git status').err, /unknown rule G99/);
+  writeFileSync(rulesPath, '{}');
+  assert.equal(bash(repo, 'git status').code, 2);
+});
+
+test('state: approvals, locked updates and canaries', (t) => {
+  const repo = labRepo(t);
+  assert.equal(readState(repo.root, 'lab/x'), null);
+  assert.equal(updateState(repo.root, 'lab/x', () => assert.fail('no state to update')), null);
+  assert.deepEqual(approvalsOf(null), { gateChange: false, allowWeb: false });
+  writeState(repo.root, 'lab/x', newState());
+  assert.equal(existsSync(path.join(repo.root, '.lab', 'work', 'lab', 'x', 'state.json')), true);
+  const approval = (value) => ({ kind: 'reply', value, promptSha256: SHA256, at: ISO });
+  const next = updateState(repo.root, 'lab/x', (state) => ({ ...state, approvals: [approval('allow web'), approval('go')] }));
+  assert.deepEqual(approvalsOf(next), { gateChange: false, allowWeb: true });
+  assert.throws(() => writeState(repo.root, 'lab/x', { ...newState(), surprise: 1 }), /unknown key "surprise"/);
+  assert.throws(() => updateState(repo.root, 'lab/x', (state) => ({ ...state, phase: 7 })), /does not fit its schema/);
+  assert.equal(readState(repo.root, 'lab/x').phase, 'build', 'a refused write changes nothing');
+
+  // The lock is released after a throw, and a stale one is not needed for the next call.
+  assert.throws(() => withLock(repo.root, () => { throw new Error('boom'); }), /boom/);
+  assert.equal(withLock(repo.root, () => 'free'), 'free');
+  assert.equal(existsSync(path.join(repo.root, '.lab', 'work', '.lock')), false);
+
+  const canary = (event, sessionId) => ({ event, cliVersion: '2.1.337', permissionMode: 'auto', sessionId, at: ISO });
+  recordCanary(repo.root, canary('SessionStart', 's1'));
+  recordCanary(repo.root, canary('PreToolUse', 's1'));
+  recordCanary(repo.root, canary('SessionStart', 's2'));
+  assert.deepEqual(readCanaries(repo.root).map((c) => [c.event, c.sessionId]), [['PreToolUse', 's1'], ['SessionStart', 's2']]);
+  writeFileSync(canaryPath(repo.root), 'broken');
+  recordCanary(repo.root, canary('Stop', 's3'));
+  assert.deepEqual(readCanaries(repo.root).map((c) => c.event), ['Stop']);
+});

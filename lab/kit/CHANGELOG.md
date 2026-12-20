@@ -44,4 +44,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Git layer and the first command: `lib/git.mjs` (every call ignores `.gitattributes`
   from the change, and it finds the files CLAUDE.md and AGENTS.md import) and
   `bin/lab.mjs` with `lab size`, which prints the lane of the current change and why.
+- The guard hook: `files/.lab/hooks/guard.mjs`, the script Claude Code runs before each
+  matched tool call, and `lib/state.mjs`, which reads and writes `state.json` and the
+  hook canaries under a lock. Tested end to end in a real repository.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
