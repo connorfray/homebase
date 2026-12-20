@@ -55,7 +55,21 @@ export function readReport(path) {
   }
   if (report?.stats && Number.isInteger(report.stats.expected)) {
     const { expected, unexpected = 0, flaky = 0, skipped = 0 } = report.stats;
-    return { testsRun: expected + unexpected + flaky, skipped, failed: unexpected, assertion: false };
+    // Read from Playwright 1.66.1: a failed test's last result has status "failed" and an
+    // error whose message starts "Error: expect(" when an assertion failed. A crash is
+    // another error (a TypeError, say) and a timeout has status "timedOut".
+    const failures = [];
+    const walk = (suite) => {
+      for (const spec of suite.specs ?? []) {
+        for (const test of spec.tests ?? []) {
+          if (test.status === 'unexpected') failures.push(test.results?.at(-1) ?? {});
+        }
+      }
+      for (const child of suite.suites ?? []) walk(child);
+    };
+    for (const suite of report.suites ?? []) walk(suite);
+    const isAssertion = (result) => result.status === 'failed' && /^Error: expect\(/.test(String(result.error?.message ?? '').replace(/\u001b\[[0-9;]*m/g, ''));
+    return { testsRun: expected + unexpected + flaky, skipped, failed: unexpected, assertion: failures.length > 0 && failures.every(isAssertion) };
   }
   return null;
 }

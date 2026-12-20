@@ -164,4 +164,6 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Strict red-first in `lab-checks` (`lib/redfirst.mjs`): each test the receipt names as
   red is copied onto the base tree, where it must fail an assertion, and must pass on
   the head.
+- The report reader now tells a Playwright assertion failure from a crash or a timeout,
+  so `lab red` and strict red-first work for Playwright specs.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

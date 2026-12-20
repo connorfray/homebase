@@ -237,6 +237,23 @@ test('readReport: Vitest and Playwright reports, and anything else is unreadable
   };
   assert.deepEqual(read({ numTotalTests: 6, numPassedTests: 5, numFailedTests: 0, numPendingTests: 1, numTodoTests: 0, testResults: [] }), { testsRun: 5, skipped: 1, failed: 0, assertion: false });
   assert.deepEqual(read({ stats: { expected: 7, unexpected: 1, flaky: 1, skipped: 2 } }), { testsRun: 9, skipped: 2, failed: 1, assertion: false });
+  // Playwright failures, shaped as Playwright 1.66.1 writes them. Only a failed `expect`
+  // is an assertion failure: a crash and a timeout are not.
+  const pw = (...results) => ({
+    stats: { expected: 0, unexpected: results.length, flaky: 0, skipped: 0 },
+    suites: [{ specs: [], suites: [{ specs: results.map((result) => ({ title: 't', tests: [{ status: 'unexpected', results: [{ status: 'passed' }, result] }] })) }] }],
+  });
+  const expectFailed = { status: 'failed', error: { message: '\u001b[2mError: expect(\u001b[22mreceived\u001b[2m).toBe(expected)\n\nExpected: 3\nReceived: 2' } };
+  const crashed = { status: 'failed', error: { message: "TypeError: Cannot read properties of undefined (reading 'call')" } };
+  const timedOut = { status: 'timedOut', error: { message: 'Test timeout of 300ms exceeded.' } };
+  assert.equal(read(pw(expectFailed)).assertion, true);
+  assert.equal(read(pw(expectFailed, expectFailed)).assertion, true);
+  assert.equal(read(pw(crashed)).assertion, false);
+  assert.equal(read(pw(timedOut)).assertion, false);
+  assert.equal(read(pw(expectFailed, crashed)).assertion, false, 'every failure must be an assertion');
+  assert.equal(read(pw()).assertion, false);
+  // A test that passed on a retry is not a failure, whatever its first result was.
+  assert.equal(read({ stats: { expected: 1, unexpected: 0, flaky: 1, skipped: 0 }, suites: [{ specs: [{ tests: [{ status: 'flaky', results: [crashed, { status: 'passed' }] }] }] }] }).assertion, false);
   assert.equal(read('not json'), null);
   assert.equal(read({ tests: 5 }), null);
   assert.equal(readReport(path.join(repo.root, 'missing.json')), null);
