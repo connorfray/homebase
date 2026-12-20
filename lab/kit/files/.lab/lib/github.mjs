@@ -126,6 +126,11 @@ export function githubApi(repo, { releaseSchema } = {}) {
       const page = getJson(`repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`);
       return (page.workflow_runs ?? []).map((run) => ({ name: run.name ?? '', status: run.status, conclusion: run.conclusion }));
     },
+    // A branch's workflow runs, newest first: [{name, headSha, status, conclusion}].
+    branchRuns(branch) {
+      const page = getJson(`repos/${repo}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=100`);
+      return (page.workflow_runs ?? []).map((run) => ({ name: run.name ?? '', headSha: run.head_sha, status: run.status, conclusion: run.conclusion }));
+    },
     // The kit release at a commit of homebase, and whether that commit is merged on main.
     kitRelease(kitCommit) {
       if (!/^[0-9a-f]{40}$/.test(kitCommit)) throw new Error('the kit commit is not a full commit id');

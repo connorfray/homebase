@@ -48,11 +48,17 @@ export function escalation(root, branch) {
   return p0 ? { extra: 1, why: `${p0.id} is a confirmed P0 from round 1` } : { extra: 0, why: null };
 }
 
-// The review seats a change needs now: the lane's, plus one on escalation. A lane
-// without seats has none to add to.
+// The review seats a change needs now: the lane's, plus one on escalation. There are two
+// triggers and one extra seat at most: a confirmed P0 from round 1, or two red
+// `lab-checks` heads in a row, which `lab resume` records as a decision. The second is
+// how a quick change, with no seat of its own, comes to have one. A docs change never
+// has a seat.
 export function seatsFor(root, branch, state) {
-  const base = SEATS[state.lane.effective];
-  return base === 0 ? 0 : base + escalation(root, branch).extra;
+  const lane = state.lane.effective;
+  if (lane === 'docs') return 0;
+  const redHeads = (state.decisions ?? []).some((decision) => decision.class === 'escalation' && decision.by === 'script');
+  if (redHeads) return SEATS[lane] + 1;
+  return SEATS[lane] === 0 ? 0 : SEATS[lane] + escalation(root, branch).extra;
 }
 
 // The round the current head belongs to: the round of the briefs already written for

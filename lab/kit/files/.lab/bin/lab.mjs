@@ -28,7 +28,7 @@ import { runGate } from '../lib/gate-run.mjs';
 import { currentBranch, git, laneInputs, repoRoot, repoSlug, resolveCommit, status, treeOf, tryGit } from '../lib/git.mjs';
 import { githubApi } from '../lib/github.mjs';
 import { computeLane, LANES } from '../lib/lanes.mjs';
-import { writeReviewBriefs } from '../lib/review-step.mjs';
+import { seatsFor, writeReviewBriefs } from '../lib/review-step.mjs';
 import { assertValid } from '../lib/schema.mjs';
 import { runSelftest, selftestLines } from '../lib/selftest.mjs';
 import { retroLines } from '../lib/retro.mjs';
@@ -540,6 +540,13 @@ function check(args = []) {
   const state = updateState(change.root, change.branch, (s) => {
     applyChecks(s, run, change.project);
     if (accepted !== null) s.acceptance = accepted.acceptance;
+    // A quick change has no seat of its own, so passing checks send it to the receipt.
+    // After an escalation it has one, and goes to the review step like the others.
+    if (s.phase === 'receipt' && change.project.reviews === 'on') {
+      const tree = treeOf(change.root, 'HEAD');
+      const onHead = s.reviews.filter((r) => r.reviewedTree === tree && r.verdict !== 'INCOMPLETE').length;
+      if (onHead < seatsFor(change.root, change.branch, s)) s.phase = 'review';
+    }
     return s;
   });
   for (const line of clip([...run.lines, ...(accepted?.lines ?? [])])) console.log(line);
@@ -756,6 +763,8 @@ function resume(args) {
   if (result.phase) {
     updateState(root, currentBranch(root), (s) => {
       s.phase = result.phase;
+      // An escalation by red CI heads is recorded once; the seat count reads it.
+      if (result.decision && !s.decisions.some((decision) => decision.class === result.decision.class)) s.decisions.push(result.decision);
     });
   }
   for (const line of clip(result.lines)) console.log(line);

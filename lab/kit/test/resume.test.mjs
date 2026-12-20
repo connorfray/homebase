@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import { briefPath, ensureBrief } from '../files/.lab/lib/brief.mjs';
 import { addNote, readNotes } from '../files/.lab/lib/flow.mjs';
 import { prBody } from '../files/.lab/lib/receipt-step.mjs';
-import { ciStatus, latestHandoff, resumeChange, splitBody, statusLines } from '../files/.lab/lib/resume.mjs';
+import { ciStatus, ESCALATION, latestHandoff, redHeadsInARow, resumeChange, splitBody, statusLines } from '../files/.lab/lib/resume.mjs';
+import { seatsFor } from '../files/.lab/lib/review-step.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
 import { loadSchema, readState, writeState } from '../files/.lab/lib/state.mjs';
 import { makeRepo } from './helpers.mjs';
@@ -61,13 +62,13 @@ function shipped(t) {
   };
   const body = prBody({ root: repo.root, branch: 'lab/x', state, briefText, receipt });
   const pr = (overrides = {}) => ({ number: 12, url: 'https://github.com/o/r/pull/12', headRef: 'lab/x', headSha: head, body, merged: false, state: 'open', ...overrides });
-  const resume = ({ runs = [run('lab-checks', 'completed', 'success')], prOverrides = {}, number, found = true } = {}) => {
+  const resume = ({ runs = [run('lab-checks', 'completed', 'success')], prOverrides = {}, number, found = true, branchRuns } = {}) => {
     const switched = [];
     const result = resumeChange({
       root: repo.root,
       number,
       project,
-      api: { getPrByNumber: (n) => (n === 12 ? pr(prOverrides) : null), findPr: () => (found ? pr(prOverrides) : null), mainRuns: () => runs },
+      api: { getPrByNumber: (n) => (n === 12 ? pr(prOverrides) : null), findPr: () => (found ? pr(prOverrides) : null), mainRuns: () => runs, ...(branchRuns ? { branchRuns } : {}) },
       checkout: (branch) => {
         switched.push(branch);
         repo.git('switch', '-q', branch);
@@ -113,6 +114,59 @@ test('pending CI says to come back; red CI sends the change back to the checks',
   const red = resume({ runs: [run('lab-checks', 'completed', 'failure'), run('lab-gate', 'completed', 'success')] });
   assert.match(red.text, /CI failed: lab-checks\.\nRead the failing run/);
   assert.equal(red.phase, 'check');
+});
+
+const headRun = (headSha, conclusion, name = 'lab-checks', status = 'completed') => ({ name, headSha, status, conclusion });
+
+test('red heads in a row are counted from the newest, and a rerun that passed is not red', () => {
+  assert.equal(redHeadsInARow([]), 0);
+  assert.equal(redHeadsInARow([headRun('c', 'failure'), headRun('b', 'failure'), headRun('a', 'success')]), 2);
+  assert.equal(redHeadsInARow([headRun('c', 'failure'), headRun('b', 'success'), headRun('a', 'failure')]), 1);
+  assert.equal(redHeadsInARow([headRun('c', 'success'), headRun('b', 'failure'), headRun('a', 'failure')]), 0);
+  // The same head failed, then passed on a rerun: flaky, not red (section 5).
+  assert.equal(redHeadsInARow([headRun('c', 'failure'), headRun('b', 'success'), headRun('b', 'failure'), headRun('a', 'failure')]), 1);
+  assert.equal(redHeadsInARow([headRun('c', 'success'), headRun('c', 'failure'), headRun('b', 'failure')]), 0);
+  // Two failed runs of one head are one red head.
+  assert.equal(redHeadsInARow([headRun('c', 'failure'), headRun('c', 'failure')]), 1);
+  // Other workflows and unfinished runs say nothing about lab-checks.
+  assert.equal(redHeadsInARow([headRun('d', null, 'lab-checks', 'in_progress'), headRun('c', 'failure'), headRun('c', 'failure', 'lab-gate'), headRun('b', 'timed_out'), headRun('a', 'failure', 'lab-gate')]), 2);
+  assert.equal(redHeadsInARow([headRun('c', 'failure', 'lab-gate'), headRun('b', 'failure', 'lab-gate')]), 0);
+  // A run a newer push cancelled is not a failed check: that head is skipped. (Seen for
+  // real on homebase, where a branch's history read success, then cancelled.)
+  assert.equal(redHeadsInARow([headRun('c', 'failure'), headRun('b', 'cancelled'), headRun('a', 'success')]), 1);
+  assert.equal(redHeadsInARow([headRun('c', 'failure'), headRun('b', 'cancelled'), headRun('a', 'failure')]), 2);
+  assert.equal(redHeadsInARow([headRun('c', 'cancelled'), headRun('b', 'cancelled')]), 0);
+  assert.equal(redHeadsInARow([headRun('b', 'success'), headRun('a', 'cancelled')]), 0);
+});
+
+test('two red lab-checks heads in a row escalate once: a decision that adds a review seat', (t) => {
+  const { repo, head, resume } = shipped(t);
+  const failing = [run('lab-checks', 'completed', 'failure')];
+  // One red head: back to the checks, no escalation.
+  const one = resume({ runs: failing, branchRuns: () => [headRun(head, 'failure'), headRun('a'.repeat(40), 'success')] });
+  assert.deepEqual([one.phase, one.decision], ['check', undefined]);
+  const two = resume({ runs: failing, branchRuns: () => [headRun(head, 'failure'), headRun('a'.repeat(40), 'failure')] });
+  assert.equal(two.phase, 'check');
+  assert.deepEqual(two.decision, ESCALATION);
+  assert.match(two.text, /That is 2 red `lab-checks` heads in a row: the next head gets one more review seat, on the same budget\.$/);
+  // The history could not be read: the change still goes back to the checks.
+  const offline = resume({ runs: failing, branchRuns: () => { throw new Error('HTTP 403'); } });
+  assert.deepEqual([offline.phase, offline.decision], ['check', undefined]);
+
+  // The seat count reads the decision: a quick change, which has no seat, now has one.
+  const quick = readState(repo.root, 'lab/x');
+  assert.deepEqual([quick.lane.effective, seatsFor(repo.root, 'lab/x', quick)], ['quick', 0]);
+  const escalated = { ...quick, decisions: [...quick.decisions, ESCALATION] };
+  assert.equal(seatsFor(repo.root, 'lab/x', escalated), 1);
+  assert.equal(seatsFor(repo.root, 'lab/x', { ...escalated, lane: { ...quick.lane, effective: 'standard' } }), 2);
+  assert.equal(seatsFor(repo.root, 'lab/x', { ...escalated, lane: { ...quick.lane, effective: 'critical' } }), 3);
+  assert.equal(seatsFor(repo.root, 'lab/x', { ...escalated, lane: { ...quick.lane, effective: 'docs' } }), 0, 'a docs change never has a seat');
+  // A decision Connor made, of whatever class, is not an escalation.
+  assert.equal(seatsFor(repo.root, 'lab/x', { ...quick, decisions: [{ ...ESCALATION, by: 'Connor' }] }), 0);
+  // Once it is recorded, the next red head does not record it again.
+  writeState(repo.root, 'lab/x', { ...escalated, phase: 'ci' });
+  const again = resume({ runs: failing, branchRuns: () => [headRun(head, 'failure'), headRun('a'.repeat(40), 'failure')] });
+  assert.deepEqual([again.phase, again.decision], ['check', undefined]);
 });
 
 test('a closed PR, a stale folder and a change that is not at CI are each named', (t) => {

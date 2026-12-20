@@ -192,6 +192,8 @@ tag `lab-kit-v0.1.0` on main.
   lint to the direct command, so lint can be counted.
 - Doctor checks that the managed guard, where installed, holds this project's release
   of the kit.
+- Escalation by red CI heads: two red `lab-checks` heads in a row add one review seat,
+  which is how a quick change comes to have one.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
 
 ### Not in 0.1.0
@@ -203,8 +205,6 @@ request that came nearest to it.
   review seats, the receipt and `lab pr` against GitHub, `lab-checks` and `lab-gate` on a
   runner, `setup` (rulesets), `install-managed`, and the cloud path of `lab tools`. Stage 1
   of the protocol is where they are first tried.
-- **Escalation by red CI heads:** two red `lab-checks` heads in a row should add a seat.
-  Only the confirmed-P0 trigger is built.
 - **Repro coverage:** a builder-written repro should also cover a cited line (the Istanbul
   coverage flags of section 9), and the installer should add the coverage package.
 - **Installer:** the prompt at which Connor accepts or edits each proposed command. The

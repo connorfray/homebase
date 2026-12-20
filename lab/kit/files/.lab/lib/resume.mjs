@@ -14,6 +14,37 @@ import { loadSchema, readState, writeState } from './state.mjs';
 
 const FAILED = new Set(['failure', 'timed_out', 'startup_failure', 'cancelled', 'action_required']);
 
+// The decision that records an escalation by red CI heads. The seat count reads it.
+export const ESCALATION = { question: 'Two red lab-checks heads in a row', choice: 'one more review seat, on the same budget', class: 'escalation', by: 'script' };
+
+// The conclusions that make a head red for escalation: the checks ran and failed.
+const RED = new Set(['failure', 'timed_out', 'startup_failure']);
+
+// How many of a branch's latest heads were red in `lab-checks`, counted from the newest.
+//   runs  the branch's workflow runs, newest first: [{name, headSha, status, conclusion}]
+// A head is red when a completed `lab-checks` run of it failed and none passed: a run
+// that failed and then passed on a rerun of the same head is flaky, and does not count.
+// A head whose run has not finished is skipped.
+export function redHeadsInARow(runs, check = 'lab-checks') {
+  const heads = new Map();
+  for (const run of runs) {
+    if (run.name !== check || run.status !== 'completed') continue;
+    const seen = heads.get(run.headSha) ?? { failed: false, passed: false };
+    if (run.conclusion === 'success') seen.passed = true;
+    else if (RED.has(run.conclusion)) seen.failed = true;
+    // A cancelled run says nothing: a newer push cancels the run before it, since the
+    // workflow sets cancel-in-progress. Such a head is skipped, not counted as red.
+    else continue;
+    heads.set(run.headSha, seen);
+  }
+  let count = 0;
+  for (const head of heads.values()) {
+    if (!head.failed || head.passed) break;
+    count += 1;
+  }
+  return count;
+}
+
 // Splits a PR body, as `lab pr` wrote it, into the brief and the notes.
 export function splitBody(body) {
   const text = String(body ?? '').replace(/\r\n/g, '\n');
@@ -112,10 +143,18 @@ export function resumeChange({ root, number, api, project, checkout }) {
   const ci = ciStatus(api.mainRuns(pr.headSha));
   if (ci.status === 'pending') return { lines: [...lines, 'CI is still running. Type `/lab-resume` again when it has finished.'] };
   if (ci.status === 'red') {
-    return {
-      lines: [...lines, `CI failed: ${ci.failed.join(', ')}.`, 'Read the failing run with `gh run view <id> --log-failed`, fix the cause, commit, then run `npm run lab -- check`.'],
-      phase: 'check',
-    };
+    const red = [...lines, `CI failed: ${ci.failed.join(', ')}.`, 'Read the failing run with `gh run view <id> --log-failed`, fix the cause, commit, then run `npm run lab -- check`.'];
+    // Escalation (section 2): two red lab-checks heads in a row add one review seat.
+    let heads = 0;
+    try {
+      heads = redHeadsInARow(api.branchRuns(branch));
+    } catch {
+      // the history could not be read: no escalation from it
+    }
+    if (heads >= 2 && !state.decisions.some((decision) => decision.class === ESCALATION.class)) {
+      return { lines: [...red, `That is ${heads} red \`lab-checks\` heads in a row: the next head gets one more review seat, on the same budget.`], phase: 'check', decision: ESCALATION };
+    }
+    return { lines: red, phase: 'check' };
   }
   return { lines: [...lines, 'CI is green and the PR is open.', `SHIPPED ${pr.url}`, 'It merges by itself if auto-merge is on; otherwise it is ready for Connor to merge.'] };
 }
