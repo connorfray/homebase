@@ -34,6 +34,21 @@ const NEEDED = { docs: [], quick: ['typecheck', 'unit'], standard: ['typecheck',
 const TEST_COMMANDS = new Set(['unit', 'e2e']);
 const TIMEOUT_MS = 20 * 60 * 1000;
 
+// The Vitest config a reviewer's repro test runs with (findings.mjs names it on the
+// command line). It runs only the tests in lab-repro/, and with `globals` on, since a
+// reviewer writes a bare test body with `it` and `expect` and no imports of them. The
+// project's own Vitest config is not used: it leaves lab-repro/ out.
+export const REPRO_CONFIG_PATH = 'lab-repro/vitest.config.ts';
+export const REPRO_CONFIG = [
+  '// Written by the lab for review repro tests. Do not edit: it is rewritten on each run.',
+  "import { defineConfig } from 'vitest/config';",
+  '',
+  'export default defineConfig({',
+  "  test: { include: ['lab-repro/**/*.test.ts'], globals: true },",
+  '});',
+  '',
+].join('\n');
+
 // The browser install of section 5, "End to end": Chromium only, with its system packages.
 export const BROWSER_INSTALL = 'npx playwright install --with-deps chromium';
 // True when the mapped end-to-end command is Playwright and the environment asks for the
@@ -133,6 +148,9 @@ export function runRepro(root, repro, finding) {
   if (repro.testFile) {
     mkdirSync(join(root, 'lab-repro'), { recursive: true });
     writeFileSync(join(root, repro.testFile), repro.testBody);
+    // The repro's command names this config, so it has to be there. It is written each
+    // time: lab-repro/ is gitignored, and the lab owns what is in it.
+    writeFileSync(join(root, REPRO_CONFIG_PATH), REPRO_CONFIG);
   }
   if (repro.command === 'npx tsc -b') {
     const result = spawnSync(repro.command, { cwd: root, shell: true, encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
