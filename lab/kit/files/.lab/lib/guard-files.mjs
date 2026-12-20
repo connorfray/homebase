@@ -19,6 +19,14 @@ const G7_GLOBS = [
   '**/AGENTS.md',
 ];
 const G9_GLOBS = ['**/.claude/settings.local.json'];
+
+// True for a path that needs `gate change` (the G7 paths). The gate in CI uses the same
+// list, so the session and CI agree on what is protected.
+export function isGatePath(repoPath) {
+  const lower = repoPath.toLowerCase();
+  if (lower.startsWith('.lab/work/') || lower.startsWith('.lab/tmp/')) return false;
+  return Boolean(firstFileMatch(G7_GLOBS, repoPath));
+}
 // True for the folder itself and for everything in it.
 const isUnder = (path, folder) => {
   const lower = path.toLowerCase();

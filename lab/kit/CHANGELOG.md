@@ -66,4 +66,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - Session files: the `lab-reviewer` and `lab-scout` agent files, the six skills (`lab`,
   `lab-resume`, `lab-review`, `lab-status`, `lab-retro`, `lab-doctor`) and the six
   templates with their renderer, `lib/templates.mjs`.
+- Gate logic: `lib/gate.mjs`, the gate's verdict as a pure function (PASS,
+  PASS-WITH-WARNINGS, FAIL, NO-RECEIPT; observe and enforce modes), and the text of the
+  gate comment.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
