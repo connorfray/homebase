@@ -153,4 +153,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
   lists on the base and on the head; fewer tests or more skips fail.
 - The Dependencies lockfile check (`lib/deps.mjs`): on any lockfile change, every
   package must resolve to the npm registry under its own name and version.
+- The static D1 migrations check (`lib/migrations.mjs`): old migrations unchanged,
+  numbers without gaps or repeats, and `-- lab: destructive-ok <reason>` on a DROP, a
+  RENAME or a DELETE without WHERE.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.

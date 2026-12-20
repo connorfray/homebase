@@ -14,8 +14,9 @@ import { isLockfile, lockfileProblems } from './deps.mjs';
 import { parseDiff } from './diff.mjs';
 import { findItems, judge } from './diffguard.mjs';
 import { decidedRules } from './gate.mjs';
-import { diffText, git, laneInputs, status, treeOf } from './git.mjs';
+import { diffText, git, laneInputs, listFiles, mergeBase, showFile, status, treeOf } from './git.mjs';
 import { computeLane, laneRank, maxLane } from './lanes.mjs';
+import { isMigration, migrationProblems } from './migrations.mjs';
 import { runRatchet } from './ratchet.mjs';
 import { isEslint, newProblems, readBaseline, runEslint } from './redbase.mjs';
 import { scanDiff } from './secrets.mjs';
@@ -166,6 +167,17 @@ export function runChecks({ root, state, lanes, project }) {
   const locks = inputs.files.map((file) => file.path).filter((path) => isLockfile(path) && existsSync(join(root, path)));
   if (locks.length > 0) {
     builtin('dependencies', 'lab check dependencies', locks.flatMap((path) => lockfileProblems(readFileSync(join(root, path), 'utf8'), path)));
+  }
+
+  // Any change to a D1 migration: old files unchanged, numbers in order, destructive
+  // statements marked. Applying them locally is the mapped `migrations` command.
+  if (inputs.files.some((file) => isMigration(file.path))) {
+    builtin('migrations-static', 'lab check migrations', migrationProblems({
+      changed: inputs.files,
+      baseFiles: listFiles(root, mergeBase(root, state.base, 'HEAD')),
+      headFiles: listFiles(root, 'HEAD'),
+      read: (path) => showFile(root, 'HEAD', path),
+    }));
   }
 
   for (const name of LANE_COMMANDS[lane]) {
