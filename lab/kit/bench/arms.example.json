@@ -1,0 +1,16 @@
+[
+  {
+    "id": "4",
+    "prompt": "<the prompt for this arm: Connor writes it, and it stays the same for every case>",
+    "maxTurns": 40,
+    "maxBudgetUsd": 2,
+    "permissionMode": "acceptEdits"
+  },
+  {
+    "id": "5",
+    "prompt": "<the prompt for this arm>",
+    "maxTurns": 60,
+    "maxBudgetUsd": 4,
+    "permissionMode": "acceptEdits"
+  }
+]

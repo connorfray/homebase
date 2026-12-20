@@ -202,6 +202,8 @@ tag `lab-kit-v0.1.0` on main.
 - Biome's JSON is counted per file and rule like ESLint's, so a project on Biome gets
   the lint baseline too.
 - `rulesets/lab-main.json`: the ruleset with both required checks, for import by hand.
+- `lab bench run`: starts the review bench's trials under a spend limit, on the bench's
+  own API key, and marks a trial valid only when a lab hook fired in it.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
 
 ### Not in 0.1.0
@@ -215,8 +217,8 @@ request that came nearest to it.
   of the protocol is where they are first tried.
 - **Lint:** ESLint and Biome are counted against the baseline. Any other linter passes
   or fails on its exit code.
-- **Bench:** the runner that starts trials, and the build bench. Labels, scoring,
-  comparison and the plan are built.
+- **Bench:** the build bench, and an arm's model and effort. The review bench's runner
+  is built and has never started a real trial.
 - **Live metrics** and the ledger of section 14, the auditor, and the homebase-lab Worker
   (lessons, outside reviews) are later stages, outside the kit.
 - **`rulesets/lab-main.json`** is what `setup --enforce` sends, not yet a download from a

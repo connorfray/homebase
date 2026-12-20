@@ -78,6 +78,13 @@ export function summarize(cases, trials) {
     const c = byId.get(trial.caseId);
     if (!c) throw new Error(`a trial names an unknown case: ${trial.caseId}`);
     const arm = (arms[trial.arm] ??= { trials: 0, plantedTrials: 0, catches: 0, falsePositives: 0, costUsd: 0 });
+    // A trial the runner marked invalid (an error, no hooks, no findings list) is paid
+    // for and counted, and scores nothing either way.
+    if (trial.valid === false) {
+      arm.invalid = (arm.invalid ?? 0) + 1;
+      arm.costUsd += Number(trial.costUsd) || 0;
+      continue;
+    }
     const score = scoreTrial(c, trial.findings);
     arm.trials += 1;
     arm.falsePositives += score.falsePositives;
@@ -140,11 +147,113 @@ export function trialEnv(env, benchKey) {
   return { ...env, ANTHROPIC_API_KEY: benchKey };
 }
 
+// Why a set of arms cannot be run: a list of reasons. Empty means it can.
+//   arms  [{id, prompt, maxTurns, maxBudgetUsd, permissionMode}], written by Connor: the
+//         harness invents no arm and no prompt
+export function armProblems(arms) {
+  if (!Array.isArray(arms) || arms.length === 0) return ['there are no arms'];
+  const problems = [];
+  const seen = new Set();
+  for (const arm of arms) {
+    const id = typeof arm?.id === 'string' && arm.id !== '' ? arm.id : null;
+    if (id === null) {
+      problems.push('an arm has no id');
+      continue;
+    }
+    if (seen.has(id)) problems.push(`arm ${id}: the id is used twice`);
+    seen.add(id);
+    if (typeof arm.prompt !== 'string' || arm.prompt.trim() === '') problems.push(`arm ${id}: no prompt`);
+    try {
+      claudeArgs({ prompt: 'x', maxTurns: arm.maxTurns, maxBudgetUsd: arm.maxBudgetUsd, permissionMode: arm.permissionMode });
+    } catch (error) {
+      problems.push(`arm ${id}: ${error.message}`);
+    }
+  }
+  return problems;
+}
+
+// The most a run can cost: every trial at its arm's own --max-budget-usd.
+export const worstCaseUsd = ({ cases, arms, trials }) => Math.round(cases.length * trials * arms.reduce((sum, arm) => sum + arm.maxBudgetUsd, 0) * 100) / 100;
+
+// The findings in a trial's answer: the last JSON object in the text that has a
+// `findings` list, as a review report does. Null when there is none.
+export function parseFindings(text) {
+  const source = String(text ?? '');
+  for (let start = source.lastIndexOf('{'); start >= 0; start = source.lastIndexOf('{', start - 1)) {
+    for (let end = source.lastIndexOf('}'); end > start; end = source.lastIndexOf('}', end - 1)) {
+      try {
+        const value = JSON.parse(source.slice(start, end + 1));
+        if (Array.isArray(value?.findings)) return value.findings;
+      } catch {
+        // not JSON from here to there
+      }
+    }
+    if (start === 0) break;
+  }
+  return null;
+}
+
+// Runs one trial: `claude -p` in the case's snapshot folder. Returns the trial record
+// {arm, caseId, trial, valid, why?, findings, costUsd, cliVersion?}.
+//   spawn       (args, {cwd, env}) => {status, stdout}
+//   readCanary  (cwd) => the lab's canaries in that folder: [{event, sessionId, cliVersion}]
+// A trial is valid only when the run did not error, its answer holds a findings list,
+// and a lab hook fired in that very session: a trial without the lab's hooks measures
+// nothing about the lab.
+export function runTrial({ arm, caseId, trial, cwd, env, spawn, readCanary }) {
+  const record = { arm: arm.id, caseId, trial, valid: false, findings: [], costUsd: 0 };
+  const run = spawn(claudeArgs(arm), { cwd, env });
+  let output;
+  try {
+    output = JSON.parse(run.stdout);
+  } catch {
+    return { ...record, why: `the run printed no JSON (exit ${run.status})` };
+  }
+  record.costUsd = Number(output.total_cost_usd) || 0;
+  if (output.is_error === true || run.status !== 0) return { ...record, why: `the run ended in an error (exit ${run.status})` };
+  let canaries = [];
+  try {
+    canaries = readCanary(cwd);
+  } catch {
+    // none
+  }
+  const canary = canaries.find((c) => c.event === 'PreToolUse' && c.sessionId === output.session_id);
+  if (!canary) return { ...record, why: 'no lab hook fired in this session: the snapshot has no kit, or hooks were off' };
+  record.cliVersion = canary.cliVersion;
+  const findings = parseFindings(output.result);
+  if (findings === null) return { ...record, why: 'the answer holds no findings list' };
+  return { ...record, valid: true, findings };
+}
+
+// Runs every case in every arm, `trials` times, one run at a time with a pause between.
+//   snapshotOf  (caseId) => the folder of that case's one-commit snapshot
+//   onTrial     called with each trial record as it finishes, so a stopped run keeps
+//               what it has
+// Returns the trial records.
+export async function runBench({ cases, arms, trials, snapshotOf, env, benchKey, spawn, readCanary, sleep, cooldownMs = 30_000, onTrial = () => {} }) {
+  const trialEnvironment = trialEnv(env, benchKey);
+  const records = [];
+  let first = true;
+  for (let trial = 1; trial <= trials; trial += 1) {
+    for (const c of cases) {
+      for (const arm of arms) {
+        // Arms cool down between runs, so one arm's rate limit does not colour the next.
+        if (!first) await sleep(cooldownMs);
+        first = false;
+        const record = runTrial({ arm, caseId: c.id, trial, cwd: snapshotOf(c.id), env: trialEnvironment, spawn, readCanary });
+        records.push(record);
+        onTrial(record);
+      }
+    }
+  }
+  return records;
+}
+
 export function summaryLines(summary) {
   return Object.entries(summary)
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([name, arm]) => {
       const rate = arm.catchRate === null ? 'no planted trials' : `${arm.catches} of ${arm.plantedTrials} planted trials caught (${Math.round(arm.catchRate * 100)}%)`;
-      return `Arm ${name}: ${rate}; ${arm.falsePositives} false positives on decoys; $${arm.costUsd.toFixed(2)}`;
+      return `Arm ${name}: ${rate}; ${arm.falsePositives} false positives on decoys; $${arm.costUsd.toFixed(2)}${arm.invalid ? `; ${arm.invalid} invalid trials, not scored` : ''}`;
     });
 }

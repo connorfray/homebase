@@ -16,7 +16,7 @@ import { isCountable, recordRed, runLint, writeBaseline } from '../lib/redbase.m
 import { applyChecks, runChecks, runRepro } from '../lib/checks.mjs';
 import { doctorCi, notebookLint, runCiChecks } from '../lib/ci.mjs';
 import { deployProblems, runDeploy } from '../lib/deploy.mjs';
-import { caseProblems, compareArms, labelHash, planLines, summarize, summaryLines } from '../lib/bench.mjs';
+import { armProblems, caseProblems, compareArms, labelHash, planLines, runBench, summarize, summaryLines, worstCaseUsd } from '../lib/bench.mjs';
 import { canaryReport, doctorLines, githubChecks, githubDoctorApi, runDoctor } from '../lib/doctor.mjs';
 import { readReviewGuide, reviewGuide } from '../lib/docx.mjs';
 import { applyDecisions, checkFinding, confirmFinding, describe, loadFindings } from '../lib/findings.mjs';
@@ -35,7 +35,7 @@ import { retroLines } from '../lib/retro.mjs';
 import { raiseLane, readHandoff, writeHandoff, writeScoutBrief } from '../lib/small-steps.mjs';
 import { downloadBytes, extractTarGz, installGitleaks } from '../lib/tools.mjs';
 import { beginChange, pendingTask, startProblems } from '../lib/start.mjs';
-import { readState, updateState } from '../lib/state.mjs';
+import { readCanaries, readState, updateState } from '../lib/state.mjs';
 
 const KIT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -402,10 +402,11 @@ function baseline() {
 // lab bench plan <cases.json> --arms 4,5 --trials 3 --cost 0.40
 // lab bench score <cases.json> <trials.json> [--compare 4,5]
 // The parts of lab-bench that need no model: nothing here starts a run or spends money.
-function bench(args) {
-  const { flags, positionals } = parseArgs(args, ['arms', 'trials', 'cost', 'compare']);
+async function bench(args) {
+  const { flags, positionals } = parseArgs(args, ['arms', 'trials', 'cost', 'compare', 'snapshots', 'out', 'spend-limit', 'cooldown']);
   const [action, casesFile, trialsFile] = positionals;
-  if (!['plan', 'score'].includes(action) || !casesFile) throw new UsageError('use `lab bench plan <cases.json> --arms <a,b> --trials <n> --cost <usd>` or `lab bench score <cases.json> <trials.json> [--compare <a,b>]`');
+  if (action === 'run') return benchRun(flags, positionals.slice(1));
+  if (!['plan', 'score'].includes(action) || !casesFile) throw new UsageError('use `lab bench plan <cases.json> --arms <a,b> --trials <n> --cost <usd>`, `lab bench score <cases.json> <trials.json> [--compare <a,b>]` or `lab bench run <cases.json> <arms.json> --trials <n> --snapshots <folder> --out <trials.json> --spend-limit <usd>`');
   const cases = readJson(casesFile);
   const problems = caseProblems(cases);
   if (problems.length > 0) {
@@ -432,6 +433,51 @@ function bench(args) {
     console.log(`Cases only arm ${b} caught: ${diff.onlyB.join(', ') || 'none'}`);
     console.log(`Cases both caught: ${diff.both.length}. A gap smaller than the spread between two runs of one arm is not a difference.`);
   }
+  return 0;
+}
+
+// lab bench run <cases.json> <arms.json> --trials <n> --snapshots <folder> --out <file>
+//   --spend-limit <usd> [--cooldown <seconds>]
+// Starts the trials: `claude -p` for each case in each arm. It spends money from the
+// bench's own API key (LAB_BENCH_API_KEY), so Connor runs it, in a plain PowerShell
+// window, and it refuses unless the worst case fits under the limit he names.
+async function benchRun(flags, [casesFile, armsFile]) {
+  if (!casesFile || !armsFile) throw new UsageError('run needs the cases file and the arms file');
+  const refuse = (...lines) => {
+    for (const line of lines) console.log(line);
+    return 1;
+  };
+  if (process.env.CLAUDECODE === '1') return refuse('This is a Claude Code shell. The bench starts its own `claude` processes: run it in a plain PowerShell window.');
+  const [cases, arms] = [readJson(casesFile), readJson(armsFile)];
+  const problems = [...caseProblems(cases), ...armProblems(arms)];
+  if (problems.length > 0) return refuse('The bench cannot run:', ...problems.map((problem) => `- ${problem}`));
+  const trials = Number(flags.trials);
+  const limit = Number(flags['spend-limit']);
+  if (!Number.isInteger(trials) || trials < 1 || !(limit > 0) || !flags.snapshots || !flags.out) throw new UsageError('run needs --trials, --snapshots, --out and --spend-limit');
+  const key = process.env.LAB_BENCH_API_KEY ?? '';
+  if (key === '') return refuse('Set LAB_BENCH_API_KEY to the API key of the bench\'s own Claude Console workspace, for this window only.');
+  const worst = worstCaseUsd({ cases, arms, trials });
+  console.log(`Label hash: ${labelHash(cases)}`);
+  console.log(`${cases.length} cases x ${arms.length} arms x ${trials} trials = ${cases.length * arms.length * trials} runs, at most $${worst.toFixed(2)}.`);
+  if (worst > limit) return refuse(`That is over the limit of $${limit.toFixed(2)} you gave. Nothing was started.`);
+  const snapshotOf = (id) => join(flags.snapshots, id);
+  const missing = cases.filter((c) => !existsSync(join(snapshotOf(c.id), '.lab', 'lock.json'))).map((c) => c.id);
+  if (missing.length > 0) return refuse(`These cases have no snapshot folder with the kit in it under ${flags.snapshots}: ${missing.join(', ')}. Nothing was started.`);
+  const done = [];
+  const cooldownMs = (flags.cooldown === undefined ? 30 : Number(flags.cooldown)) * 1000;
+  await runBench({
+    cases, arms, trials, snapshotOf, env: process.env, benchKey: key, cooldownMs,
+    spawn: (argv, { cwd, env }) => spawnSync('claude', argv, { cwd, env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 60 * 60 * 1000, stdio: ['ignore', 'pipe', 'pipe'] }),
+    readCanary: (cwd) => readCanaries(cwd),
+    sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+    onTrial: (record) => {
+      // Written after every trial, so a stopped run keeps what it has paid for.
+      done.push(record);
+      writeFileSync(flags.out, `${JSON.stringify(done, null, 2)}\n`);
+      console.log(`arm ${record.arm}, ${record.caseId}, trial ${record.trial}: ${record.valid ? `${record.findings.length} findings` : `INVALID (${record.why})`}, $${record.costUsd.toFixed(2)}`);
+    },
+  });
+  console.log(`Trials written to ${flags.out}. Score them with: npm run lab -- bench score ${casesFile} ${flags.out}`);
   return 0;
 }
 

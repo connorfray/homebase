@@ -21,11 +21,38 @@ The parts that need no model, in `files/.lab/lib/bench.mjs`:
   `--permission-mode`, never `--bare`, and the bench's own API key set for that process
   only.
 
-## What is not built
+## The runner
 
-Nothing here starts a trial. Running the arms, asserting the hook canary in each trial,
-recording the CLI version, cooling down between runs and the build bench are still to
-come. They spend money from the bench's API key, so they wait for Connor.
+`lab bench run` starts the trials: `claude -p` for each case in each arm, one at a time,
+in the case's snapshot folder, with a pause between runs. Each trial's record is written
+to the output file as it finishes.
+
+A trial is **valid** only when the run did not error, a lab hook fired in that very
+session (the canary; its CLI version is recorded), and the answer holds a findings list.
+An invalid trial is paid for and counted, and scores nothing.
+
+It **spends money**, so it is for Connor to run, in a plain PowerShell window:
+
+- it refuses inside a Claude Code session;
+- it needs `LAB_BENCH_API_KEY`, the key of the bench's own Claude Console workspace, and
+  sets it for its own `claude` processes only;
+- it prints the number of runs and the most they can cost, and refuses unless that fits
+  under `--spend-limit`;
+- it refuses a case whose snapshot folder has no kit in it.
+
+The workspace's own **Monthly spend limit** is still the hard stop: `--max-budget-usd`
+stops only at an estimate.
+
+The harness invents no arm. `arms.example.json` shows the shape of the arms file: Connor
+writes each arm's prompt and limits.
+
+## What is not built, and what was never run
+
+- **The runner has never started a real trial.** It is tested with a stand-in for
+  `claude`. The fields it reads from the real output (`result`, `is_error`, `session_id`,
+  `total_cost_usd`) are the ones the research notes name.
+- An arm cannot yet set its model or effort, which arms 7 and 8 of section 14 need.
+- The build bench (task specs with hidden acceptance tests) is not built.
 
 ## Files
 
@@ -40,4 +67,5 @@ is the list from a review report.
 ```
 npm run lab -- bench plan <cases.json> --arms 4,5 --trials 3 --cost 0.40
 npm run lab -- bench score <cases.json> <trials.json> --compare 4,5
+npm run lab -- bench run <cases.json> <arms.json> --trials 3 --snapshots <folder> --out <trials.json> --spend-limit 25
 ```
