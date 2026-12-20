@@ -90,7 +90,10 @@ export function confirmFinding({ root, branch, id, override, headTree, run }) {
   if (finding.reviewed_tree !== headTree) throw new Error(`${id} was found on another tree: confirm it before changing the code, or let round 2 re-check it`);
   const repro = reproOf(finding, override);
   const result = run(repro);
-  if (result.exit !== 0 && result.assertion) finding.status = 'confirmed';
+  // A Vitest repro the builder wrote confirms only when it also ran a cited line: an
+  // assertion can fail about something the finding never claimed. A miss is INCONCLUSIVE.
+  const missed = !repro.own && /^npx vitest run\b/.test(repro.command) && result.covers !== true;
+  if (result.exit !== 0 && result.assertion && !missed) finding.status = 'confirmed';
   // Only the finding's own repro, run as written, can refute it by passing.
   else if (result.exit === 0 && repro.own) finding.status = 'refuted';
   else finding.status = 'inconclusive';

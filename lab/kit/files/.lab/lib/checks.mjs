@@ -194,8 +194,48 @@ export function runRepro(root, repro, finding) {
     });
     return { exit: result.status ?? 1, assertion: cited };
   }
-  const { check } = runOnce(root, 'unit', repro.command, 'repro');
-  return { exit: check.exit, assertion: check.failKind === 'assertion' };
+  // A repro the builder wrote must also run a line the finding cites: a test can fail an
+  // assertion about something else entirely. Coverage is measured for the cited file.
+  const measured = finding && repro.own === false && /^npx vitest run\b/.test(repro.command);
+  if (measured) rmSync(join(root, COVERAGE_DIR), { recursive: true, force: true });
+  const { check } = runOnce(root, 'unit', measured ? `${repro.command}${coverageFlags(finding.file)}` : repro.command, 'repro');
+  const result = { exit: check.exit, assertion: check.failKind === 'assertion' };
+  if (!measured) return result;
+  let covers = null;
+  try {
+    covers = coversLines(readFileSync(join(root, COVERAGE_DIR, 'coverage-final.json'), 'utf8'), finding.file, finding.line_start, finding.line_end, root);
+  } catch {
+    // no coverage report: it stays null, which does not confirm
+  }
+  return { ...result, covers };
+}
+
+// Where a measured repro leaves its coverage report.
+export const COVERAGE_DIR = '.lab/tmp/coverage';
+// The Vitest flags of section 9. Istanbul, because Worker tests have no V8 coverage;
+// reportOnFailure, because a repro fails on purpose and Vitest writes no coverage for a
+// failing run without it.
+export const coverageFlags = (file) =>
+  ` --coverage.enabled --coverage.provider=istanbul --coverage.reporter=json --coverage.include="${file}" --coverage.reportsDirectory=${COVERAGE_DIR} --coverage.reportOnFailure`;
+
+// True when an Istanbul coverage-final.json shows that a statement of `file` on one of
+// the lines start..end ran at least once.
+//   root  the repository folder: the report names files by their full path, and the
+//         finding by its path in the repository
+export function coversLines(json, file, start, end, root) {
+  const report = JSON.parse(json);
+  const slashed = (text) => String(text).replaceAll('\\', '/');
+  const wanted = slashed(file);
+  const prefix = `${slashed(root).replace(/\/+$/, '')}/`;
+  for (const [path, entry] of Object.entries(report)) {
+    const seen = slashed(entry?.path ?? path);
+    // Windows paths compare without regard to case (a drive letter may be c: or C:).
+    if (seen.slice(0, prefix.length).toLowerCase() !== prefix.toLowerCase() || seen.slice(prefix.length) !== wanted) continue;
+    for (const [id, where] of Object.entries(entry.statementMap ?? {})) {
+      if ((entry.s?.[id] ?? 0) > 0 && where.start.line <= end && where.end.line >= start) return true;
+    }
+  }
+  return false;
 }
 
 // Runs one mapped command. A failed test command reruns once on the same tree: a pass

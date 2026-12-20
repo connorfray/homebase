@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { REPRO_CONFIG, REPRO_CONFIG_PATH, runRepro } from '../files/.lab/lib/checks.mjs';
+import { coverageFlags, coversLines, REPRO_CONFIG, REPRO_CONFIG_PATH, runRepro } from '../files/.lab/lib/checks.mjs';
 import { reproOf } from '../files/.lab/lib/findings.mjs';
 import { makeRepo } from './helpers.mjs';
 
@@ -68,10 +68,47 @@ test('running a reviewer\'s repro writes the test and the config it needs', (t) 
   assert.equal(readFileSync(path.join(repo.root, REPRO_CONFIG_PATH), 'utf8'), REPRO_CONFIG);
   // lab-repro/ is gitignored, so none of this dirties the tree.
   assert.equal(repo.git('status', '--porcelain'), '');
+  // A reviewer's own repro is not measured for coverage: only a builder's is.
+  assert.doesNotMatch(call, /--coverage/);
   // A repro that is a plain command writes nothing.
   const other = makeRepo(t);
   other.write('.gitignore', '.lab/tmp/\n');
   other.commit('base');
   runRepro(other.root, { command: 'npx vitest run src/cart.test.ts' }, null);
   assert.equal(existsSync(path.join(other.root, 'lab-repro')), false);
+
+  // A builder's own Vitest repro is run with the coverage flags of section 9, for the
+  // cited file. The stand-in writes no coverage report, so nothing is shown covered.
+  const cited = { id: 'R1-1-2', file: 'src/cart.ts', line_start: 3, line_end: 4 };
+  const measured = runRepro(other.root, { command: 'npx vitest run src/cart.test.ts -t total', own: false }, cited);
+  assert.deepEqual(measured, { exit: 1, assertion: true, covers: null });
+  const last = readFileSync(process.env.FAKE_NPX_LOG, 'utf8').trim().split('\n').at(-1);
+  for (const flag of ['--coverage.enabled', '--coverage.provider=istanbul', '--coverage.reporter=json', '--coverage.include=src/cart.ts', '--coverage.reportsDirectory=.lab/tmp/coverage', '--coverage.reportOnFailure']) assert.ok(last.includes(flag), `${flag} in: ${last}`);
+  assert.equal(coverageFlags('a b.ts').includes('--coverage.include="a b.ts"'), true);
+});
+
+test('coversLines: a statement on a cited line must have run', () => {
+  // Shaped as Istanbul's coverage-final.json, read from Vitest 5.1.2 on Windows.
+  const report = (s) => JSON.stringify({
+    'C:\\repo\\packages\\core\\src\\index.ts': {
+      path: 'C:\\repo\\packages\\core\\src\\index.ts',
+      statementMap: { 0: { start: { line: 1, column: 0 }, end: { line: 1, column: 80 } }, 1: { start: { line: 4, column: 2 }, end: { line: 6, column: 3 } } },
+      s,
+    },
+  });
+  const file = 'packages/core/src/index.ts';
+  // The drive letter in another case than the report's: Windows paths do not care.
+  const ROOT = 'c:\\repo';
+  assert.equal(coversLines(report({ 0: 1, 1: 0 }), file, 1, 1, ROOT), true);
+  assert.equal(coversLines(report({ 0: 1, 1: 0 }), file, 4, 4, ROOT), false, 'the statement on line 4 never ran');
+  assert.equal(coversLines(report({ 0: 0, 1: 3 }), file, 5, 5, ROOT), true, 'line 5 is inside a statement that ran');
+  assert.equal(coversLines(report({ 0: 0, 1: 3 }), file, 2, 3, ROOT), false, 'no statement is on lines 2 to 3');
+  assert.equal(coversLines(report({ 0: 0, 1: 3 }), file, 2, 4, ROOT), true, 'a range that reaches a statement that ran');
+  assert.equal(coversLines(report({ 0: 1, 1: 1 }), 'src/index.ts', 1, 1, ROOT), false, 'another file with the same ending');
+  assert.equal(coversLines(report({ 0: 1, 1: 1 }), 'packages\\core\\src\\index.ts', 1, 1, ROOT), true, 'a Windows-style cited path');
+  assert.equal(coversLines(report({ 0: 1, 1: 1 }), file, 1, 1, 'C:/repo/'), true, 'the root with forward slashes and a trailing one');
+  assert.equal(coversLines(report({ 0: 1, 1: 1 }), file, 1, 1, 'C:\\other'), false, 'a file outside the repository');
+  assert.equal(coversLines(report({ 0: 1, 1: 1 }), 'core/src/index.ts', 1, 1, 'C:\\repo\\packages'), true, 'the path is taken from the root given');
+  assert.equal(coversLines('{}', file, 1, 1, ROOT), false);
+  assert.throws(() => coversLines('not json', file, 1, 1, ROOT), SyntaxError);
 });

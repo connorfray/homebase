@@ -137,7 +137,7 @@ function packageJsonProblem(before, after, release) {
     if (now.devDependencies?.[dep] !== undefined && now.devDependencies[dep] !== version && now.devDependencies[dep] !== was.devDependencies?.[dep]) return `${dep} is not the release's pinned ${version}`;
   }
   const coverage = now.devDependencies?.['@vitest/coverage-istanbul'];
-  if (coverage !== undefined && coverage !== was.devDependencies?.['@vitest/coverage-istanbul'] && coverage !== now.devDependencies?.vitest) return '@vitest/coverage-istanbul is not at the project\'s Vitest version';
+  if (coverage !== undefined && coverage !== was.devDependencies?.['@vitest/coverage-istanbul'] && coverage !== (now.devDependencies?.vitest ?? now.dependencies?.vitest)) return '@vitest/coverage-istanbul is not at the project\'s Vitest version';
   // With the kit's own keys taken out, nothing else may differ.
   const strip = (pkg) => {
     const copy = JSON.parse(JSON.stringify(pkg));

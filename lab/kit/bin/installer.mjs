@@ -21,6 +21,8 @@ import { kitDrift, MIN_CLAUDE_CODE } from '../files/.lab/lib/start.mjs';
 export const KIT = dirname(dirname(fileURLToPath(import.meta.url)));
 // The release's own pins. dependency-cruiser 18.9.1 is the version section 5 was tested on.
 export const DEV_DEPENDENCIES = { 'dependency-cruiser': '18.9.1' };
+// Added at the project's own Vitest version, so it is not a pin of the release.
+export const COVERAGE_PACKAGE = '@vitest/coverage-istanbul';
 // Where each merge file goes, and how it is merged in.
 const MERGES = Object.entries(MERGE_TARGETS).map(([target, m]) => ({ target, ...m }));
 // package.json scripts the installer proposes as lab commands, when the project has them.
@@ -148,6 +150,10 @@ export function writeKit({ project, kit = KIT, kitCommit, now = new Date(), fres
   if (packageJson !== null) {
     packageJson.scripts = { ...packageJson.scripts, lab: 'node .lab/bin/lab.mjs' };
     packageJson.devDependencies = { ...packageJson.devDependencies, ...release.devDependencies };
+    // The coverage package a builder's repro is measured with, at the project's own
+    // Vitest version: the two must match exactly.
+    const vitest = packageJson.devDependencies.vitest ?? packageJson.dependencies?.vitest;
+    if (typeof vitest === 'string') packageJson.devDependencies[COVERAGE_PACKAGE] = vitest;
     write('package.json', `${JSON.stringify(packageJson, null, 2)}\n`);
     result.merged.push('package.json');
   }
@@ -234,6 +240,10 @@ export function removeKit({ project, kit = KIT }) {
     const pkg = JSON.parse(text);
     if (pkg.scripts?.lab === 'node .lab/bin/lab.mjs') delete pkg.scripts.lab;
     for (const [name, version] of Object.entries(DEV_DEPENDENCIES)) if (pkg.devDependencies?.[name] === version) delete pkg.devDependencies[name];
+    // The coverage package is taken out when it is still at the Vitest version the
+    // installer gave it.
+    const vitest = pkg.devDependencies?.vitest ?? pkg.dependencies?.vitest;
+    if (vitest !== undefined && pkg.devDependencies?.[COVERAGE_PACKAGE] === vitest) delete pkg.devDependencies[COVERAGE_PACKAGE];
     return `${JSON.stringify(pkg, null, 2)}\n`;
   });
   return { removed, unmerged };

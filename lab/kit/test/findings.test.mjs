@@ -118,8 +118,13 @@ test('confirm: a crash is INCONCLUSIVE, and only the finding\'s own repro can re
   // The lead's own repro passing proves nothing about the finding.
   const lead = { ...args, id: 'R1-1-3', headTree: tree, override: 'npx vitest run src/cart.test.ts -t total' };
   assert.equal(confirmFinding({ ...lead, run: PASSES }), 'inconclusive');
-  // It can still confirm it.
-  assert.equal(confirmFinding({ ...lead, run: FAILS }), 'confirmed');
+  // An assertion that fails without running a cited line proves nothing either: the
+  // test may be about something else. A miss, or no coverage report, is INCONCLUSIVE.
+  assert.equal(confirmFinding({ ...lead, run: () => ({ exit: 1, assertion: true, covers: false }) }), 'inconclusive');
+  assert.equal(confirmFinding({ ...lead, run: () => ({ exit: 1, assertion: true, covers: null }) }), 'inconclusive');
+  assert.equal(confirmFinding({ ...lead, run: FAILS }), 'inconclusive');
+  // It confirms when the assertion fails and a cited line ran.
+  assert.equal(confirmFinding({ ...lead, run: () => ({ exit: 1, assertion: true, covers: true }) }), 'confirmed');
   assert.deepEqual([at('R1-1-3').repro.kind, at('R1-1-3').repro.command], ['command', 'npx vitest run src/cart.test.ts -t total']);
   assert.throws(() => confirmFinding({ ...args, id: 'R1-1-1', headTree: tree, override: 'node evil.js', run: FAILS }), /a repro must be/);
   assert.throws(() => confirmFinding({ ...args, id: 'R9-9-9', headTree: tree, run: FAILS }), /there is no finding R9-9-9/);

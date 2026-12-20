@@ -108,7 +108,8 @@ test('writeKit copies, merges and seeds, and the lock matches what is on disk', 
   const pkg = readJson(at('package.json'));
   assert.equal(pkg.scripts.lab, 'node .lab/bin/lab.mjs');
   assert.deepEqual(pkg.scripts.test, 'vitest');
-  assert.deepEqual(pkg.devDependencies, { vitest: '5.1.2', '@playwright/test': '1.60.0', 'dependency-cruiser': '18.9.1' });
+  // The release's pin, and the coverage package at the project's own Vitest version.
+  assert.deepEqual(pkg.devDependencies, { vitest: '5.1.2', '@playwright/test': '1.60.0', 'dependency-cruiser': '18.9.1', '@vitest/coverage-istanbul': '5.1.2' });
 });
 
 test('writing the kit again changes nothing, and seeded files stay the project\'s own', (t) => {

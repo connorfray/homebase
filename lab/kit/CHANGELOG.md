@@ -194,6 +194,9 @@ tag `lab-kit-v0.1.0` on main.
   of the kit.
 - Escalation by red CI heads: two red `lab-checks` heads in a row add one review seat,
   which is how a quick change comes to have one.
+- A builder-written Vitest repro confirms a finding only when it also ran a cited line,
+  measured with Istanbul coverage. The installer adds the coverage package at the
+  project's Vitest version.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
 
 ### Not in 0.1.0
@@ -205,8 +208,6 @@ request that came nearest to it.
   review seats, the receipt and `lab pr` against GitHub, `lab-checks` and `lab-gate` on a
   runner, `setup` (rulesets), `install-managed`, and the cloud path of `lab tools`. Stage 1
   of the protocol is where they are first tried.
-- **Repro coverage:** a builder-written repro should also cover a cited line (the Istanbul
-  coverage flags of section 9), and the installer should add the coverage package.
 - **Installer:** the prompt at which Connor accepts or edits each proposed command. The
   installer writes its proposals to `.lab/project.json` and says to check them.
 - **Lint:** only ESLint's JSON is counted. Biome, which the pilot app uses, needs its own
