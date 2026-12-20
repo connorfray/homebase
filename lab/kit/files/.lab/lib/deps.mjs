@@ -3,6 +3,10 @@
 // `resolved` URL must be the entry's own: an edited lockfile can otherwise point one
 // package at another package's tarball, or at another host.
 
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+
 const REGISTRY = 'https://registry.npmjs.org/';
 
 // The package name of a lockfile entry: its `name` when it has one (an alias), or else
@@ -60,3 +64,55 @@ export function lockfileProblems(text, file = 'package-lock.json') {
 }
 
 export const isLockfile = (path) => /(^|\/)package-lock\.json$/.test(path);
+
+// The two npm audits of section 5. Both need the network and an installed tree, so they
+// run only where node_modules is there.
+export const AUDIT = 'npm audit --omit=dev --audit-level=high --json';
+export const SIGNATURES = 'npm audit signatures --json';
+const TIMEOUT_MS = 5 * 60 * 1000;
+const shellExec = (command, cwd) => spawnSync(command, { cwd, shell: true, encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+
+// Reads `npm audit --json` (npm 11): how many high and critical advisories. Null when
+// the output is not an audit report.
+export function auditCounts(json) {
+  try {
+    const counts = JSON.parse(json)?.metadata?.vulnerabilities;
+    if (!Number.isInteger(counts?.high) || !Number.isInteger(counts?.critical)) return null;
+    return { high: counts.high, critical: counts.critical };
+  } catch {
+    return null;
+  }
+}
+
+// Reads `npm audit signatures --json` (npm 11): the packages with an invalid or a missing
+// registry signature, as names. Null when the output is not that report.
+export function signatureFaults(json) {
+  try {
+    const report = JSON.parse(json);
+    if (!Array.isArray(report?.invalid) || !Array.isArray(report?.missing)) return null;
+    const name = (entry) => (typeof entry === 'string' ? entry : `${entry?.name ?? '?'}@${entry?.version ?? '?'}`);
+    return { invalid: report.invalid.map(name), missing: report.missing.map(name) };
+  } catch {
+    return null;
+  }
+}
+
+// Runs both audits. Returns {ran, warnings, problems}.
+//   An advisory warns and does not block: a new advisory against an old dependency must
+//   not stop an unrelated change. A package whose signature is invalid or missing blocks.
+//   An audit that could not run (no network, say) warns.
+export function runAudits({ root, exec = shellExec }) {
+  if (!existsSync(join(root, 'package-lock.json')) || !existsSync(join(root, 'node_modules'))) return { ran: false, warnings: [], problems: [] };
+  const warnings = [];
+  const problems = [];
+  const counts = auditCounts(exec(AUDIT, root).stdout ?? '');
+  if (counts === null) warnings.push('`npm audit` gave no report: the advisories were not checked');
+  else if (counts.high + counts.critical > 0) warnings.push(`npm audit: ${counts.critical} critical and ${counts.high} high advisories against production dependencies`);
+  const faults = signatureFaults(exec(SIGNATURES, root).stdout ?? '');
+  if (faults === null) warnings.push('`npm audit signatures` gave no report: the signatures were not checked');
+  else {
+    if (faults.invalid.length > 0) problems.push(`invalid registry signature: ${faults.invalid.slice(0, 5).join(', ')}`);
+    if (faults.missing.length > 0) problems.push(`missing registry signature: ${faults.missing.slice(0, 5).join(', ')}`);
+  }
+  return { ran: true, warnings, problems };
+}

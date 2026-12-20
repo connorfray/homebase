@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { runChecks } from '../files/.lab/lib/checks.mjs';
-import { entryName, expectedUrl, isLockfile, lockfileProblems } from '../files/.lab/lib/deps.mjs';
+import { AUDIT, auditCounts, entryName, expectedUrl, isLockfile, lockfileProblems, runAudits, SIGNATURES, signatureFaults } from '../files/.lab/lib/deps.mjs';
 import { makeRepo } from './helpers.mjs';
 
 const lanes = JSON.parse(readFileSync(new URL('../files/.lab/lanes.json', import.meta.url), 'utf8'));
@@ -79,6 +79,42 @@ test('a lockfile that cannot be read as version 2 or 3 fails', () => {
   assert.deepEqual(lockfileProblems('{ not json', 'apps/web/package-lock.json'), ['apps/web/package-lock.json is not JSON']);
   assert.match(lockfileProblems('{"lockfileVersion": 1, "dependencies": {}}')[0], /has no "packages" map: lockfile version 2 or 3 is needed/);
   assert.match(lockfileProblems('null')[0], /has no "packages" map/);
+});
+
+// Reports shaped as npm 11 writes them.
+const auditJson = (high, critical) => JSON.stringify({ auditReportVersion: 2, vulnerabilities: {}, metadata: { vulnerabilities: { info: 0, low: 1, moderate: 2, high, critical, total: 3 + high + critical } } });
+const signaturesJson = (invalid = [], missing = []) => JSON.stringify({ invalid, missing });
+
+test('the audit reports are read, and anything else is not a report', () => {
+  assert.deepEqual(auditCounts(auditJson(2, 1)), { high: 2, critical: 1 });
+  assert.deepEqual(auditCounts(auditJson(0, 0)), { high: 0, critical: 0 });
+  for (const bad of ['', 'npm error code ENOTFOUND', '{"error": {"code": "ENOLOCK"}}', '{"metadata": {"vulnerabilities": {"high": "2"}}}']) assert.equal(auditCounts(bad), null, bad);
+  assert.deepEqual(signatureFaults(signaturesJson()), { invalid: [], missing: [] });
+  assert.deepEqual(signatureFaults(signaturesJson([{ name: 'left-pad', version: '1.3.0', code: 'EINTEGRITYSIGNATURE' }], ['old-pkg@0.1.0'])), { invalid: ['left-pad@1.3.0'], missing: ['old-pkg@0.1.0'] });
+  for (const bad of ['', 'found no installed dependencies to audit', '{"invalid": []}', '[]']) assert.equal(signatureFaults(bad), null, bad);
+  assert.equal(AUDIT, 'npm audit --omit=dev --audit-level=high --json');
+  assert.equal(SIGNATURES, 'npm audit signatures --json');
+});
+
+test('advisories warn, a bad or missing signature blocks, and an audit that cannot run warns', (t) => {
+  const repo = makeRepo(t);
+  const exec = (audit, signatures) => (command) => ({ stdout: command === AUDIT ? audit : signatures });
+  // With no lockfile or no installed packages there is nothing to audit.
+  assert.deepEqual(runAudits({ root: repo.root, exec: () => { throw new Error('not run'); } }), { ran: false, warnings: [], problems: [] });
+  repo.write('package-lock.json', lock(GOOD));
+  assert.equal(runAudits({ root: repo.root, exec: () => { throw new Error('not run'); } }).ran, false);
+  repo.write('node_modules/.package-lock.json', '{}');
+
+  assert.deepEqual(runAudits({ root: repo.root, exec: exec(auditJson(0, 0), signaturesJson()) }), { ran: true, warnings: [], problems: [] });
+  assert.deepEqual(runAudits({ root: repo.root, exec: exec(auditJson(3, 1), signaturesJson()) }), {
+    ran: true, warnings: ['npm audit: 1 critical and 3 high advisories against production dependencies'], problems: [],
+  });
+  assert.deepEqual(runAudits({ root: repo.root, exec: exec(auditJson(0, 0), signaturesJson([{ name: 'left-pad', version: '1.3.0' }], [{ name: 'old-pkg', version: '0.1.0' }])) }), {
+    ran: true, warnings: [], problems: ['invalid registry signature: left-pad@1.3.0', 'missing registry signature: old-pkg@0.1.0'],
+  });
+  assert.deepEqual(runAudits({ root: repo.root, exec: exec('npm error code ENOTFOUND', '') }), {
+    ran: true, warnings: ['`npm audit` gave no report: the advisories were not checked', '`npm audit signatures` gave no report: the signatures were not checked'], problems: [],
+  });
 });
 
 test('lab check runs it on any change that touches a lockfile, and only then', (t) => {

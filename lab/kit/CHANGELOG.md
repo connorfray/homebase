@@ -183,6 +183,8 @@ tag `lab-kit-v0.1.0` on main.
   had none, so `node_modules` was committed); `lab review-brief` waits for the checks
   to pass on the tree; doctor's version probes no longer print a Node warning.
 - A failed test check names the failed tests and why, from the runner's report.
+- The npm audits of the Dependencies check: advisories warn, and a package with an
+  invalid or missing registry signature blocks.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
 
 ### Not in 0.1.0
@@ -198,7 +200,6 @@ request that came nearest to it.
   Only the confirmed-P0 trigger is built.
 - **Repro coverage:** a builder-written repro should also cover a cited line (the Istanbul
   coverage flags of section 9), and the installer should add the coverage package.
-- **Dependencies:** `npm audit` and `npm audit signatures`. The lockfile check is built.
 - **Doctor:** the three checks that need GitHub (Actions secrets, the ruleset, the default
   token), and a check that the managed guard's copy of the kit is current.
 - **Installer:** the prompt for each proposed command, running `npm install` and

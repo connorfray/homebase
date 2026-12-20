@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { isLockfile, lockfileProblems } from './deps.mjs';
+import { isLockfile, lockfileProblems, runAudits } from './deps.mjs';
 import { parseDiff } from './diff.mjs';
 import { findItems, judge } from './diffguard.mjs';
 import { decidedRules } from './gate.mjs';
@@ -246,6 +246,15 @@ export function runChecks({ root, state, lanes, project }) {
   const locks = inputs.files.map((file) => file.path).filter((path) => isLockfile(path) && existsSync(join(root, path)));
   if (locks.length > 0) {
     builtin('dependencies', 'lab check dependencies', locks.flatMap((path) => lockfileProblems(readFileSync(join(root, path), 'utf8'), path)));
+  }
+  // The npm audits, on any dependency change and from the standard lane up, where the
+  // packages are installed. Advisories warn; a bad or missing signature blocks.
+  if (locks.length > 0 || laneRank(lane) >= laneRank('standard')) {
+    const audits = runAudits({ root });
+    if (audits.ran) {
+      for (const warning of audits.warnings) lines.push(`- audit: WARNING (${warning})`);
+      builtin('signatures', 'npm audit signatures', audits.problems);
+    }
   }
 
   // Any change to a D1 migration: old files unchanged, numbers in order, destructive
