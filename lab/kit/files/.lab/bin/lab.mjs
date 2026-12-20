@@ -14,6 +14,7 @@ import { runGate } from '../lib/gate-run.mjs';
 import { currentBranch, git, laneInputs, repoRoot, repoSlug, resolveCommit } from '../lib/git.mjs';
 import { githubApi } from '../lib/github.mjs';
 import { computeLane, LANES } from '../lib/lanes.mjs';
+import { writeReviewBriefs } from '../lib/review-step.mjs';
 import { assertValid } from '../lib/schema.mjs';
 import { beginChange, pendingTask, startProblems } from '../lib/start.mjs';
 import { readState, updateState } from '../lib/state.mjs';
@@ -250,7 +251,16 @@ function check() {
   return run.ok ? 0 : 1;
 }
 
-const COMMANDS = { size, gate, start, next, brief, note, check };
+// lab review-brief: step 6. Writes the sealed briefs and prints the exact dispatch.
+function reviewBrief() {
+  const change = currentChange();
+  if (change.state === null) throw new Error('no change is in progress on this branch: run `npm run lab -- next`');
+  const result = writeReviewBriefs(change);
+  for (const line of clip(result.lines)) console.log(line);
+  return result.ok || result.needsConnor ? 0 : 1;
+}
+
+const COMMANDS = { size, gate, start, next, brief, note, check, 'review-brief': reviewBrief };
 
 function main(argv) {
   const [name, ...args] = argv;

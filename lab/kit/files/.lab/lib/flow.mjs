@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 
 import { applyBrief, briefPath, checkBrief, ensureBrief, readBriefFile } from './brief.mjs';
 import { resolveCommit, status, treeOf } from './git.mjs';
+import { SEATS } from './review-step.mjs';
 import { branchDir, updateState } from './state.mjs';
 
 export const MAX_LINES = 15;
@@ -125,6 +126,28 @@ export function nextStep({ root, branch, state, lanes, project }) {
         ],
         stop: false,
       };
+    case 'review': {
+      const headTree = treeOf(root, 'HEAD');
+      const seats = SEATS[state.lane.effective];
+      const done = state.reviews.filter((r) => r.reviewedTree === headTree && r.verdict !== 'INCOMPLETE');
+      if (done.length >= seats) {
+        const found = done.some((r) => r.verdict === 'FINDINGS');
+        const next = updateState(root, branch, (s) => {
+          s.phase = found ? 'findings' : 'receipt';
+        });
+        return nextStep({ root, branch, state: next, lanes, project });
+      }
+      const incomplete = state.reviews.some((r) => r.reviewedTree === headTree && r.verdict === 'INCOMPLETE');
+      return {
+        lines: [
+          `Step 6, review (lane ${state.lane.effective}): ${done.length} of ${seats} seats have reviewed this tree.`,
+          ...(incomplete ? ['A seat ended without a report that could be captured. It runs again.'] : []),
+          `Run ${run('review-brief')} and do exactly what it prints.`,
+          'Do not tell a reviewer anything else, and do not read or edit its brief.',
+        ],
+        stop: false,
+      };
+    }
     case 'shipped':
       return { lines: ['SHIPPED'], stop: true };
     default:

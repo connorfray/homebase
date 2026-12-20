@@ -83,4 +83,7 @@ Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). Not releas
 - `lab check`: step 5, in `lib/checks.mjs`. It runs the lane's mapped commands on the
   committed tree, takes test counts from the runner's JSON report, reruns a failed test
   once, scans for secrets, applies diff-guard, and records each result with the tree.
+- `lab review-brief`: step 6, in `lib/review-step.mjs`. It writes the review diff and a
+  sealed brief per seat, prints the exact dispatch the guard allows, and handles round
+  2. `lab next` waits for every seat before moving on.
 - Kit tests: `test/run.mjs`, run by the `kit-test` workflow on Windows and Linux.
