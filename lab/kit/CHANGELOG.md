@@ -1,5 +1,20 @@
 # Lab kit changelog
 
+## 0.1.2
+
+- The run on main after a merge (`lab check --ci` on a push) no longer fails on
+  diff-guard. Decisions live in the PR body, which that run does not have, so it failed
+  after every kit install and after any PR with a `diff-guard ok`. It now names the items
+  and passes; they are judged on the PR, where the check can block.
+- Installer: untracked files the lab left behind (`.lab/work/`, `.lab/tmp/`, `lab-repro/`,
+  `lab-reviews/`) no longer count as uncommitted changes. After an abandoned install, a
+  canary record on main blocked the next one.
+- Known and left alone: when GitHub cancels a `lab-checks` run seconds after it starts
+  (a PR opened and marked ready at once), the cancelled run's summary job stays on the
+  PR as a red entry beside the green one of the run that replaced it. Skipping the
+  summary job on a cancelled run would make it read as passed to a ruleset, so it is
+  not changed.
+
 ## 0.1.1
 
 Fixes found by installing 0.1.0 in the pilot app. The first three made the install PR

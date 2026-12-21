@@ -37,7 +37,8 @@ export function baseConfig(root, base, name) {
 //   labels  the PR's labels (a `lab:<lane>` label raises the lane)
 //   prBody  the PR's body, read for the receipt's `diff-guard ok` decisions
 // Returns {ok, lines, evidence}.
-export function runCiChecks({ root, base, labels = [], prBody = '', evidencePath, redFirst = runRedFirst }) {
+//   afterMerge  true for the run on main after a merge (a push event)
+export function runCiChecks({ root, base, labels = [], prBody = '', evidencePath, redFirst = runRedFirst, afterMerge = false }) {
   const lanes = baseConfig(root, base, 'lanes');
   const project = baseConfig(root, base, 'project');
   if (lanes.value === null || project.value === null) {
@@ -65,6 +66,10 @@ export function runCiChecks({ root, base, labels = [], prBody = '', evidencePath
     // that installs the kit could never pass its own check otherwise.
     builtinsOnly: !project.fromBase,
     exempt,
+    // Diff-guard decisions are recorded in the PR body (`diff-guard ok`, or a kit receipt).
+    // The run after a merge has no PR body, so it cannot know them: it names the items
+    // and does not fail on them. They were judged on the PR, where the check can block.
+    guardReportsOnly: afterMerge,
   });
   const lines = [...run.lines];
   if (!project.fromBase) lines.push('The base branch has no .lab/project.json yet: only the built-in checks ran.');

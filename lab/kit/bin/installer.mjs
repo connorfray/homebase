@@ -102,6 +102,9 @@ export function proposeCommands(packageJson, project = null) {
   return commands;
 }
 
+// Untracked files under the folders the kit's own .gitignore lines cover.
+const LAB_LEFTOVERS = /^\?\? "?(\.lab\/(work|tmp)|lab-repro|lab-reviews)\//;
+
 // The commands a project.json may map, in the order the prompt asks about them.
 export const COMMAND_NAMES = ['typecheck', 'lint', 'depcruise', 'unit', 'build', 'migrations', 'e2e'];
 
@@ -227,7 +230,11 @@ export function installProblems({ project, homebase, mode, env = process.env, ki
     problems.push(`homebase cannot be read as a git clone (${error.message.split('\n')[0]})`);
   }
   try {
-    if (git(project, 'status', '--porcelain') !== '') problems.push('the project has uncommitted changes');
+    // Files the lab itself leaves behind (a doctor run's canary record, reports, repro
+    // tests) are untracked on a main that does not have the kit's .gitignore lines yet,
+    // as after an install that was abandoned. They do not count: the install ignores them.
+    const dirty = git(project, 'status', '--porcelain', '--untracked-files=all').split('\n').filter((line) => line !== '' && !LAB_LEFTOVERS.test(line));
+    if (dirty.length > 0) problems.push('the project has uncommitted changes');
     if (git(project, 'branch', '--show-current') !== 'main') problems.push('the project is not on main: run `git switch main; git pull`');
   } catch (error) {
     problems.push(`the project folder is not a git repository with a first commit (${error.message.split('\n')[0]})`);

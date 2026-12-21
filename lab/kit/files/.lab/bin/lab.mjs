@@ -630,7 +630,8 @@ function check(args = []) {
     } catch {
       // no labels
     }
-    const result = runCiChecks({ root, base: ciBase(root, flags), labels: Array.isArray(labels) ? labels : [], prBody: process.env.LAB_PR_BODY ?? '', evidencePath: flags.evidence });
+    // A push to main is the run after a merge: there is no PR, and so no PR body to read.
+    const result = runCiChecks({ root, base: ciBase(root, flags), labels: Array.isArray(labels) ? labels : [], prBody: process.env.LAB_PR_BODY ?? '', evidencePath: flags.evidence, afterMerge: process.env.GITHUB_EVENT_NAME === 'push' });
     for (const line of result.lines) console.log(line);
     return result.ok ? 0 : 1;
   }
