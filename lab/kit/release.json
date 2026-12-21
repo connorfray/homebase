@@ -1,5 +1,5 @@
 {
-  "kitVersion": "0.1.1",
+  "kitVersion": "0.1.2",
   "minClaudeCode": "2.1.314",
   "files": {
     ".claude/agents/lab-reviewer.md": "9efc38207bc9afe269c4393a10b43191be7de467acc95bf0e397b39af032a6b2",
@@ -13,7 +13,7 @@
     ".github/workflows/lab-checks.yml": "00885ddd648416938b164db2aac1098c2bd93b6d157c377255c978fe484f9386",
     ".github/workflows/lab-gate.yml": "c5b5b939acf4804c6d58ebcc52745fd4f3653d90aed979d9e41e0681b5f9d6fd",
     ".github/workflows/lab-selftest.yml": "21f70ead77c27a37aaa85effc80d43647c67e409d7a9e50a58a4e9a259a64947",
-    ".lab/bin/lab.mjs": "e69f096dc7f0e2e55b29398fe75d25d013400a0ff713eb562abc936bd229891b",
+    ".lab/bin/lab.mjs": "a5debb94ffcb0362e55bfb07d198ef625809fa1de8d2d2e7fe77a907acecaebd",
     ".lab/gitleaks/.gitleaksignore": "9449480d7b51b0c7bed7b6c2d8a0ef45bef47100be70c201693a17e8143c1764",
     ".lab/gitleaks/gitleaks.toml": "4eb65823e895096b96a0b1cbad9237e78698d4fe63c018f804781298209e0636",
     ".lab/hooks/config-change.mjs": "344ffad69ef8ea6e828ace2df3bcf3f9e1ff130372c72398773a22ad401239a1",
@@ -28,8 +28,8 @@
     ".lab/lib/bench.mjs": "1d37f975a4a80738b11c8bca10326a16825ef1bbc9a8078968ec27ef770dcdba",
     ".lab/lib/brief.mjs": "7f8444189534eb52b6db070b1c7314932a506a3046c8a42ad3fd849c96cd6682",
     ".lab/lib/capture.mjs": "60a8999e0b3117046e553c49d6f55742394725fe48ca1edb2bf1ef811191c4c2",
-    ".lab/lib/checks.mjs": "2d72ca08cd193bfbc7bf0822b06a2f3bf04c42e4d69a29956ce3c6171b864bfd",
-    ".lab/lib/ci.mjs": "50a729225e0f91e73817caf5f19c933702a2626b7bfb4a92057f1f8b7724d4e6",
+    ".lab/lib/checks.mjs": "37d04750abe1f887404152ea0887a275905c6b799f938d8a3dad730038a39491",
+    ".lab/lib/ci.mjs": "5767dd6b47d856e31266fa7a5d21f0b2ce049f0e9a339db6ea5bf4e6442d4999",
     ".lab/lib/deploy.mjs": "beafdcea734b5a25692618ac6fd897d571c7aa6865de85f7af4af30b512c096f",
     ".lab/lib/deps.mjs": "d14950df6da38ad83983887c2185565d408b6515bbaa0eee67264dab15ec715e",
     ".lab/lib/diff.mjs": "d68e6d0df8692f195a3fa761588fe5df52f481dde50d290abcd70c1631a78e40",

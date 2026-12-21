@@ -22,9 +22,9 @@ function installBranch(t) {
   repo.git('switch', '-q', '-c', 'lab/install-kit');
   const { lock } = writeKit({ project: repo.root, kitCommit: 'a'.repeat(40) });
   const receipt = renderRecord('receipt', { kind: 'kit-install', kitVersion: lock.kitVersion, kitCommit: lock.kitCommit, files: lock.files });
-  const { GITHUB_REPOSITORY: _r, GITHUB_EVENT_PATH: _e, LAB_BASE_SHA: _b, LAB_LABELS: _l, LAB_PR_BODY: _p, LAB_REQUIRE_GITLEAKS: _g, ...env } = repo.env;
-  const check = (body) => {
-    const result = spawnSync(process.execPath, [path.join(repo.root, '.lab', 'bin', 'lab.mjs'), 'check', '--ci'], { cwd: repo.root, env: { ...env, LAB_BASE_SHA: main, LAB_PR_BODY: body }, encoding: 'utf8' });
+  const { GITHUB_REPOSITORY: _r, GITHUB_EVENT_PATH: _e, LAB_BASE_SHA: _b, LAB_LABELS: _l, LAB_PR_BODY: _p, LAB_REQUIRE_GITLEAKS: _g, GITHUB_EVENT_NAME: _n, ...env } = repo.env;
+  const check = (body, extra = {}) => {
+    const result = spawnSync(process.execPath, [path.join(repo.root, '.lab', 'bin', 'lab.mjs'), 'check', '--ci'], { cwd: repo.root, env: { ...env, LAB_BASE_SHA: main, LAB_PR_BODY: body, ...extra }, encoding: 'utf8' });
     return { code: result.status, out: result.stdout + result.stderr };
   };
   return { repo, receipt, check };
@@ -59,6 +59,22 @@ test('a kit receipt excuses only the files it lists', (t) => {
   const run = check(`Install lab kit.\n\n${receipt}\n`);
   assert.match(run.out, /^- diff-guard: FAIL \(workflow-edit needs Connor's decision\)$/m);
   assert.equal(run.code, 1, run.out);
+});
+
+test('the run on main after the merge names the diff-guard items and does not fail on them', (t) => {
+  const { repo, check } = installBranch(t);
+  repo.commit('Install lab kit');
+  // A push event has no PR, so no PR body and no kit receipt to read.
+  const run = check('', { GITHUB_EVENT_NAME: 'push' });
+  assert.match(run.out, /^- diff-guard: not judged after a merge \(decided on the PR: .*workflow-edit/m);
+  assert.doesNotMatch(run.out, /needs Connor's decision/);
+  assert.equal(run.code, 0, run.out);
+  // On the PR itself the same change is still held.
+  assert.equal(check('', { GITHUB_EVENT_NAME: 'pull_request' }).code, 1);
+  // An item added later is named in the same way.
+  repo.write('src/conflict.ts', '<<<<<<< HEAD\nexport const a = 1;\n');
+  repo.commit('more');
+  assert.match(check('', { GITHUB_EVENT_NAME: 'push' }).out, /^- diff-guard: not judged after a merge \(decided on the PR: .*conflict-marker/m);
 });
 
 test('one command may run 20 minutes, or what the project file says', () => {

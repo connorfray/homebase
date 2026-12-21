@@ -234,7 +234,7 @@ test('update: same version changes nothing, an older kit is refused, and install
   runInstall({ project: repo.root, homebase: homebase.root, mode: 'install', env });
   repo.git('switch', '-q', 'main');
   repo.git('merge', '-q', '--ff-only', `lab/install-kit-${kitVersion()}`);
-  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'install', env }).join('\n'), /already installed \(0\.1\.1\): use `update`/);
+  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'install', env }).join('\n'), /already installed \(0\.1\.2\): use `update`/);
   const same = runInstall({ project: repo.root, homebase: homebase.root, mode: 'update', env });
   assert.equal(same.ok, true);
   assert.match(same.lines[0], /^Nothing to change: the project already holds kit /);
@@ -243,8 +243,8 @@ test('update: same version changes nothing, an older kit is refused, and install
   t.after(() => rmSync(old, { recursive: true, force: true }));
   writeFileSync(path.join(old, 'VERSION'), '0.0.9\n');
   repo.git('switch', '-q', 'main');
-  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'update', env, kit: old }).join('\n'), /kit 0\.0\.9 is older than the installed 0\.1\.1: downgrades are refused/);
-  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'repair', env, kit: old }).join('\n'), /repair restores the locked release \(0\.1\.1\)/);
+  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'update', env, kit: old }).join('\n'), /kit 0\.0\.9 is older than the installed 0\.1\.2: downgrades are refused/);
+  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'repair', env, kit: old }).join('\n'), /repair restores the locked release \(0\.1\.2\)/);
 });
 
 test('repair restores a kit file that was changed, on its own branch', (t) => {
@@ -263,4 +263,24 @@ test('repair restores a kit file that was changed, on its own branch', (t) => {
   assert.deepEqual([result.branch, repo.git('log', '-1', '--format=%s')], ['lab/repair', `Repair lab kit ${kitVersion()}`]);
   assert.deepEqual(kitDrift(repo.root, lock), []);
   assert.equal(repo.git('diff', '--name-only', 'main...HEAD'), '.lab/hooks/guard.mjs');
+});
+
+test('files the lab left behind do not count as uncommitted changes', (t) => {
+  const repo = project(t);
+  const homebase = homebaseClone(t);
+  const env = plainEnv(repo);
+  const problems = () => installProblems({ project: repo.root, homebase: homebase.root, mode: 'install', env });
+  assert.deepEqual(problems(), []);
+  // What an abandoned install leaves on main: a doctor run's canary record and reports.
+  repo.write('.lab/work/canary.json', '{}\n');
+  repo.write('.lab/tmp/report-unit.json', '{}\n');
+  repo.write('lab-repro/R1-1-1.test.ts', 'it("x", () => {});\n');
+  repo.write('lab-reviews/2026-12-21-stage-1.docx', 'x');
+  assert.deepEqual(problems(), []);
+  // Anything else untracked still stops it, a file elsewhere under .lab/ included.
+  repo.write('.lab/project.json', '{}\n');
+  assert.deepEqual(problems(), ['the project has uncommitted changes']);
+  rmSync(path.join(repo.root, '.lab', 'project.json'));
+  repo.write('src/new.ts', 'export const x = 1;\n');
+  assert.deepEqual(problems(), ['the project has uncommitted changes']);
 });

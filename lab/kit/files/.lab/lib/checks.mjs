@@ -309,7 +309,7 @@ function runMapped(root, name, mapped, tree, timeout) {
 //   checks  the entries for state.checks, all for the current tree
 //   lines   what to print
 //   open    diff-guard rules that need Connor's decision
-export function runChecks({ root, state, lanes, project, builtinsOnly = false, exempt = () => false }) {
+export function runChecks({ root, state, lanes, project, builtinsOnly = false, exempt = () => false, guardReportsOnly = false }) {
   if (status(root).length > 0) {
     return { ok: false, checks: [], lines: ['Commit your work first: the checks run on a committed tree, and the receipt names that tree.'], open: [] };
   }
@@ -336,7 +336,12 @@ export function runChecks({ root, state, lanes, project, builtinsOnly = false, e
   builtin('secrets', 'lab check secrets', scanDiff(files).map((hit) => `${hit.file}:${hit.line} ${hit.what}`));
   const messages = git(['log', '--format=%B%x00', `${state.base}..HEAD`], { cwd: root }).split('\0').map((m) => m.trim()).filter(Boolean);
   const guard = judge(findItems({ files, messages, lanes }).filter((item) => !exempt(item)), lane, decidedRules(state.approvals));
-  builtin('diff-guard', 'lab check diff-guard', guard.open.map((rule) => `${rule} needs Connor's decision`));
+  if (guardReportsOnly && guard.open.length > 0) {
+    checks.push({ name: 'diff-guard', cmd: 'lab check diff-guard', failKind: 'none', exit: 0, testsRun: 0, skipped: 0, tree, flaky: false });
+    lines.push(`- diff-guard: not judged after a merge (decided on the PR: ${guard.open.join(', ')})`);
+  } else {
+    builtin('diff-guard', 'lab check diff-guard', guard.open.map((rule) => `${rule} needs Connor's decision`));
+  }
 
   // Any change to a lockfile: every package must come from the npm registry, under its
   // own name and version. A lockfile the change deleted has nothing to check.
