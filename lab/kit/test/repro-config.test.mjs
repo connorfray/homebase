@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { coverageFlags, coversLines, REPRO_CONFIG, REPRO_CONFIG_PATH, runRepro } from '../files/.lab/lib/checks.mjs';
+import { coverageFlags, coversLines, MEASURE_CONFIG_PATH, measureConfig, measuredCommand, REPRO_CONFIG, REPRO_CONFIG_PATH, runRepro } from '../files/.lab/lib/checks.mjs';
 import { reproOf } from '../files/.lab/lib/findings.mjs';
 import { makeRepo } from './helpers.mjs';
 
@@ -111,4 +111,60 @@ test('coversLines: a statement on a cited line must have run', () => {
   assert.equal(coversLines(report({ 0: 1, 1: 1 }), 'core/src/index.ts', 1, 1, 'C:\\repo\\packages'), true, 'the path is taken from the root given');
   assert.equal(coversLines('{}', file, 1, 1, ROOT), false);
   assert.throws(() => coversLines('not json', file, 1, 1, ROOT), SyntaxError);
+});
+
+// A stand-in npx for a measured run: every test passes, and it exits 1 all the same, as
+// Vitest does when a project's own coverage thresholds are not met.
+const PASSING_NPX = `
+import { appendFileSync, writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+appendFileSync(process.env.FAKE_NPX_LOG, args.join(' ') + '\\n');
+const out = args.find((arg) => arg.startsWith('--outputFile.json=')).slice('--outputFile.json='.length);
+writeFileSync(out, JSON.stringify({ numTotalTests: 2, numPassedTests: 2, numFailedTests: 0, numPendingTests: 0, testResults: [] }));
+console.error('ERROR: Coverage for lines (3.51%) does not meet threshold (90%)');
+process.exit(1);
+`;
+
+test('with a Vitest config at the root, a measured repro is given its coverage settings through a config', (t) => {
+  const repo = makeRepo(t);
+  repo.write('.gitignore', '.lab/tmp/\nlab-repro/\nfake-bin/calls.log\n');
+  repo.write('vitest.config.ts', "export default { test: { projects: ['packages/core', 'worker'] } };\n");
+  const bin = path.join(repo.root, 'fake-bin');
+  mkdirSync(bin);
+  const script = path.join(bin, 'fake-npx.mjs');
+  writeFileSync(script, PASSING_NPX);
+  writeFileSync(path.join(bin, 'npx'), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+  chmodSync(path.join(bin, 'npx'), 0o755);
+  writeFileSync(path.join(bin, 'npx.cmd'), `@"${process.execPath}" "${script}" %*\r\n`);
+  repo.commit('base');
+  const saved = { ...process.env };
+  t.after(() => {
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+    Object.assign(process.env, saved);
+  });
+  const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path');
+  process.env[pathKey] = `${bin}${path.delimiter}${process.env[pathKey]}`;
+  process.env.FAKE_NPX_LOG = path.join(bin, 'calls.log');
+
+  const cited = { id: 'R1-1-3', file: 'worker/src/body.ts', line_start: 3, line_end: 4 };
+  const result = runRepro(repo.root, { command: 'npx vitest run worker/test/body.test.ts', own: false }, cited);
+  // No coverage flag is on the command line: a project's config may read it and change
+  // what it runs. The settings are in the config the lab wrote, beside the project's own.
+  const call = readFileSync(process.env.FAKE_NPX_LOG, 'utf8').trim();
+  assert.match(call, /^vitest run worker\/test\/body\.test\.ts --config lab-repro\/vitest\.measure\.config\.ts /);
+  assert.doesNotMatch(call, /--coverage/);
+  const written = readFileSync(path.join(repo.root, MEASURE_CONFIG_PATH), 'utf8');
+  assert.equal(written, measureConfig('vitest.config.ts', 'worker/src/body.ts'));
+  assert.match(written, /^import base from '\.\.\/vitest\.config';$/m);
+  assert.match(written, /provider: 'istanbul', reporter: \['json'\], include: \["worker\/src\/body\.ts"\], reportsDirectory: '\.lab\/tmp\/coverage', reportOnFailure: true/);
+  // Every test passed, so the run passed, whatever the thresholds made the exit code.
+  assert.deepEqual(result, { exit: 0, assertion: false, covers: null });
+  assert.equal(repo.git('status', '--porcelain'), '');
+
+  // A command that names its own config keeps it, and gets the flags.
+  assert.match(measuredCommand(repo.root, 'npx vitest run a.test.ts --config my.config.ts', 'src/a.ts'), /--config my\.config\.ts --coverage\.enabled /);
+  // So does a project with no Vitest config at its root.
+  const bare = makeRepo(t);
+  assert.match(measuredCommand(bare.root, 'npx vitest run a.test.ts', 'src/a.ts'), /^npx vitest run a\.test\.ts --coverage\.enabled /);
+  assert.equal(existsSync(path.join(bare.root, 'lab-repro')), false);
 });

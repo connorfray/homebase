@@ -23,7 +23,9 @@ jobs:
   checks:
     if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Room for a project whose own checks are long (`checkTimeoutMinutes` in the project
+    # file lifts the 20 minutes one command may take).
+    timeout-minutes: 90
     steps:
       # Full history: a single fetched commit has no merge base to compare with.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

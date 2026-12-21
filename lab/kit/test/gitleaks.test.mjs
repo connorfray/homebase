@@ -25,10 +25,15 @@ const fake = ({ status = 0, report = [], installed = true, stderr = '' } = {}) =
   return { exec, calls };
 };
 
-test('the kit config is gitleaks\' default rules with nothing allowed, and the ignore file is empty', () => {
+test('the kit config is gitleaks\' default rules, allowing only the lock\'s digests, and the ignore file is empty', () => {
   const config = readFileSync(path.join(KIT_DIR, 'gitleaks.toml'), 'utf8');
   assert.match(config, /^\[extend\]\nuseDefault = true$/m);
-  assert.doesNotMatch(config, /allowlist|disabledRules/i);
+  // One thing is allowed: the generic key rule on the kit's own lock, whose digests it
+  // reads as keys. No rule is turned off, and no other path or rule is excused.
+  assert.doesNotMatch(config, /disabledRules|\[allowlist\]|regexes|commits|stopwords/i);
+  assert.equal(config.match(/^\[\[allowlists\]\]$/gm).length, 1);
+  assert.match(config, /^targetRules = \["generic-api-key"\]$/m);
+  assert.match(config, /^paths = \['''\^\\\.lab\/lock\\\.json\$'''\]$/m);
   const ignore = readFileSync(path.join(KIT_DIR, '.gitleaksignore'), 'utf8');
   assert.deepEqual(ignore.split('\n').filter((line) => line.trim() !== '' && !line.startsWith('#')), []);
 });
@@ -118,4 +123,25 @@ test('the real gitleaks finds a token the repo tries to excuse three ways', { sk
   repo.git('rm', '-q', 'src/config.ts');
   repo.commit('remove it');
   assert.equal(scan().status, 'found');
+});
+
+test('the real gitleaks passes the kit lock and still finds a token beside it', { skip: real.status !== 0 || real.error ? 'gitleaks is not installed here' : false }, (t) => {
+  const repo = makeRepo(t);
+  repo.write('.gitignore', '.lab/tmp/\n');
+  const base = repo.commit('base');
+  repo.git('switch', '-q', '-c', 'lab/install-kit');
+  // The line of a real lock that the generic rule reads as a key.
+  const digest = Array.from(randomBytes(32), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  const lock = { kitVersion: '0.1.1', kitCommit: 'a'.repeat(40), installedAt: '2026-12-21T00:00:00Z', files: { '.lab/lib/secrets.mjs': digest } };
+  repo.write('.lab/lock.json', `${JSON.stringify(lock, null, 2)}\n`);
+  repo.commit('the lock');
+  const scan = () => runGitleaks({ root: repo.root, base, required: true });
+  assert.deepEqual(scan(), { status: 'pass', problems: [] });
+  // The same line in any other file is still found.
+  repo.write('config/keys.json', `${JSON.stringify(lock, null, 2)}\n`);
+  repo.commit('the same text elsewhere');
+  const found = scan();
+  assert.equal(found.status, 'found', found.problems.join('\n'));
+  assert.match(found.problems.join('\n'), /^config\/keys\.json:\d+ generic-api-key /m);
+  assert.doesNotMatch(found.problems.join('\n'), /\.lab\/lock\.json/);
 });

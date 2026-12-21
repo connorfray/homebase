@@ -72,6 +72,11 @@
     "regressionDir": {
       "type": "string"
     },
+    "checkTimeoutMinutes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60
+    },
     "githubPlan": {
       "enum": [
         "free",

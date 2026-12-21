@@ -1,5 +1,35 @@
 # Lab kit changelog
 
+## 0.1.1
+
+Fixes found by installing 0.1.0 in the pilot app. The first three made the install PR
+fail the kit's own `lab-checks`.
+
+- Secrets: gitleaks read a digest in the kit's lock (`.lab/lock.json`) as a key. The
+  kit's gitleaks config now lifts the generic key rule for that one file, whose values
+  the lock's schema holds to 64 hex digits. No rule is turned off and no other path is
+  excused.
+- Diff-guard in `lab check --ci`: on a PR whose receipt is a kit receipt, the files that
+  receipt lists (and the architecture rules file an install seeds) are left to
+  `lab-gate`, which compares each with the release. Before, every install and update
+  was held for three decisions nobody could give. `lab-checks` runs the PR's own copy of
+  the kit, so this is a convenience and not a control: the control is `lab-gate`.
+- First install: with no project file on the base branch, the lane's commands are no
+  longer counted as missing. Only the built-in checks run, as before.
+- Measured repro (protocol section 9): the coverage settings now go in through a config
+  the lab writes (`lab-repro/vitest.measure.config.ts`, the project's own config with
+  the settings merged in) when the project has a Vitest config at its root. A project's
+  config can read the command line and change what it runs on a coverage flag: the pilot
+  app left its Worker tests out, so a finding in Worker code could never be confirmed.
+  A measured run now passes or fails by its test report, since a project's own coverage
+  thresholds made every passing one-test run exit non-zero, and a confirmed finding
+  could never be marked fixed.
+- Time: `checkTimeoutMinutes` in `.lab/project.json` (1 to 60, optional) lifts the 20
+  minutes one mapped command may run, and the `lab-checks` job's limit goes from 30 to
+  90 minutes.
+- Installer: end-to-end tests are proposed only when a Playwright config is at the
+  project root. With the config elsewhere, `npx playwright test` finds none.
+
 ## 0.1.0
 
 Built in small pull requests from [`../PROTOCOL.md`](../PROTOCOL.md). `release.json` is

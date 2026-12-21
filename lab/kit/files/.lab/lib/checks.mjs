@@ -33,6 +33,9 @@ const LANE_COMMANDS = {
 const NEEDED = { docs: [], quick: ['typecheck', 'unit'], standard: ['typecheck', 'unit', 'build'], critical: ['typecheck', 'unit', 'build'] };
 const TEST_COMMANDS = new Set(['unit', 'e2e']);
 const TIMEOUT_MS = 20 * 60 * 1000;
+// How long one mapped command may run: 20 minutes, or `checkTimeoutMinutes` from the
+// project file for a project whose own test run takes longer.
+export const commandTimeoutMs = (project) => (Number.isInteger(project?.checkTimeoutMinutes) ? project.checkTimeoutMinutes * 60 * 1000 : TIMEOUT_MS);
 
 // The Vitest config a reviewer's repro test runs with (findings.mjs names it on the
 // command line). It runs only the tests in lab-repro/, and with `globals` on, since a
@@ -111,16 +114,19 @@ function withReport(command, reportFile) {
   return { command, env };
 }
 
-function runOnce(root, name, mapped, tree) {
+function runOnce(root, name, mapped, tree, timeout = TIMEOUT_MS) {
   const tmp = join(root, '.lab', 'tmp');
   mkdirSync(tmp, { recursive: true });
   const reportFile = join(tmp, `report-${name}.json`);
   rmSync(reportFile, { force: true });
   const isTest = TEST_COMMANDS.has(name);
   const { command, env } = isTest ? withReport(mapped, reportFile) : { command: mapped, env: {} };
-  const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: TIMEOUT_MS, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   const exit = result.status ?? 1;
   const check = { name, cmd: mapped, failKind: exit === 0 ? 'none' : 'error', exit, testsRun: 0, skipped: 0, tree, flaky: false };
+  // The failed tests the report counts, or null without a report. Not part of `check`,
+  // which is stored as it is.
+  let failed = null;
   if (isTest) {
     const report = existsSync(reportFile) ? readReport(reportFile) : null;
     if (report === null) {
@@ -129,6 +135,7 @@ function runOnce(root, name, mapped, tree) {
     } else {
       check.testsRun = report.testsRun;
       check.skipped = report.skipped;
+      failed = report.failed;
       if (report.testsRun === 0) {
         check.exit = exit === 0 ? 1 : exit;
         check.failKind = 'zero-tests';
@@ -141,7 +148,7 @@ function runOnce(root, name, mapped, tree) {
   // them, since the end of a runner's own output is mostly decoration.
   const named = isTest && check.exit !== 0 && existsSync(reportFile) ? failedTests(reportFile) : [];
   const tail = named.length > 0 ? named.slice(0, 3) : `${result.stdout ?? ''}${result.stderr ?? ''}`.trimEnd().split('\n').slice(-6);
-  return { check, tail };
+  return { check, tail, failed };
 }
 
 // The failed tests of a Vitest or Playwright JSON report, one line each: the test's name
@@ -198,8 +205,12 @@ export function runRepro(root, repro, finding) {
   // assertion about something else entirely. Coverage is measured for the cited file.
   const measured = finding && repro.own === false && /^npx vitest run\b/.test(repro.command);
   if (measured) rmSync(join(root, COVERAGE_DIR), { recursive: true, force: true });
-  const { check } = runOnce(root, 'unit', measured ? `${repro.command}${coverageFlags(finding.file)}` : repro.command, 'repro');
-  const result = { exit: check.exit, assertion: check.failKind === 'assertion' };
+  const { check, failed } = runOnce(root, 'unit', measured ? measuredCommand(root, repro.command, finding.file) : repro.command, 'repro');
+  // A measured run can exit non-zero with every test passing: a project's own coverage
+  // thresholds also apply to this one-test run, and no single test meets them. So a
+  // measured run passes or fails by its test report.
+  const passedByReport = measured && check.failKind === 'error' && check.testsRun > 0 && failed === 0;
+  const result = { exit: passedByReport ? 0 : check.exit, assertion: check.failKind === 'assertion' };
   if (!measured) return result;
   let covers = null;
   try {
@@ -228,6 +239,42 @@ export const COVERAGE_DIR = '.lab/tmp/coverage';
 export const coverageFlags = (file) =>
   ` --coverage.enabled --coverage.provider=istanbul --coverage.reporter=json --coverage.include="${file}" --coverage.reportsDirectory=${COVERAGE_DIR} --coverage.reportOnFailure`;
 
+// The project's own Vitest config at the repository root, or null.
+const ROOT_VITEST_CONFIGS = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'].map((ext) => `vitest.config.${ext}`);
+export const rootVitestConfig = (root) => ROOT_VITEST_CONFIGS.find((name) => existsSync(join(root, name))) ?? null;
+
+// Where the lab writes the config a measured repro runs with.
+export const MEASURE_CONFIG_PATH = 'lab-repro/vitest.measure.config.ts';
+// That config: the project's own, with the coverage settings of section 9 merged in.
+// The settings go in through a config and not through flags because a project's config
+// may read the command line and change what it runs when it sees a coverage flag (the
+// pilot app leaves its Worker tests out of any run started with one).
+export const measureConfig = (projectConfig, file) =>
+  [
+    '// Written by the lab to measure a repro. Do not edit: it is rewritten on each run.',
+    "import { defineConfig, mergeConfig } from 'vitest/config';",
+    `import base from '../${projectConfig.replace(/\.[cm]?[jt]s$/, '')}';`,
+    '',
+    'export default defineConfig(async (env) => {',
+    "  const own = typeof base === 'function' ? await base(env) : await base;",
+    '  return mergeConfig(own, {',
+    `    test: { coverage: { enabled: true, provider: 'istanbul', reporter: ['json'], include: [${JSON.stringify(file)}], reportsDirectory: '${COVERAGE_DIR}', reportOnFailure: true } },`,
+    '  });',
+    '});',
+    '',
+  ].join('\n');
+
+// The command a measured repro runs. With a Vitest config at the root and no config
+// named in the command, the lab writes its measuring config and names it; otherwise the
+// coverage settings are passed as flags.
+export function measuredCommand(root, command, file) {
+  const projectConfig = rootVitestConfig(root);
+  if (projectConfig === null || /(^|\s)(--config|-c)(\s|=)/.test(command)) return `${command}${coverageFlags(file)}`;
+  mkdirSync(join(root, 'lab-repro'), { recursive: true });
+  writeFileSync(join(root, MEASURE_CONFIG_PATH), measureConfig(projectConfig, file));
+  return `${command} --config ${MEASURE_CONFIG_PATH}`;
+}
+
 // True when an Istanbul coverage-final.json shows that a statement of `file` on one of
 // the lines start..end ran at least once.
 //   root  the repository folder: the report names files by their full path, and the
@@ -250,10 +297,10 @@ export function coversLines(json, file, start, end, root) {
 
 // Runs one mapped command. A failed test command reruns once on the same tree: a pass
 // then marks it flaky, which is reported and does not block (section 5, "Flaky rerun").
-function runMapped(root, name, mapped, tree) {
-  const first = runOnce(root, name, mapped, tree);
+function runMapped(root, name, mapped, tree, timeout) {
+  const first = runOnce(root, name, mapped, tree, timeout);
   if (first.check.exit === 0 || !TEST_COMMANDS.has(name) || first.check.failKind !== 'assertion') return first;
-  const second = runOnce(root, name, mapped, tree);
+  const second = runOnce(root, name, mapped, tree, timeout);
   if (second.check.exit === 0) return { check: { ...second.check, flaky: true }, tail: first.tail };
   return first;
 }
@@ -262,7 +309,7 @@ function runMapped(root, name, mapped, tree) {
 //   checks  the entries for state.checks, all for the current tree
 //   lines   what to print
 //   open    diff-guard rules that need Connor's decision
-export function runChecks({ root, state, lanes, project }) {
+export function runChecks({ root, state, lanes, project, builtinsOnly = false, exempt = () => false }) {
   if (status(root).length > 0) {
     return { ok: false, checks: [], lines: ['Commit your work first: the checks run on a committed tree, and the receipt names that tree.'], open: [] };
   }
@@ -288,7 +335,7 @@ export function runChecks({ root, state, lanes, project }) {
   const files = parseDiff(diffText(root, state.base, 'HEAD'));
   builtin('secrets', 'lab check secrets', scanDiff(files).map((hit) => `${hit.file}:${hit.line} ${hit.what}`));
   const messages = git(['log', '--format=%B%x00', `${state.base}..HEAD`], { cwd: root }).split('\0').map((m) => m.trim()).filter(Boolean);
-  const guard = judge(findItems({ files, messages, lanes }), lane, decidedRules(state.approvals));
+  const guard = judge(findItems({ files, messages, lanes }).filter((item) => !exempt(item)), lane, decidedRules(state.approvals));
   builtin('diff-guard', 'lab check diff-guard', guard.open.map((rule) => `${rule} needs Connor's decision`));
 
   // Any change to a lockfile: every package must come from the npm registry, under its
@@ -318,7 +365,7 @@ export function runChecks({ root, state, lanes, project }) {
     }));
   }
 
-  for (const name of LANE_COMMANDS[lane]) {
+  for (const name of builtinsOnly ? [] : LANE_COMMANDS[lane]) {
     const mapped = project.commands[name];
     if (mapped === undefined) {
       if (NEEDED[lane].includes(name)) {
@@ -355,7 +402,7 @@ export function runChecks({ root, state, lanes, project }) {
         continue;
       }
     }
-    const { check, tail } = runMapped(root, name, mapped, tree);
+    const { check, tail } = runMapped(root, name, mapped, tree, commandTimeoutMs(project));
     checks.push(check);
     if (check.exit === 0) {
       const tests = TEST_COMMANDS.has(name) ? ` (${check.testsRun} tests, ${check.skipped} skipped)` : '';
@@ -368,7 +415,7 @@ export function runChecks({ root, state, lanes, project }) {
   }
   // The test ratchet, from the standard lane up: no fewer tests than the base, no more
   // skips. It is static, so it runs even when a test above failed.
-  if (laneRank(lane) >= laneRank('standard')) {
+  if (!builtinsOnly && laneRank(lane) >= laneRank('standard')) {
     const ratchet = runRatchet({ root, base: state.base, commands: project.commands });
     lines.push(...ratchet.lines);
     const counted = Object.values(ratchet.head);

@@ -5,3 +5,12 @@ title = "lab kit"
 
 [extend]
 useDefault = true
+
+# The kit's lock holds one sha256 digest per kit file, and a file name such as
+# "secrets.mjs" beside a digest reads as a key to the generic rule. Only that rule is
+# lifted, and only for this file, whose values the lock's schema holds to 64 hex digits
+# (`lab doctor --ci` checks the lock against that schema).
+[[allowlists]]
+description = "digests in the kit lock"
+targetRules = ["generic-api-key"]
+paths = ['''^\.lab/lock\.json$''']
