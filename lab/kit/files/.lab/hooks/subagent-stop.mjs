@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { captureInputs, meterTranscript, recordIncomplete, recordReview, seatsWithoutReview } from '../lib/capture.mjs';
+import { agentTranscript, captureInputs, meterTranscript, recordIncomplete, recordReview, seatsWithoutReview } from '../lib/capture.mjs';
 import { currentBranch } from '../lib/git.mjs';
 import { fireCanary } from '../lib/hook-util.mjs';
 import { checkCapture } from '../lib/review.mjs';
@@ -28,14 +28,15 @@ function main() {
 
   // The meter fails open: a subagent whose usage cannot be read is not a reason to stop.
   try {
-    if (typeof input.agent_transcript_path === 'string') {
+    const transcript = agentTranscript(input);
+    if (transcript !== null) {
       const prices = assertValid(
         loadSchema('prices'),
         JSON.parse(readFileSync(join(ROOT, '.lab', 'prices.json'), 'utf8')),
         '.lab/prices.json',
       );
       const sessionId = typeof input.session_id === 'string' ? input.session_id : 'unknown';
-      meterTranscript(ROOT, branch, input.agent_transcript_path, sessionId, prices);
+      meterTranscript(ROOT, branch, transcript, sessionId, prices);
     }
   } catch {
     // `lab status` shows an unreliable meter

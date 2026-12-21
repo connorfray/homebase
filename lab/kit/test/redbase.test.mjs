@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { writeKit } from '../bin/installer.mjs';
 import { ensureBrief } from '../files/.lab/lib/brief.mjs';
 import { buildReceipt } from '../files/.lab/lib/receipt-step.mjs';
-import { biomeEntries, isBiome, isCountable, isEslint, lintEntries, newProblems, recordRed, redTests } from '../files/.lab/lib/redbase.mjs';
+import { biomeEntries, isBiome, isCountable, isEslint, lintEntries, newProblems, ofTheProject, recordRed, redTests } from '../files/.lab/lib/redbase.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
 import { loadSchema, readState, updateState, writeState } from '../files/.lab/lib/state.mjs';
 import { makeRepo } from './helpers.mjs';
@@ -210,4 +210,10 @@ test('command line: baseline records today\'s lint problems, and check fails onl
   repo.write('tools/lint.json', 'Oops: ESLint crashed');
   repo.commit('Break lint');
   assert.match(lab('check').out, /- lint: FAIL \(the linter left no JSON to read\)/);
+});
+
+test('lint problems in the kit\'s own files and agents\' checkouts are not the project\'s', () => {
+  const entry = (file) => ({ check: 'lint', file, rule: 'no-console', count: 1 });
+  const files = ['.lab/bin/lab.mjs', '.claude/worktrees/agent-1/src/a.ts', 'src/a.ts', 'apps/.lab/a.ts', '.claude/hooks/own.mjs', '.labs/a.ts'];
+  assert.deepEqual(ofTheProject(files.map(entry)).map((e) => e.file), ['src/a.ts', 'apps/.lab/a.ts', '.claude/hooks/own.mjs', '.labs/a.ts']);
 });

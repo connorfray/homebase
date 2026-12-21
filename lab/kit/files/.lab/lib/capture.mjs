@@ -95,6 +95,19 @@ function readFrom(path, offset) {
   }
 }
 
+// The transcript of the subagent a hook fired in, or null. Claude Code names it only when
+// the subagent stops (`agent_transcript_path`), and keeps it at
+// <session transcript without .jsonl>/subagents/agent-<agent_id>.jsonl. That place is
+// used first, in every hook, so one transcript is always metered under one name.
+export function agentTranscript(input) {
+  const { transcript_path: session, agent_id: id, agent_transcript_path: named } = input;
+  if (typeof session === 'string' && typeof id === 'string' && /^[\w-]+$/.test(id)) {
+    const path = join(session.replace(/\.jsonl$/, ''), 'subagents', `agent-${id}.jsonl`);
+    if (existsSync(path)) return path;
+  }
+  return typeof named === 'string' ? named : null;
+}
+
 // Prices the new part of a transcript and adds it to the change's meter and PR spend.
 // Returns the dollars added, or null when there is no change in progress. A transcript
 // that cannot be read marks the meter unreliable: unknown, never zero.

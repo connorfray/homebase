@@ -198,3 +198,11 @@ test('checkTimeoutMinutes is optional in the project file, and held between 1 an
   assert.equal(messages(schema('project'), { ...samples.project, checkTimeoutMinutes: 61 }).length, 1);
   assert.equal(messages(schema('project'), { ...samples.project, checkTimeoutMinutes: 2.5 }).length, 1);
 });
+
+test('extraAgents and extraMcpTools are optional, and cannot name the lab\'s agents, a fork or every server', () => {
+  const problems = (extra) => messages(schema('project'), { ...samples.project, ...extra }).length;
+  assert.equal(problems({ extraAgents: [], extraMcpTools: [] }), 0);
+  assert.equal(problems({ extraAgents: ['music-theorist', 'Explore', 'my-plugin:db-agent'], extraMcpTools: ['mcp__playwright__*', 'mcp__ccd_session__start_session', 'mcp__db__get_*'] }), 0);
+  for (const name of ['lab-reviewer', 'lab-x', 'fork', '', '*', 'two words', 42]) assert.equal(problems({ extraAgents: [name] }) > 0, true, `agent ${name}`);
+  for (const tool of ['*', 'mcp__*', 'mcp__playwright*', 'WebFetch', 'mcp__a__*b', '']) assert.equal(problems({ extraMcpTools: [tool] }) > 0, true, `tool ${tool}`);
+});

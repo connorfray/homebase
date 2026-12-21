@@ -27,6 +27,19 @@ export function isGatePath(repoPath) {
   if (lower.startsWith('.lab/work/') || lower.startsWith('.lab/tmp/')) return false;
   return Boolean(firstFileMatch(G7_GLOBS, repoPath));
 }
+// An agent with `isolation: worktree` works in its own checkout of the repository, which
+// Claude Code keeps under .claude/worktrees/<name>/. A file there is judged by its path
+// inside that checkout: app code may change, and the checkout's own .lab/, .claude/ and
+// CLAUDE.md files are protected like the main ones. The path resolver has followed ".."
+// and links by then, so no path can climb out under cover of the prefix. The checkout's
+// own folder is its root (""), as the repository's is.
+const WORKTREE = /^\.claude\/worktrees\/[^/]+(\/|$)/i;
+export function insideCheckout(repoPath) {
+  let path = repoPath;
+  while (WORKTREE.test(path)) path = path.replace(WORKTREE, '');
+  return path;
+}
+
 // True for the folder itself and for everything in it.
 const isUnder = (path, folder) => {
   const lower = path.toLowerCase();
@@ -36,11 +49,12 @@ const isUnder = (path, folder) => {
 // Which rule protects a resolved path ({repo, userClaude} from the path resolver), given
 // the rules that are active. Returns a denial or null.
 export function classifyPath(resolved, shown, active, context) {
-  const { repo, userClaude } = resolved;
+  const { userClaude } = resolved;
   if (userClaude && active.has('G9')) {
     return deny('G9', `${shown} is in your user .claude folder, which a session may not change`);
   }
-  if (repo === null) return null;
+  if (resolved.repo === null) return null;
+  const repo = insideCheckout(resolved.repo);
   if (active.has('G9') && firstFileMatch(G9_GLOBS, repo)) {
     return deny('G9', `${shown} can switch the lab's hooks off, so a session may not change it`);
   }

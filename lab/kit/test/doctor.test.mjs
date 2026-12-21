@@ -40,14 +40,14 @@ test('the managed guard: not installed is fine; installed, its copy of the kit m
   const state = () => doctor().find((r) => r.name === 'managed guard');
   assert.deepEqual([state().status, state().detail], ['ok', 'not installed (it is the optional Stage 5d hardening)']);
   assert.equal(installManaged({ dir: managedDir, env: {}, platform: 'win32' }).ok, true);
-  assert.deepEqual([state().status, state().detail], ['ok', 'installed, and its copy of the kit is release 0.1.2']);
+  assert.deepEqual([state().status, state().detail], ['ok', 'installed, and its copy of the kit is release 0.1.3']);
   // The project moved to a newer release, or someone edited the managed copy: the
   // managed guard would decide with other rules than the project's.
   writeFileSync(path.join(managedDir, 'lab', 'kit', 'rules.json'), '{"rules": [], "mcpReadOnly": []}');
   rmSync(path.join(managedDir, 'lab', 'kit', 'lib', 'guard.mjs'));
   const stale = state();
   assert.equal(stale.status, 'fail');
-  assert.match(stale.detail, /^its copy of the kit differs from release 0\.1\.2 in 2 files \(\.lab\/lib\/guard\.mjs, \.lab\/rules\.json\)/);
+  assert.match(stale.detail, /^its copy of the kit differs from release 0\.1\.3 in 2 files \(\.lab\/lib\/guard\.mjs, \.lab\/rules\.json\)/);
   assert.match(stale.fix, /install-managed$/);
   assert.deepEqual(failed(), ['managed guard']);
   // Running install-managed again brings it back.
@@ -68,7 +68,7 @@ test('a fresh install in a live session is all ok', (t) => {
   assert.deepEqual(results.filter((r) => r.status !== 'ok'), []);
   const lines = doctorLines(results);
   assert.equal(lines.at(-1), 'Doctor: all checks passed.');
-  assert.match(lines[0], /^ok {3}kit files: kit 0\.1\.2, \d+ files match the lock$/);
+  assert.match(lines[0], /^ok {3}kit files: kit 0\.1\.3, \d+ files match the lock$/);
   for (const name of ['actions pinned', 'project settings', 'local settings', 'skills', 'agent teams', 'code mode', 'fork mode', 'git', 'node', 'gitleaks', 'GitHub login']) {
     assert.ok(results.some((r) => r.name === name), name);
   }
@@ -189,7 +189,7 @@ test('command line: doctor and doctor --canaries', (t) => {
     return { code: result.status, out: result.stdout };
   };
   const full = lab('doctor');
-  assert.match(full.out, /^ok {3}kit files: kit 0\.1\.2/);
+  assert.match(full.out, /^ok {3}kit files: kit 0\.1\.3/);
   assert.match(full.out, /ok {3}project settings: hooks, deny rules and switches are in place/);
   assert.match(full.out, /\nDoctor: /);
   // The test repo has no GitHub origin, so the GitHub checks say they cannot check.
@@ -198,4 +198,35 @@ test('command line: doctor and doctor --canaries', (t) => {
   assert.equal(canaries.code, 1);
   assert.match(canaries.out, /^FAIL hook SessionStart: has never fired here\n/);
   assert.match(canaries.out, /Doctor: 7 checks failed\.\n$/);
+});
+
+test('the project\'s own agents that the guard blocks are a note, not a fault', (t) => {
+  const { repo, doctor, failed } = installed(t);
+  const row = () => doctor().find((r) => r.name === 'project agents');
+  assert.equal(row(), undefined, 'a project with no agents of its own has nothing to note');
+  repo.write('.claude/agents/theory.md', '---\nname: music-theorist\ndescription: name: not this\n---\nname: nor this\n');
+  repo.write('.claude/agents/team/qa-engineer.md', 'No frontmatter.\n');
+  const note = row();
+  assert.deepEqual([note.status, note.detail], ['note', "the guard blocks 2 of this project's 2 own agents: music-theorist, qa-engineer"]);
+  assert.match(note.fix, /`extraAgents` in \.lab\/project\.json, by PR/);
+  assert.deepEqual(failed(), []);
+  const lines = doctorLines(doctor());
+  assert.ok(lines.some((line) => /^note project agents: the guard blocks 2 .*\n {7}Fix: /.test(line)));
+  assert.equal(lines.at(-1), 'Doctor: all checks passed.');
+
+  const file = path.join(repo.root, '.lab', 'project.json');
+  const list = (extraAgents) => writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), extraAgents }));
+  list(['music-theorist']);
+  assert.match(row().detail, /^the guard blocks 1 of this project's 2 own agents: qa-engineer$/);
+  list(['music-theorist', 'qa-engineer', 'Explore']);
+  assert.deepEqual([row().status, row().detail], ['ok', "sessions may start all 2 of this project's own agents"]);
+
+  // Agents may run now, so a checkout one leaves behind must not show up in git.
+  const checkouts = () => doctor().find((r) => r.name === 'agent checkouts');
+  assert.deepEqual([checkouts().status, checkouts().fix], ['note', 'Add the line `.claude/worktrees/` to .gitignore, by PR.']);
+  repo.write('.gitignore', '.claude/worktrees/\n');
+  assert.equal(checkouts(), undefined);
+  repo.write('.gitignore', '');
+  list([]);
+  assert.equal(checkouts(), undefined, 'no agent may run, so there is nothing to ignore');
 });

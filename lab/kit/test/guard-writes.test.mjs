@@ -308,3 +308,66 @@ test('G9: local and user settings through the shell', () => {
   allowed('cat ~/.claude/settings.json');
   allowed('echo x > ~/notes.txt');
 });
+
+test('G7: shell writes in an agent\'s own checkout', () => {
+  const inside = { resolvePath: fakeResolver({ cwd: '/repo/.claude/worktrees/agent-1' }) };
+  const WT = '/repo/.claude/worktrees/agent-1';
+  for (const command of [
+    'cp apps/web/a.ts apps/web/b.ts',
+    `cp ${WT}/apps/web/a.ts ${WT}/apps/web/b.ts`,
+    'cp /tmp/logo.png .',
+    'git restore .',
+    'git checkout -- apps/web/a.ts',
+    'echo x > notes.txt',
+    'rm -rf dist/*',
+    'rm -rf *',
+    'rm src/{a,b}.ts',
+    `rm ${WT}/src/{a,b}.ts`,
+    "sed -i 's/.*/x/' src/a.ts",
+    'rm -rf "$TMPDIR/x"',
+    `rm -rf ${WT}/dist/*`,
+    `sed -i 's/a/b/' ${WT}/src/a.ts`,
+    `node -e "require('fs').writeFileSync('${WT}/src/a.ts', 'x')"`,
+  ]) allowed(command, 'Bash', inside);
+  allowed('Remove-Item -Recurse -Force "\\repo\\.claude\\worktrees\\agent-1\\dist\\*"', 'PowerShell', inside);
+  for (const command of [
+    'echo x > CLAUDE.md',
+    'cp /tmp/x .lab/rules.json',
+    `rm -rf ${WT}/.lab/*`,
+    `rm -f ${WT}/.claude/*.json`,
+    'rm ../../settings.json',
+    `rm ${WT}/../../settings.json`,
+    // The guard has not resolved these, so a ".." keeps the whole text protected.
+    `rm -rf ${WT}/../../*`,
+    `node -e "require('fs').rmSync('${WT}/../../settings.json')"`,
+    // The same climbs by a relative path, which names nothing protected.
+    'rm ../../settings.*',
+    'rm ../../{settings,x}.json',
+    'rm .?/.?/settings.json',
+    'rm .[.]/.*/settings.json',
+    'rm {.,x}./{.,x}./settings.json',
+    'rm {{.,y},x}./../settings.json',
+    // Wildcards and variables that can stand for "..", and code that builds a path.
+    'rm .claude/worktrees/a/.?/.?/settings.json',
+    'rm .claude/worktrees/a/.[.]/.[.]/settings.json',
+    'rm .claude/worktrees/a/.*/.*/settings.json',
+    'rm .claude/worktrees/a/{.,x}./{.,x}./settings.json',
+    'rm .claude/worktrees/a/$UP/settings.json',
+    'rm .claude/worktrees/a/src/$UP/settings.json',
+    'rm .claude/worktrees/a/$(cat up)/settings.json',
+    `node -e "require('fs').rmSync('${WT}/' + up)"`,
+    // A checkout whose name it cannot read.
+    'rm -rf .claude/worktrees/$NAME/dist',
+    'rm -rf .claude/worktrees/*',
+    'rm -rf .claude/worktrees',
+  ]) deniedBy('G7', command, 'Bash', inside);
+  // A hook is not run by hand from there either.
+  deniedBy('G8', 'node .lab/hooks/prompt.mjs', 'Bash', inside);
+  deniedBy('G8', `node ${WT}/.lab/hooks/prompt.mjs`);
+});
+
+test('G7: braces and wildcards are judged by the paths they stand for', () => {
+  for (const command of ['rm .{lab,x}/rules.json', 'cp x .lab/{rules,lanes}.json', 'cd .lab && rm *.json', 'cd .github/workflows && rm -f *']) deniedBy('G7', command);
+  for (const command of ['rm src/{a,b}.ts', 'mkdir -p apps/{web,api}/src', 'rm -rf *', 'rm -rf dist/* coverage/*', 'cd src && rm *.map']) allowed(command);
+  assert.equal(run(`rm ${'{a,b}'.repeat(8)}`).decision, 'deny', 'more paths than the guard will read');
+});

@@ -272,3 +272,70 @@ test('state: approvals, locked updates and canaries', (t) => {
   recordCanary(repo.root, canary('Stop', 's3'));
   assert.deepEqual(readCanaries(repo.root).map((c) => c.event), ['Stop']);
 });
+
+// The project file of a fresh install, with the given keys added.
+const projectWith = (extra) => `${JSON.stringify({ ...JSON.parse(readFileSync(new URL('../seed/.lab/project.json', import.meta.url), 'utf8')), ...extra }, null, 2)}\n`;
+
+test('the project file says which of its own agents and MCP tools a session may use', (t) => {
+  const repo = labRepo(t);
+  const agent = (type) => hook(repo, 'Agent', { subagent_type: type, prompt: 'x', description: 'x' });
+  const card = () => hook(repo, 'mcp__ccd_session__start_session', { title: 'Next' });
+  repo.write('.lab/project.json', projectWith({}));
+  assert.equal(agent('music-theorist').code, 2);
+  assert.equal(card().code, 2);
+
+  repo.write('.lab/project.json', projectWith({ extraAgents: ['music-theorist'], extraMcpTools: ['mcp__ccd_session__start_session'] }));
+  assert.deepEqual(agent('music-theorist'), { code: 0, err: '', out: '' });
+  assert.deepEqual(card(), { code: 0, err: '', out: '' });
+  assert.match(agent('general-purpose').err, /^lab guard G10: only lab-reviewer, lab-scout and the agents listed under extraAgents/);
+  // A session cannot add to the list itself.
+  assert.match(hook(repo, 'Write', { file_path: path.join(repo.root, '.lab', 'project.json'), content: '{}' }).err, /^lab guard G7: /);
+
+  // A list with a name it may not hold, or a broken file, allows nobody, and every
+  // other rule still decides as before.
+  for (const text of [projectWith({ extraAgents: ['music-theorist', 'lab-reviewer'] }), projectWith({ extraMcpTools: ['mcp__*'] }), '{ not json']) {
+    repo.write('.lab/project.json', text);
+    const denied = agent('music-theorist');
+    assert.equal(denied.code, 2);
+    assert.match(denied.err, /^lab guard G10: .*\(\.lab\/project\.json could not be read: /);
+    assert.equal(card().code, 2);
+    assert.equal(agent('lab-scout').code, 0);
+    assert.equal(bash(repo, 'git status').code, 0);
+    assert.match(bash(repo, 'git push origin main').err, /^lab guard G1: /);
+  }
+});
+
+test('a builder in its own checkout can edit, commit and push nothing but its own work', (t) => {
+  const repo = labRepo(t);
+  repo.write('src/a.ts', 'export const a = 1;\n');
+  repo.commit('a file');
+  // What Claude Code does for an agent with `isolation: worktree`.
+  const checkout = path.join(repo.root, '.claude', 'worktrees', 'agent-1');
+  repo.git('worktree', 'add', '-q', checkout, '-b', 'worktree-agent-1');
+  const extra = { cwd: checkout, agent_type: 'frontend-engineer', agent_id: 'a1' };
+  for (const file of [path.join(checkout, 'src', 'a.ts'), path.join(checkout, 'src', 'new.test.ts'), 'src/a.ts']) {
+    assert.deepEqual(hook(repo, 'Edit', { file_path: file, old_string: 'a', new_string: 'b' }, extra), { code: 0, err: '', out: '' }, file);
+  }
+  assert.equal(bash(repo, 'git add -A && git commit -m "work"', extra).code, 0);
+  assert.equal(bash(repo, 'cp src/a.ts src/b.ts', extra).code, 0);
+  for (const file of ['CLAUDE.md', '.lab/rules.json', '.claude/settings.json']) assert.match(hook(repo, 'Write', { file_path: path.join(checkout, file), content: 'x' }, extra).err, /^lab guard G7: /, file);
+  assert.match(bash(repo, 'git push', extra).err, /^lab guard G1: /);
+  assert.match(bash(repo, 'git push origin worktree-agent-1', extra).err, /^lab guard G1: /);
+  assert.match(bash(repo, 'git push origin HEAD:main', extra).err, /^lab guard G1: /);
+  // The lead takes the work into its own branch.
+  assert.equal(bash(repo, 'git merge worktree-agent-1').code, 0);
+});
+
+test('wildcards with full paths, on this machine\'s own kind of path', (t) => {
+  const repo = labRepo(t);
+  const checkout = path.join(repo.root, '.claude', 'worktrees', 'agent-1');
+  repo.git('worktree', 'add', '-q', checkout, '-b', 'worktree-agent-1');
+  const extra = { cwd: checkout, agent_type: 'frontend-engineer', agent_id: 'a1' };
+  // Quoted, as a shell needs for Windows' backslashes.
+  const remove = (file) => hook(repo, 'PowerShell', { command: `Remove-Item -Recurse -Force "${file}"` }, extra);
+  assert.deepEqual(remove(path.join(checkout, 'dist', '*')), { code: 0, err: '', out: '' });
+  assert.deepEqual(remove(path.join(repo.root, 'dist', '*')), { code: 0, err: '', out: '' });
+  assert.match(remove(path.join(checkout, '.lab', '*')).err, /^lab guard G7: /);
+  assert.match(remove(path.join(repo.root, '.claude', '*')).err, /^lab guard G7: /);
+  assert.match(remove(['..', '..', 'settings.*'].join(path.sep)).err, /^lab guard G7: /);
+});

@@ -6,7 +6,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { meterTranscript, reviewPath } from '../files/.lab/lib/capture.mjs';
+import { agentTranscript, meterTranscript, reviewPath } from '../files/.lab/lib/capture.mjs';
 import { sealBrief } from '../files/.lab/lib/review.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
 import { loadSchema, readCanaries, readState, writeState } from '../files/.lab/lib/state.mjs';
@@ -185,4 +185,32 @@ test('both hooks do nothing without a change in progress, and never fail the ses
   assert.equal(hook(repo, 'subagent-stop', 'not json').code, 0);
   repo.git('switch', '-q', '--detach');
   assert.deepEqual(stop(repo, 'x'), { code: 0, out: '', err: '' });
+});
+
+test('a running subagent is metered on its own calls, once, and the budget brake stops it', (t) => {
+  const { repo } = reviewRepo(t);
+  // Where Claude Code keeps a subagent's transcript, next to its session's.
+  repo.write('transcripts/s1.jsonl', '');
+  repo.write('transcripts/s1/subagents/agent-a1.jsonl', usageLine('msg_1', 0, 100_000));
+  const session = path.join(repo.root, 'transcripts', 's1.jsonl');
+  const file = path.join(repo.root, 'transcripts', 's1', 'subagents', 'agent-a1.jsonl');
+  const builder = { session_id: 's1', transcript_path: session, agent_type: 'frontend-engineer', agent_id: 'a1', cwd: repo.root };
+  const guard = (extra = {}) => hook(repo, 'guard', { ...builder, tool_name: 'Bash', tool_input: { command: 'npm test' }, ...extra });
+  const budget = () => readState(repo.root, 'lab/x').budget;
+  const before = budget().prSpendUsd;
+  assert.equal(guard().code, 0);
+  assert.equal(guard().code, 0);
+  assert.equal(budget().prSpendUsd - before, 2, 'counted while it runs, and once');
+  // Its spend passes the ceiling while it runs: the next call is refused.
+  appendFileSync(file, usageLine('msg_2', 0, 5_000_000));
+  const paused = guard();
+  assert.equal(paused.code, 2);
+  assert.match(paused.err, /^lab guard G13: Budget pause/);
+  // When it stops, Claude Code names the same transcript: nothing is counted twice.
+  const spent = budget().prSpendUsd;
+  assert.equal(hook(repo, 'subagent-stop', { ...builder, agent_transcript_path: file }).code, 0);
+  assert.equal(budget().prSpendUsd, spent);
+  // An id that is no plain name is not made into a path.
+  assert.equal(agentTranscript({ transcript_path: session, agent_id: '../../s1' }), null);
+  assert.equal(agentTranscript({ transcript_path: session, agent_id: 'gone', agent_transcript_path: file }), file);
 });

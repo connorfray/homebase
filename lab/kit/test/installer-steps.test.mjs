@@ -8,7 +8,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { askCommands, COMMAND_NAMES, guardCanary, KIT, kitVersion, proposalsFor, runInstall, writeKit } from '../bin/installer.mjs';
+import { askCommands, buildRelease, COMMAND_NAMES, guardCanary, KIT, kitVersion, proposalsFor, runInstall, writeKit } from '../bin/installer.mjs';
+import { checkKitReceipt } from '../files/.lab/lib/gate-run.mjs';
+import { MERGE_TARGETS } from '../files/.lab/lib/merge.mjs';
 import { makeRepo } from './helpers.mjs';
 
 const BRANCH = `lab/install-kit-${kitVersion()}`;
@@ -73,7 +75,7 @@ test('with a runner the installer installs packages, writes the baseline and run
   const { ran, run } = runner({
     'npm install': { write: { 'package-lock.json': '{"lockfileVersion": 3, "packages": {}}\n' } },
     'node .lab/bin/lab.mjs baseline': { stdout: 'Baseline written: 2 known lint problems in .lab/baseline.json. Commit it by PR.\n', write: { '.lab/baseline.json': '{"mainSha": "x", "entries": []}\n' } },
-    'node .lab/bin/lab.mjs doctor': { status: 1, stdout: 'ok   kit files: kit 0.1.0\nFAIL gitleaks: gitleaks was not found\n       Fix: Laptop: winget install --id Gitleaks.Gitleaks.\nDoctor: 1 checks failed.\n' },
+    'node .lab/bin/lab.mjs doctor': { status: 1, stdout: 'ok   kit files: kit 0.1.0\nFAIL gitleaks: gitleaks was not found\n       Fix: Laptop: winget install --id Gitleaks.Gitleaks.\nnote project agents: the guard blocks 1 of 1\n       Fix: list it.\n?    fork mode: not in a Claude Code session\nDoctor: 1 checks failed.\n' },
   });
   const first = runInstall({ project: repo.root, homebase: homebase.root, mode: 'install', env, run });
   assert.equal(first.ok, true, first.lines.join('\n'));
@@ -84,6 +86,9 @@ test('with a runner the installer installs packages, writes the baseline and run
   // A failing doctor is reported with its fix, and does not stop the install.
   assert.ok(first.lines.includes('FAIL gitleaks: gitleaks was not found') && first.lines.includes('       Fix: Laptop: winget install --id Gitleaks.Gitleaks.') && first.lines.includes('Doctor: 1 checks failed.'));
   assert.equal(first.lines.some((line) => line.startsWith('ok ')), false, 'the passing checks are not repeated');
+  // A note is shown with its fix; a check that could not run and has no fix is not.
+  assert.equal(first.lines[first.lines.indexOf('       Fix: list it.') - 1], 'note project agents: the guard blocks 1 of 1');
+  assert.equal(first.lines.some((line) => line.startsWith('?')), false);
   assert.equal(first.lines.at(-2), 'Then:');
   assert.equal(first.lines.some((line) => line.includes('Run `npm install`')), false);
   assert.equal(repo.git('status', '--porcelain'), '');
@@ -160,4 +165,55 @@ test('a failed npm install stops before the commit; without a runner the steps a
   const printed = runInstall({ project: other.repo.root, homebase: other.homebase.root, mode: 'install', env: other.env });
   assert.equal(printed.ok, true);
   assert.ok(printed.lines.includes('Run `npm install`, commit the lockfile, then:'));
+});
+
+test('an update keeps the project\'s lint baseline, and its commit passes the gate\'s kit check', (t) => {
+  // Found on the pilot app: the update to 0.1.2 took the baseline again, and lab-gate
+  // failed the PR for changing a file that is not the kit's.
+  const { repo, homebase, env } = setup(t, { name: 'pilot', private: true, scripts: { lint: 'eslint .' }, devDependencies: { eslint: '9.39.5' } });
+  repo.write('.gitignore', 'node_modules/\n');
+  repo.commit('ignore packages');
+  const baseline = (mainSha) => ({ 'node .lab/bin/lab.mjs baseline': { stdout: 'Baseline written.\n', write: { '.lab/baseline.json': `${JSON.stringify({ mainSha, entries: [] })}\n` } } });
+  assert.equal(runInstall({ project: repo.root, homebase: homebase.root, mode: 'install', env, run: runner(baseline('a'.repeat(40))).run }).ok, true);
+  repo.git('switch', '-q', 'main');
+  repo.git('merge', '-q', '--ff-only', BRANCH);
+  // The project's own edits to its files, which an update must keep.
+  const projectFile = path.join(repo.root, '.lab', 'project.json');
+  writeFileSync(projectFile, `${JSON.stringify({ ...JSON.parse(readFileSync(projectFile, 'utf8')), extraAgents: ['music-theorist'] }, null, 2)}\n`);
+  repo.commit('allow our own agent');
+
+  // A later release of the kit: one file changed, and its version.
+  const newer = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'lab-kit-newer-')));
+  t.after(() => rmSync(newer, { recursive: true, force: true }));
+  for (const part of ['files', 'merge', 'seed']) cpSync(path.join(KIT, part), path.join(newer, part), { recursive: true });
+  writeFileSync(path.join(newer, 'VERSION'), '9.0.0\n');
+  const changed = path.join(newer, 'files', '.lab', 'lib', 'glob.mjs');
+  writeFileSync(changed, `${readFileSync(changed, 'utf8')}// changed\n`);
+  const second = runner(baseline('b'.repeat(40)));
+  const update = runInstall({ project: repo.root, homebase: homebase.root, mode: 'update', env, kit: newer, run: second.run });
+  assert.equal(update.ok, true, update.lines.join('\n'));
+  assert.deepEqual(second.ran, ['npm install', 'node .lab/bin/lab.mjs doctor'], 'the baseline is not taken again');
+
+  // Every file the update's commit changed, as the gate reads them.
+  const paths = repo.git('diff', '--name-only', 'main...HEAD').split('\n').filter(Boolean);
+  assert.deepEqual(paths.sort(), ['.lab/lib/glob.mjs', '.lab/lock.json']);
+  const lock = JSON.parse(readFileSync(path.join(repo.root, '.lab', 'lock.json'), 'utf8'));
+  const show = (ref, file) => {
+    try {
+      return repo.git('show', `${ref}:${file}`);
+    } catch {
+      return null;
+    }
+  };
+  const text = (file) => `${show('HEAD', file)}\n`;
+  const verdict = (files) => checkKitReceipt({
+    receipt: { kind: 'kit-update', kitVersion: lock.kitVersion, kitCommit: lock.kitCommit, files: lock.files },
+    source: { merged: true, release: buildRelease(newer), mergeSources: Object.fromEntries(Object.entries(MERGE_TARGETS).map(([target, m]) => [target, readFileSync(path.join(newer, 'merge', m.source), 'utf8')])) },
+    lockVersion: kitVersion(),
+    changed: files.map((file) => ({ path: file, content: text(file) })),
+    baseContent: (file) => show('main', file),
+  });
+  assert.deepEqual(verdict(paths), { ok: true });
+  // The gate was right to fail it: a kit PR that does change the baseline is refused.
+  assert.match(verdict([...paths, '.lab/baseline.json']).reason, /^\.lab\/baseline\.json is not part of the kit release$/);
 });

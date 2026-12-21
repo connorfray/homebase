@@ -7,6 +7,9 @@ coverage/
 test-results/
 playwright-report/
 
+# Agents' own working copies
+.claude/worktrees/
+
 # Cloudflare: local state, and local secrets that must never be committed
 .wrangler/
 .dev.vars

@@ -1,6 +1,20 @@
 {
-  "asOf": "2026-11-01T00:00:00Z",
+  "asOf": "2026-12-21T00:00:00Z",
   "models": {
+    "claude-fable-5-2": {
+      "inPerM": 8,
+      "outPerM": 40,
+      "cacheRead": 0.025,
+      "cacheWrite5m": 1.25,
+      "cacheWrite1h": 2
+    },
+    "claude-opus-5-6": {
+      "inPerM": 4,
+      "outPerM": 20,
+      "cacheRead": 0.05,
+      "cacheWrite5m": 1.25,
+      "cacheWrite1h": 2
+    },
     "claude-opus-5-5": {
       "inPerM": 4,
       "outPerM": 20,
@@ -8,10 +22,24 @@
       "cacheWrite5m": 1.25,
       "cacheWrite1h": 2
     },
+    "claude-sonnet-5-6": {
+      "inPerM": 2,
+      "outPerM": 10,
+      "cacheRead": 0.05,
+      "cacheWrite5m": 1.25,
+      "cacheWrite1h": 2
+    },
+    "claude-sonnet-5-5": {
+      "inPerM": 2,
+      "outPerM": 10,
+      "cacheRead": 0.05,
+      "cacheWrite5m": 1.25,
+      "cacheWrite1h": 2
+    },
     "claude-haiku-5-5": {
       "inPerM": 0.1,
       "outPerM": 0.5,
-      "cacheRead": 0.05,
+      "cacheRead": 0.1,
       "cacheWrite5m": 1.25,
       "cacheWrite1h": 2
     }

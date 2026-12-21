@@ -10,9 +10,9 @@
 // It decides with the admin copy of the rules, not the project's, and changes nothing:
 // no state, no canary, no meter. The project's own guard hook does those when it runs.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -34,6 +34,29 @@ function kitRoot(start) {
   }
 }
 
+// The repository this call belongs to. An agent with its own checkout works in
+// <repo>/.claude/worktrees/<name>, which holds a lock of its own, and the main checkout's
+// files must stay protected from there: the main one is the root, as it is for the
+// project's guard. Only a session that was itself started in a worktree has that as its
+// root (Claude Code names the folder a session started in in CLAUDE_PROJECT_DIR).
+function sessionRoot(cwd) {
+  const root = kitRoot(cwd);
+  if (root === null) return null;
+  const worktrees = dirname(root);
+  const claude = dirname(worktrees);
+  if (basename(worktrees).toLowerCase() !== 'worktrees' || basename(claude).toLowerCase() !== '.claude') return root;
+  const started = process.env.CLAUDE_PROJECT_DIR;
+  const real = (path) => {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return resolve(path);
+    }
+  };
+  if (started && real(started) === real(root)) return root;
+  return kitRoot(dirname(claude)) ?? root;
+}
+
 async function main(input, root) {
   const tool = input.tool_name;
   if (typeof tool !== 'string') throw new Error('the hook input names no tool');
@@ -41,7 +64,7 @@ async function main(input, root) {
   if (READ_TOOLS.has(tool) && agentType !== 'lab-reviewer') return;
 
   const lib = (name) => import(new URL(`./kit/lib/${name}.mjs`, import.meta.url));
-  const [{ decide }, { currentBranch, isIgnored, tryGit }, { createPathResolver }, { assertValid }, { approvalsOf, loadSchema, readState }, { captureInputs }] = await Promise.all(
+  const [{ decide }, { currentBranch, isIgnored, tryGit }, { createPathResolver }, { assertValid }, { approvalsOf, loadSchema, projectExtras, readState }, { captureInputs }] = await Promise.all(
     ['guard', 'git', 'paths', 'schema', 'state', 'capture'].map(lib),
   );
   const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
@@ -68,6 +91,9 @@ async function main(input, root) {
       repoAt,
       resolvePath: createPathResolver({ root, cwd, home: homedir() }),
       isIgnored: (repoPath) => isIgnored(root, repoPath),
+      // The one thing read from the project: which of its own agents and MCP tools it
+      // allows. This guard's own G7 keeps a session from editing that file.
+      extras: () => projectExtras(root),
       capture: () => captureInputs(root, branch),
     },
     rules,
@@ -81,7 +107,7 @@ try {
 } catch {
   // decided below
 }
-const root = kitRoot(typeof input?.cwd === 'string' ? input.cwd : process.cwd());
+const root = sessionRoot(typeof input?.cwd === 'string' ? input.cwd : process.cwd());
 // Not a lab repo: this guard has no say. Return at once.
 if (root !== null) {
   try {
