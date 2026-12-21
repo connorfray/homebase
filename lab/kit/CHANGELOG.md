@@ -18,7 +18,15 @@ of the app's own agents, in every session, with or without a `/lab` change.
   `.claude/`, so such an agent could not edit one file. A path in a checkout is now
   judged by the path inside it: its app code may change, and its own `.lab/`, `.claude/`,
   `.github/` and `CLAUDE.md` are protected like the main ones. A reviewer may not read
-  there (GC5).
+  there (GC5), its tests are not run or counted as the project's, and doctor notes a
+  project that lets agents run without ignoring that folder in git. The managed guard
+  takes the main checkout as its root when an agent works in one of these.
+- Shell writes: the guard reads braces, and judges a wildcard by the folder it starts
+  from, so `rm ../../settings.*` in a checkout or `cd .lab && rm *` is refused.
+- Budget: a subagent's usage is priced on its own tool calls, not only once it stops, so
+  the ceiling also stops a project's agent, which has no turn limit of the lab's. This
+  reads the transcript where Claude Code keeps it today; if that moves, the usage is
+  counted when the agent stops, as before.
 - `update` and `repair` leave `.lab/baseline.json` alone. Every update took the lint
   baseline again, and `lab-gate` failed the PR for changing a file that is not the
   kit's. The lint count now leaves out the kit's own files and agents' checkouts, so an

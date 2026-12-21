@@ -325,3 +325,17 @@ test('a builder in its own checkout can edit, commit and push nothing but its ow
   // The lead takes the work into its own branch.
   assert.equal(bash(repo, 'git merge worktree-agent-1').code, 0);
 });
+
+test('wildcards with full paths, on this machine\'s own kind of path', (t) => {
+  const repo = labRepo(t);
+  const checkout = path.join(repo.root, '.claude', 'worktrees', 'agent-1');
+  repo.git('worktree', 'add', '-q', checkout, '-b', 'worktree-agent-1');
+  const extra = { cwd: checkout, agent_type: 'frontend-engineer', agent_id: 'a1' };
+  // Quoted, as a shell needs for Windows' backslashes.
+  const remove = (file) => hook(repo, 'PowerShell', { command: `Remove-Item -Recurse -Force "${file}"` }, extra);
+  assert.deepEqual(remove(path.join(checkout, 'dist', '*')), { code: 0, err: '', out: '' });
+  assert.deepEqual(remove(path.join(repo.root, 'dist', '*')), { code: 0, err: '', out: '' });
+  assert.match(remove(path.join(checkout, '.lab', '*')).err, /^lab guard G7: /);
+  assert.match(remove(path.join(repo.root, '.claude', '*')).err, /^lab guard G7: /);
+  assert.match(remove(['..', '..', 'settings.*'].join(path.sep)).err, /^lab guard G7: /);
+});

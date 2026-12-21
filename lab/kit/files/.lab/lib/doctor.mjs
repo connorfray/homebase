@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
 import { unpinnedActions } from './gate-run.mjs';
+import { isIgnored } from './git.mjs';
 import { digestText } from './receipt.mjs';
 import { projectExtras, readCanaries } from './state.mjs';
 import { kitDrift, MIN_CLAUDE_CODE } from './start.mjs';
@@ -124,6 +125,12 @@ export function runDoctor({ root, lock, expected, env, home, probes = {}, manage
     add('project agents', 'note', `the guard blocks ${blocked.length} of this project's ${own.length} own agents: ${blocked.join(', ')}`, 'To let sessions start them, add their names to `extraAgents` in .lab/project.json, by PR.');
   } else if (own.length > 0) {
     add('project agents', 'ok', `sessions may start all ${own.length} of this project's own agents`);
+  }
+
+  // An agent with its own checkout can leave it behind. Git shows it as an untracked
+  // folder unless it is ignored, and then every step asks for it to be committed.
+  if (listed.length > 0 && !isIgnored(root, '.claude/worktrees/agent')) {
+    add('agent checkouts', 'note', "git does not ignore .claude/worktrees/, where agents' own checkouts are kept: one left behind stops the lab until it is gone", 'Add the line `.claude/worktrees/` to .gitignore, by PR.');
   }
 
   // The session's environment.

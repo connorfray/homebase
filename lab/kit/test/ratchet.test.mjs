@@ -83,7 +83,7 @@ test('runRatchet lists the head and the base, in a worktree it removes again', (
   assert.deepEqual([result.ok, result.lines], [true, ['- ratchet: pass (unit 3)']]);
   assert.deepEqual(result.head, { unit: { tests: 3, skipped: 0 } });
   assert.deepEqual(calls.map((c) => c.dir), [path.basename(repo.root), 'ratchet-base']);
-  assert.match(calls[0].command, /^npx vitest list --json=".*list-head-unit\.json" --exclude "\*\*\/lab-repro\/\*\*"$/);
+  assert.match(calls[0].command, /^npx vitest list --json=".*list-head-unit\.json" --exclude "\*\*\/lab-repro\/\*\*" --exclude "\*\*\/\.claude\/worktrees\/\*\*"$/);
   assert.equal(existsSync(path.join(repo.root, '.lab', 'tmp', 'ratchet-base')), false);
   assert.equal(repo.git('worktree', 'list').split('\n').length, 1);
   assert.equal(repo.git('status', '--porcelain'), '');

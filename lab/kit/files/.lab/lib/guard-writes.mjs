@@ -50,8 +50,11 @@ const USER_CLAUDE = /(~|HOME\}?|USERPROFILE\}?)[/\\]+\.claude/i;
 const LOCAL_SETTINGS = /settings\.local\.json/i;
 const LAB_WORK = /\.lab[/\\]+work(?![\w-])/i;
 const LAB_TMP_ONLY = /\.lab[/\\]+tmp(?![\w-])/i;
-// The folder of an agent's own checkout (guard-files.mjs), spelled out.
-const WORKTREE_NAME = /\.claude[/\\]+worktrees[/\\]+[\w.-]+[/\\]+/gi;
+// A whole path into an agent's own checkout (guard-files.mjs), spelled out to its end. Its
+// parts may hold wildcards, but not variables, and no part that starts with a dot may hold
+// a wildcard: `.?` and `.[.]` can stand for "..", which climbs out.
+const PART = String.raw`(?:\.?\w[\w.@+=-]*|[\w*?@+=-][\w.*?@+=-]*)`;
+const IN_CHECKOUT = new RegExp(String.raw`\.claude[/\\]+worktrees[/\\]+[\w.-]+[/\\]+(${PART}(?:[/\\]+${PART})*[/\\]*)(?=['"]|$)`, 'gi');
 
 // Classifies text the guard cannot resolve to a path (a variable, a glob, inline code) by
 // the protected names it mentions.
@@ -61,7 +64,7 @@ function classifyMention(text, shown, active, context) {
   }
   // A path into an agent's own checkout is read from inside it, as classifyPath does,
   // unless the text climbs: nothing here has resolved a "..".
-  if (!text.includes('..')) text = text.replace(WORKTREE_NAME, '');
+  if (!text.includes('..')) text = text.replace(IN_CHECKOUT, '$1');
   if (!PROTECTED_NAME.test(text)) return null;
   if (LAB_WORK.test(text)) {
     return active.has('G8') ? deny('G8', `${shown} names lab state: only the lab scripts write it`) : null;
@@ -85,17 +88,65 @@ function resolutions(target, context) {
   return found;
 }
 
+// What a shell's braces stand for: `a{b,c}` is `ab` and `ac`. Null when there are too many.
+function expandBraces(text, limit = 64) {
+  const done = [];
+  const queue = [text];
+  while (queue.length > 0) {
+    const next = queue.pop();
+    const m = /^([\s\S]*?)\{([^{}]*,[^{}]*)\}([\s\S]*)$/.exec(next);
+    if (m) queue.push(...m[2].split(',').map((choice) => `${m[1]}${choice}${m[3]}`));
+    else done.push(next);
+    if (queue.length + done.length > limit) return null;
+  }
+  return done;
+}
+
+// A part of a path such as `.?`, `.*` or `.[.]`, which some shells expand to ".." too.
+const CAN_CLIMB = /^\.(?:[*?]|\[[^\]]*\])+$/;
+
+// The path a target with a wildcard or a variable starts from: everything up to the part
+// that cannot be read, which "x" stands in for. Null when it starts with a variable.
+function knownStart(target) {
+  const climbed = target.split(/([/\\]+)/).map((part) => (CAN_CLIMB.test(part) ? '..' : part)).join('');
+  const at = climbed.search(SPECIAL);
+  if (at < 0) return climbed;
+  if (at === 0 && /[$%`]/.test(climbed[0])) return null;
+  return `${climbed.slice(0, at).replace(/[^/\\]*$/, '')}x`;
+}
+
 function classifyTarget(target, active, context) {
   if (target === undefined || target === '') return null;
-  if (SPECIAL.test(target)) return classifyMention(target, target, active, context);
+  const choices = expandBraces(target);
+  if (choices === null) return deny('guard', `cannot resolve the path ${target.slice(0, 80)}`);
+  for (const choice of choices) {
+    const denial = classifyOne(choice, active, context);
+    if (denial) return denial;
+  }
+  return null;
+}
+
+function classifyOne(target, active, context) {
+  if (target === '') return null;
+  if (SPECIAL.test(target)) {
+    const denial = classifyMention(target, target, active, context);
+    if (denial) return denial;
+    // From inside .claude/worktrees/<name>, `../../settings.*` names nothing protected.
+    const start = knownStart(target);
+    return start === null ? null : classifyPlain(start, target, active, context);
+  }
+  return classifyPlain(target, target, active, context);
+}
+
+function classifyPlain(target, shown, active, context) {
   let resolved;
   try {
     resolved = resolutions(target, context);
   } catch {
-    return deny('guard', `cannot resolve the path ${target}`);
+    return deny('guard', `cannot resolve the path ${shown}`);
   }
   for (const one of resolved) {
-    const denial = classifyPath(one, target, active, context);
+    const denial = classifyPath(one, shown, active, context);
     if (denial) return denial;
   }
   return null;

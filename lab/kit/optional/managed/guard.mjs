@@ -10,9 +10,9 @@
 // It decides with the admin copy of the rules, not the project's, and changes nothing:
 // no state, no canary, no meter. The project's own guard hook does those when it runs.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -32,6 +32,29 @@ function kitRoot(start) {
     if (parent === dir) return null;
     dir = parent;
   }
+}
+
+// The repository this call belongs to. An agent with its own checkout works in
+// <repo>/.claude/worktrees/<name>, which holds a lock of its own, and the main checkout's
+// files must stay protected from there: the main one is the root, as it is for the
+// project's guard. Only a session that was itself started in a worktree has that as its
+// root (Claude Code names the folder a session started in in CLAUDE_PROJECT_DIR).
+function sessionRoot(cwd) {
+  const root = kitRoot(cwd);
+  if (root === null) return null;
+  const worktrees = dirname(root);
+  const claude = dirname(worktrees);
+  if (basename(worktrees).toLowerCase() !== 'worktrees' || basename(claude).toLowerCase() !== '.claude') return root;
+  const started = process.env.CLAUDE_PROJECT_DIR;
+  const real = (path) => {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return resolve(path);
+    }
+  };
+  if (started && real(started) === real(root)) return root;
+  return kitRoot(dirname(claude)) ?? root;
 }
 
 async function main(input, root) {
@@ -84,7 +107,7 @@ try {
 } catch {
   // decided below
 }
-const root = kitRoot(typeof input?.cwd === 'string' ? input.cwd : process.cwd());
+const root = sessionRoot(typeof input?.cwd === 'string' ? input.cwd : process.cwd());
 // Not a lab repo: this guard has no say. Return at once.
 if (root !== null) {
   try {

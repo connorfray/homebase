@@ -60,9 +60,14 @@ export function ratchetProblems(base, head) {
   return problems;
 }
 
+// The folders whose tests are not the project's: the lab's repro tests, and agents' own
+// checkouts, each a whole copy of the project. The patterns are read from the folder the
+// run starts in, so a run inside a checkout still finds its own tests.
+export const NOT_PROJECT_TESTS = ' --exclude "**/lab-repro/**" --exclude "**/.claude/worktrees/**"';
+
 // The list command for a mapped test command, or null when the lab cannot count it.
 function listCommand(name, mapped, file) {
-  if (name === 'unit' && /^npx vitest run\b/.test(mapped ?? '')) return { command: `npx vitest list --json="${file}" --exclude "**/lab-repro/**"`, read: () => countVitestList(readFileSync(file, 'utf8')) };
+  if (name === 'unit' && /^npx vitest run\b/.test(mapped ?? '')) return { command: `npx vitest list --json="${file}"${NOT_PROJECT_TESTS}`, read: () => countVitestList(readFileSync(file, 'utf8')) };
   if (name === 'e2e' && /^npx playwright test\b/.test(mapped ?? '')) return { command: 'npx playwright test --list --reporter=json', env: { PLAYWRIGHT_JSON_OUTPUT_FILE: file }, read: () => countPlaywrightList(readFileSync(file, 'utf8')) };
   return null;
 }

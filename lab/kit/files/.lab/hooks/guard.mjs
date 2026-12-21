@@ -11,7 +11,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { captureInputs, meterTranscript } from '../lib/capture.mjs';
+import { agentTranscript, captureInputs, meterTranscript } from '../lib/capture.mjs';
 import { currentBranch, isIgnored, tryGit } from '../lib/git.mjs';
 import { decide } from '../lib/guard.mjs';
 import { fireCanary } from '../lib/hook-util.mjs';
@@ -60,13 +60,15 @@ function main() {
   );
   const branch = currentBranch(ROOT);
   let state = branch === null ? null : readState(ROOT, branch);
-  // The budget brake (G13) needs the PR's spend: price the new part of the lead's own
-  // transcript. Subagents are metered when they stop. This fails open: a meter that
-  // cannot run never blocks a call by itself.
-  if (state !== null && agentType === undefined && typeof input.transcript_path === 'string') {
+  // The budget brake (G13) needs the PR's spend: price the new part of the caller's own
+  // transcript, the lead's or a subagent's. A project's own agents have no turn limit of
+  // the lab's, so waiting until one stops would let it run far past the ceiling. This
+  // fails open: a meter that cannot run never blocks a call by itself.
+  const transcript = agentType === undefined ? input.transcript_path : agentTranscript(input);
+  if (state !== null && typeof transcript === 'string') {
     try {
       const prices = assertValid(loadSchema('prices'), JSON.parse(readFileSync(join(ROOT, '.lab', 'prices.json'), 'utf8')), '.lab/prices.json');
-      meterTranscript(ROOT, branch, input.transcript_path, typeof input.session_id === 'string' ? input.session_id : 'unknown', prices);
+      meterTranscript(ROOT, branch, transcript, typeof input.session_id === 'string' ? input.session_id : 'unknown', prices);
       state = readState(ROOT, branch);
     } catch {
       // the spend stays as it was

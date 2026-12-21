@@ -18,7 +18,7 @@ import { runGitleaks } from './gitleaks.mjs';
 import { diffText, git, laneInputs, listFiles, mergeBase, showFile, status, treeOf } from './git.mjs';
 import { computeLane, laneRank, maxLane } from './lanes.mjs';
 import { isMigration, migrationProblems } from './migrations.mjs';
-import { runRatchet } from './ratchet.mjs';
+import { NOT_PROJECT_TESTS, runRatchet } from './ratchet.mjs';
 import { isCountable, newProblems, readBaseline, runLint } from './redbase.mjs';
 import { scanDiff } from './secrets.mjs';
 
@@ -105,7 +105,7 @@ function withReport(command, reportFile) {
   const env = { LAB_REPORT_FILE: reportFile };
   if (/^npx vitest run\b/.test(command)) {
     // A repro run names a file in lab-repro/ itself; every other run leaves that folder out.
-    const exclude = command.includes('lab-repro/') ? '' : ' --exclude "**/lab-repro/**"';
+    const exclude = command.includes('lab-repro/') ? '' : NOT_PROJECT_TESTS;
     return { command: `${command} --reporter=default --reporter=json --outputFile.json="${reportFile}"${exclude}`, env };
   }
   if (/^npx playwright test\b/.test(command)) {

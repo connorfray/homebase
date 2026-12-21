@@ -146,3 +146,23 @@ test('the managed guard honours the project\'s own list of agents, and still gua
   assert.equal(agent('general-purpose').code, 2);
   assert.match(runGuard(guardPath, repo, { tool_name: 'Edit', tool_input: { file_path: file } }).err, /^lab managed guard G7: /);
 });
+
+test('the managed guard protects the main checkout from an agent in its own', (t) => {
+  const { install, guardPath } = managed(t);
+  install();
+  const repo = makeRepo(t);
+  writeKit({ project: repo.root, kitCommit: 'a'.repeat(40) });
+  repo.commit('install the kit');
+  const checkout = path.join(repo.root, '.claude', 'worktrees', 'agent-1');
+  repo.git('worktree', 'add', '-q', checkout, '-b', 'worktree-agent-1');
+  const { CLAUDE_PROJECT_DIR: _p, ...env } = repo.env;
+  const write = (file, started) => runGuard(guardPath, { root: checkout, env: { ...env, ...(started ? { CLAUDE_PROJECT_DIR: started } : {}) } }, { tool_name: 'Write', tool_input: { file_path: file, content: 'x' } });
+  for (const started of [undefined, repo.root]) {
+    assert.match(write(path.join(repo.root, '.lab', 'rules.json'), started).err, /^lab managed guard G7: /);
+    assert.match(write(path.join(checkout, '.lab', 'rules.json'), started).err, /^lab managed guard G7: /);
+    assert.equal(write(path.join(checkout, 'src', 'a.ts'), started).code, 0);
+  }
+  // A session that was started in the worktree has it as its own repository.
+  assert.match(write(path.join(checkout, '.lab', 'rules.json'), checkout).err, /^lab managed guard G7: /);
+  assert.equal(write(path.join(checkout, 'src', 'a.ts'), checkout).code, 0);
+});

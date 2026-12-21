@@ -220,4 +220,13 @@ test('the project\'s own agents that the guard blocks are a note, not a fault', 
   assert.match(row().detail, /^the guard blocks 1 of this project's 2 own agents: qa-engineer$/);
   list(['music-theorist', 'qa-engineer', 'Explore']);
   assert.deepEqual([row().status, row().detail], ['ok', "sessions may start all 2 of this project's own agents"]);
+
+  // Agents may run now, so a checkout one leaves behind must not show up in git.
+  const checkouts = () => doctor().find((r) => r.name === 'agent checkouts');
+  assert.deepEqual([checkouts().status, checkouts().fix], ['note', 'Add the line `.claude/worktrees/` to .gitignore, by PR.']);
+  repo.write('.gitignore', '.claude/worktrees/\n');
+  assert.equal(checkouts(), undefined);
+  repo.write('.gitignore', '');
+  list([]);
+  assert.equal(checkouts(), undefined, 'no agent may run, so there is nothing to ignore');
 });
