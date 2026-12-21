@@ -401,12 +401,17 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
     }
     steps.push('`npm install` ran, and the lockfile is in the commit.');
     const commands = existsSync(join(project, '.lab', 'project.json')) ? readJson(join(project, '.lab', 'project.json')).commands ?? {} : {};
-    if (isCountable(commands.lint)) {
+    // The lint baseline records the project's problems on the day the kit came in. An
+    // update leaves it alone: it is not a kit file, so lab-gate fails a kit PR that
+    // changes it, and taking it again would also hide the problems added since.
+    if (mode === 'install' && isCountable(commands.lint)) {
       const baseline = run('node .lab/bin/lab.mjs baseline', project);
       steps.push(baseline.status === 0 ? String(baseline.stdout ?? '').trim().split('\n').pop() : `\`lab baseline\` failed (exit ${baseline.status}): run \`npm run lab -- baseline\` and add it to the PR.`);
     }
     const doctor = run('node .lab/bin/lab.mjs doctor', project);
-    steps.push(...String(doctor.stdout ?? '').trim().split('\n').filter((line) => /^(FAIL|Doctor:)/.test(line) || line.includes('Fix:')));
+    // What is not ok, each with its fix, and the last line.
+    const report = String(doctor.stdout ?? '').trim().split('\n');
+    steps.push(...report.filter((line, i) => /^(FAIL|Doctor:)/.test(line) || line.includes('Fix:') || report[i + 1]?.includes('Fix:')));
   }
   git(project, 'add', '--all');
   if (git(project, 'status', '--porcelain') === '') {

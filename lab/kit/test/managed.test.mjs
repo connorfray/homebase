@@ -132,3 +132,17 @@ test('in a repo without the kit the managed guard returns at once', (t) => {
   const { CLAUDECODE: _c, ...env } = repo.env;
   assert.equal(spawnSync(process.execPath, [guardPath], { cwd: repo.root, env, encoding: 'utf8', input: 'not json' }).status, 0);
 });
+
+test('the managed guard honours the project\'s own list of agents, and still guards that list', (t) => {
+  const { install, guardPath } = managed(t);
+  install();
+  const repo = makeRepo(t);
+  writeKit({ project: repo.root, kitCommit: 'a'.repeat(40) });
+  const file = path.join(repo.root, '.lab', 'project.json');
+  const agent = (type) => runGuard(guardPath, repo, { tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'x' } });
+  assert.equal(agent('music-theorist').code, 2);
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), extraAgents: ['music-theorist'] }));
+  assert.deepEqual(agent('music-theorist'), { code: 0, err: '' });
+  assert.equal(agent('general-purpose').code, 2);
+  assert.match(runGuard(guardPath, repo, { tool_name: 'Edit', tool_input: { file_path: file } }).err, /^lab managed guard G7: /);
+});

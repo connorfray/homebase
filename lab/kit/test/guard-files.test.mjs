@@ -206,3 +206,40 @@ test('resolver: Windows spellings', { skip: process.platform !== 'win32' && 'Win
   const gitBash = `/${root[0].toLowerCase()}${root.slice(2).replace(/\\/g, '/')}/.lab/rules.json`;
   assert.equal(resolve(gitBash).repo, '.lab/rules.json');
 });
+
+test('G7 to G9: a file in an agent\'s own checkout is judged by its path inside it', () => {
+  // The agent sits in its checkout, or the lead names the file from the main one.
+  const inside = { resolvePath: fakeResolver({ cwd: '/repo/.claude/worktrees/agent-1' }) };
+  for (const file of ['apps/web/src/main.tsx', '/repo/.claude/worktrees/agent-1/packages/core/new.test.ts', 'README.md']) allowed(file, inside);
+  allowed('.claude/worktrees/agent-1/apps/web/src/main.tsx');
+  allowed('.Claude\\Worktrees\\agent-1\\src\\a.ts');
+  // Its copies of the protected files are protected too.
+  for (const file of ['CLAUDE.md', 'apps/web/CLAUDE.md', '.lab/project.json', '.claude/settings.json', '.claude/agents/x.md', '.github/workflows/ci.yml', '.mcp.json']) {
+    deniedBy('G7', file, inside);
+    deniedBy('G7', `.claude/worktrees/agent-1/${file}`);
+    allowed(file, { ...inside, ...gateChange });
+  }
+  deniedBy('G9', '.claude/settings.local.json', { ...inside, ...gateChange });
+  deniedBy('G8', '.lab/work/lab/x/state.json', { ...inside, ...gateChange });
+  // A path that climbs out is judged where it lands, and a checkout in a checkout is
+  // read from the innermost one.
+  deniedBy('G7', '../../settings.json', inside);
+  deniedBy('G7', '../../../.lab/rules.json', inside);
+  deniedBy('G7', '.claude/worktrees/agent-1/.claude/worktrees/agent-2/.lab/rules.json');
+  allowed('.claude/worktrees/agent-1/.claude/worktrees/agent-2/src/a.ts');
+  // Nothing else under .claude/ opens up.
+  for (const file of ['.claude/worktrees', '.claude/worktrees.json', '.claude/worktree/x/a.ts', 'apps/.claude/worktrees/agent-1/a.ts']) deniedBy('G7', file);
+});
+
+test('G7: a link in an agent\'s checkout does not reach a protected file of the main one', (t) => {
+  const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'lab-kit-worktree-')));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const checkout = path.join(base, '.claude', 'worktrees', 'agent-1');
+  mkdirSync(path.join(base, '.lab'));
+  writeFileSync(path.join(base, '.lab', 'rules.json'), '{}');
+  mkdirSync(path.join(checkout, 'src'), { recursive: true });
+  symlinkSync(path.join(base, '.lab'), path.join(checkout, 'src', 'innocent'), process.platform === 'win32' ? 'junction' : 'dir');
+  const resolvePath = createPathResolver({ root: base, cwd: checkout, home: path.join(base, 'home') });
+  allowed('src/new.ts', { resolvePath });
+  deniedBy('G7', 'src/innocent/rules.json', { resolvePath });
+});

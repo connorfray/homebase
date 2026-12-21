@@ -17,7 +17,7 @@ import { decide } from '../lib/guard.mjs';
 import { fireCanary } from '../lib/hook-util.mjs';
 import { createPathResolver } from '../lib/paths.mjs';
 import { assertValid } from '../lib/schema.mjs';
-import { approvalsOf, loadSchema, readState, updateState } from '../lib/state.mjs';
+import { approvalsOf, loadSchema, projectExtras, readState, updateState } from '../lib/state.mjs';
 
 const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob']);
@@ -82,6 +82,8 @@ function main() {
     repoAt: (spec) => repoAt(cwd, spec),
     resolvePath: createPathResolver({ root: ROOT, cwd, home: homedir() }),
     isIgnored: (repoPath) => isIgnored(ROOT, repoPath),
+    // The project's own agents and MCP tools, for G10 and G12.
+    extras: () => projectExtras(ROOT),
     // What G11 checks a reviewer's report against.
     capture: () => captureInputs(ROOT, branch),
   };

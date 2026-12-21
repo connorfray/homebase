@@ -28,17 +28,36 @@ const usage = (input, output, cacheRead = 0, write5m = 0, write1h = 0) => ({
 test('prices.json fits its schema and matches section 8', () => {
   assert.deepEqual(validate(readJson('../files/.lab/schemas/prices.schema.json'), prices), []);
   assert.deepEqual(prices.models[OPUS], { inPerM: 4, outPerM: 20, cacheRead: 0.05, cacheWrite5m: 1.25, cacheWrite1h: 2 });
-  assert.equal(prices.models['claude-haiku-5-5'].inPerM, 0.1);
-  assert.equal(prices.models['claude-haiku-5-5'].outPerM, 0.5);
+  // Anthropic's price table, read 2026-12-21: dollars per million tokens for input,
+  // output, a cache read, a 5-minute write and a 1-hour write.
+  const listed = {
+    'claude-fable-5-2': [8, 40, 0.2, 10, 16],
+    'claude-opus-5-6': [4, 20, 0.2, 5, 8],
+    'claude-opus-5-5': [4, 20, 0.2, 5, 8],
+    'claude-sonnet-5-6': [2, 10, 0.1, 2.5, 4],
+    'claude-sonnet-5-5': [2, 10, 0.1, 2.5, 4],
+    'claude-haiku-5-5': [0.1, 0.5, 0.01, 0.125, 0.2],
+  };
+  assert.deepEqual(Object.keys(prices.models), Object.keys(listed));
+  for (const [id, [input, output, read, write5m, write1h]] of Object.entries(listed)) {
+    const none = { input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 };
+    const price = priceFor(prices, id);
+    close(costOf({ ...none, input: 1e6 }, price), input);
+    close(costOf({ ...none, output: 1e6 }, price), output);
+    close(costOf({ ...none, cacheRead: 1e6 }, price), read);
+    close(costOf({ ...none, cacheWrite5m: 1e6 }, price), write5m);
+    close(costOf({ ...none, cacheWrite1h: 1e6 }, price), write1h);
+  }
 });
 
 test('priceFor matches a model id or a dated form of it, nothing looser', () => {
   assert.equal(priceFor(prices, OPUS), prices.models[OPUS]);
   assert.equal(priceFor(prices, 'claude-opus-5-5-20261101'), prices.models[OPUS]);
   assert.equal(priceFor(prices, 'claude-opus-5-50'), null);
-  assert.equal(priceFor(prices, 'claude-sonnet-5-5'), null);
+  assert.equal(priceFor(prices, 'claude-sonnet-4-6'), null);
   assert.equal(priceFor(prices, undefined), null);
-  assert.equal(highestPrice(prices), prices.models[OPUS]);
+  // An unknown model is priced as the dearest one listed.
+  assert.equal(highestPrice(prices), prices.models['claude-fable-5-2']);
 });
 
 test('costOf prices each token type', () => {
@@ -104,8 +123,8 @@ test('other transcript lines are ignored', () => {
 });
 
 test('an unknown model is priced at the highest rate and marked unreliable', () => {
-  const result = meterChunk(line('msg_1', usage(1e6, 0), 'claude-sonnet-5-5'), prices);
-  close(result.costUsd, 4);
+  const result = meterChunk(line('msg_1', usage(1e6, 0), 'claude-sonnet-4-6'), prices);
+  close(result.costUsd, 8);
   assert.equal(result.reliable, false);
 });
 

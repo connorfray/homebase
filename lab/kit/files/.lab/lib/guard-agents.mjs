@@ -1,13 +1,13 @@
 // Guard rules for subagents, outside text and MCP tools (PROTOCOL.md sections 9 and 12):
 //   G10  the Agent tool starts only lab-reviewer, with the exact brief prompt and no
-//        model, or lab-scout
+//        model, lab-scout, or an agent the project lists under `extraAgents`
 //   G11  a lab-reviewer's report must match its brief, the current tree and the schema
 //   G12  WebFetch, WebSearch and MCP tools: outside text is logged, denied on critical
 //        changes unless Connor typed `allow web`; an MCP tool that is not on the read-only
-//        allowlist is denied in every lane
+//        allowlist or the project's `extraMcpTools` is denied in every lane
 //   G14  MCP tools that merge, delete, or write files or branches on GitHub
-//   GC5  a lab-reviewer may not read lab state, ignored files or .git/, so nothing the
-//        lead leaves there can coach it
+//   GC5  a lab-reviewer may not read lab state, ignored files, .git/ or another agent's
+//        working copy, so nothing left there can coach it
 
 import { deny } from './guard-util.mjs';
 import { checkCapture } from './review.mjs';
@@ -32,6 +32,16 @@ function onAllowlist(tool, allowlist) {
   );
 }
 
+// What the project lets its sessions use beyond the lab's own (state.mjs, projectExtras).
+// Without that function in the context, nothing.
+const extrasOf = (context) => context.extras?.() ?? { agents: [], mcpTools: [] };
+const unread = (extras) => (extras.problem ? ` (.lab/project.json could not be read: ${extras.problem})` : '');
+
+// True for an agent the project lists. A listed name never stands in for the lab's own
+// agents, whose dispatch is checked word for word, or for a fork, which would carry the
+// lead's whole conversation with it.
+const isExtraAgent = (type, listed) => typeof type === 'string' && type !== 'fork' && !type.startsWith('lab-') && listed.includes(type);
+
 export function decideAgent(call, active, context) {
   if (!active.has('G10')) return null;
   const input = call.input ?? {};
@@ -41,7 +51,12 @@ export function decideAgent(call, active, context) {
   }
   if (type === 'lab-scout') return null;
   if (type !== 'lab-reviewer') {
-    return deny('G10', `only lab-reviewer and lab-scout may be started, not ${type ?? 'a default agent'}`);
+    const extras = extrasOf(context);
+    if (isExtraAgent(type, extras.agents)) return null;
+    return deny(
+      'G10',
+      `only lab-reviewer, lab-scout and the agents listed under extraAgents in .lab/project.json may be started, not ${type ?? 'an agent with no name'}${unread(extras)}`,
+    );
   }
   if (input.model !== undefined) {
     return deny('G10', 'a lab-reviewer dispatch may not set a model: the agent file pins it');
@@ -68,7 +83,10 @@ export function decideOutside(call, active, context, rules) {
   }
   if (!active.has('G12')) return null;
   if (mcp && !onAllowlist(tool, rules.mcpReadOnly)) {
-    return deny('G12', `${tool} is not on the lab's list of read-only MCP tools`);
+    const extras = extrasOf(context);
+    if (!onAllowlist(tool, extras.mcpTools)) {
+      return deny('G12', `${tool} is not on the lab's list of read-only MCP tools, or under extraMcpTools in .lab/project.json${unread(extras)}`);
+    }
   }
   if (context.lane === 'critical' && !context.approvals?.allowWeb) {
     return deny(
@@ -97,7 +115,7 @@ export function decideHandback(call, active, context) {
 }
 
 const NODE_MODULES = /(^|\/)node_modules(\/|$)/i;
-const HIDDEN_NAME = /(^|[/\\*])\.(lab[/\\]+work|git)([/\\*]|$)/i;
+const HIDDEN_NAME = /(^|[/\\*])\.(lab[/\\]+work|git|claude[/\\]+worktrees)([/\\*]|$)/i;
 
 // Read, Grep and Glob. Only a lab-reviewer is restricted; every other agent returns at
 // once, and no other rule applies to these tools.
@@ -124,6 +142,7 @@ export function decideRead(call, active, context) {
   if (repo === null) return deny('GC5', `${raw} is outside the repository: ${why}`);
   const lower = repo.toLowerCase();
   if (lower === '.git' || lower.startsWith('.git/')) return deny('GC5', `${raw} is in .git/: ${why}`);
+  if (lower === '.claude/worktrees' || lower.startsWith('.claude/worktrees/')) return deny('GC5', `${raw} is in another agent's working copy: ${why}`);
   if (lower === '.lab/work' || lower.startsWith('.lab/work/')) {
     const folder = `.lab/work/${context.branch}/`.toLowerCase();
     const own =

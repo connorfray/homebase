@@ -7,7 +7,7 @@
 // this errs toward denying: every plain argument of a writing program counts as a target,
 // its source included.
 
-import { classifyPath } from './guard-files.mjs';
+import { classifyPath, insideCheckout } from './guard-files.mjs';
 import { deny, isOption } from './guard-util.mjs';
 
 // Programs whose arguments are files they create, change, move or delete.
@@ -50,6 +50,8 @@ const USER_CLAUDE = /(~|HOME\}?|USERPROFILE\}?)[/\\]+\.claude/i;
 const LOCAL_SETTINGS = /settings\.local\.json/i;
 const LAB_WORK = /\.lab[/\\]+work(?![\w-])/i;
 const LAB_TMP_ONLY = /\.lab[/\\]+tmp(?![\w-])/i;
+// The folder of an agent's own checkout (guard-files.mjs), spelled out.
+const WORKTREE_NAME = /\.claude[/\\]+worktrees[/\\]+[\w.-]+[/\\]+/gi;
 
 // Classifies text the guard cannot resolve to a path (a variable, a glob, inline code) by
 // the protected names it mentions.
@@ -57,6 +59,9 @@ function classifyMention(text, shown, active, context) {
   if (active.has('G9') && (USER_CLAUDE.test(text) || LOCAL_SETTINGS.test(text))) {
     return deny('G9', `${shown} names local or user Claude settings, which a session may not change`);
   }
+  // A path into an agent's own checkout is read from inside it, as classifyPath does,
+  // unless the text climbs: nothing here has resolved a "..".
+  if (!text.includes('..')) text = text.replace(WORKTREE_NAME, '');
   if (!PROTECTED_NAME.test(text)) return null;
   if (LAB_WORK.test(text)) {
     return active.has('G8') ? deny('G8', `${shown} names lab state: only the lab scripts write it`) : null;
@@ -223,7 +228,7 @@ export function checkWrites(command, active, context) {
       } catch {
         // not a path
       }
-      if (resolved.some((one) => one.repo?.toLowerCase().startsWith('.lab/hooks/'))) {
+      if (resolved.some((one) => one.repo !== null && insideCheckout(one.repo).toLowerCase().startsWith('.lab/hooks/'))) {
         return deny('G8', 'lab hooks are run by Claude Code, never by hand');
       }
     }

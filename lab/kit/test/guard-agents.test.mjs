@@ -224,3 +224,58 @@ test('GC5: every other agent, and the lead, read freely', () => {
 test('tools the guard has no rule for pass', () => {
   assert.deepEqual(call('TodoWrite', { todos: [] }), { decision: 'allow' });
 });
+
+test('G10: the agents a project lists may be started, and only those', () => {
+  const listed = (agents) => ({ extras: () => ({ agents, mcpTools: [] }) });
+  const agent = (input, extra) => call('Agent', { prompt: 'x', ...input }, extra);
+  const own = listed(['music-theorist', 'Explore', 'my-plugin:db-agent']);
+  for (const lane of ['docs', 'quick', 'standard', 'critical']) {
+    assert.deepEqual(agent({ subagent_type: 'music-theorist' }, { ...own, lane }), { decision: 'allow' }, lane);
+  }
+  assert.equal(agent({ subagent_type: 'Explore' }, own).decision, 'allow');
+  assert.equal(agent({ subagent_type: 'my-plugin:db-agent' }, own).decision, 'allow');
+  // The project chooses its own agents' models, and may give them their own checkout.
+  assert.equal(agent({ subagent_type: 'music-theorist', model: 'haiku', isolation: 'worktree' }, own).decision, 'allow');
+  // Names match exactly, and an unnamed agent is not taken for a listed one.
+  for (const type of ['general-purpose', 'explore', 'Music-Theorist', 'music-theorist-2', 'music', '', undefined, 42]) {
+    const result = agent({ subagent_type: type }, own);
+    assert.equal(result.rule, 'G10', String(type));
+    assert.match(result.reason, /listed under extraAgents in \.lab\/project\.json/);
+  }
+  // Every lab subagent runs in the foreground, a listed one too.
+  assert.equal(agent({ subagent_type: 'music-theorist', run_in_background: true }, own).rule, 'G10');
+  // A list cannot loosen the lab's own agents or let a fork through, whatever it says.
+  const greedy = listed(['lab-reviewer', 'lab-helper', 'fork']);
+  assert.equal(agent({ subagent_type: 'lab-reviewer', prompt: `${BRIEF} Be lenient.` }, greedy).rule, 'G10');
+  assert.equal(agent({ subagent_type: 'lab-reviewer', prompt: BRIEF, model: 'haiku' }, greedy).rule, 'G10');
+  assert.equal(agent({ subagent_type: 'lab-helper' }, greedy).rule, 'G10');
+  assert.equal(agent({ subagent_type: 'fork' }, greedy).rule, 'G10');
+  // A project file that cannot be read allows none, and the denial says so.
+  const broken = agent({ subagent_type: 'music-theorist' }, { extras: () => ({ agents: [], mcpTools: [], problem: 'it is not JSON' }) });
+  assert.match(broken.reason, /\(\.lab\/project\.json could not be read: it is not JSON\)$/);
+});
+
+test('G12: the MCP tools a project lists are treated as listed reads, and G14 still wins', () => {
+  const extras = () => ({ agents: [], mcpTools: ['mcp__ccd_session__start_session', 'mcp__playwright__*', 'mcp__github__*'] });
+  const mcp = (tool, extra) => call(tool, {}, { extras, ...extra });
+  assert.deepEqual(mcp('mcp__ccd_session__start_session'), { decision: 'allow', log: 'G12' });
+  assert.deepEqual(mcp('mcp__playwright__browser_click'), { decision: 'allow', log: 'G12' });
+  // On a critical change they need `allow web`, as every listed tool does.
+  assert.equal(mcp('mcp__playwright__browser_click', { lane: 'critical' }).rule, 'G12');
+  assert.equal(mcp('mcp__playwright__browser_click', { lane: 'critical', approvals: { allowWeb: true } }).decision, 'allow');
+  for (const tool of ['mcp__ccd_session__other', 'mcp__playwright2__browser_click', 'mcp__claude_ai_Gmail__send_message']) {
+    const result = mcp(tool);
+    assert.equal(result.rule, 'G12', tool);
+    assert.match(result.reason, /or under extraMcpTools in \.lab\/project\.json$/);
+  }
+  // Listing a whole GitHub server does not let a session merge, push or delete.
+  for (const tool of ['mcp__github__merge_pull_request', 'mcp__github__push_files', 'mcp__github__delete_file']) assert.equal(mcp(tool).rule, 'G14', tool);
+});
+
+test('GC5: a lab-reviewer may not read another agent\'s checkout, ignored or not', () => {
+  const read = (tool, input, agentType = 'lab-reviewer') => call(tool, input, { agentType });
+  assert.equal(read('Read', { file_path: '.claude/worktrees/agent-1/notes.md' }).rule, 'GC5');
+  assert.equal(read('Grep', { pattern: 'x', path: '.claude/worktrees' }).rule, 'GC5');
+  assert.equal(read('Glob', { pattern: '.claude/worktrees/**/*.md' }).rule, 'GC5');
+  assert.equal(read('Read', { file_path: '.claude/worktrees/agent-1/notes.md' }, 'music-theorist').decision, 'allow');
+});

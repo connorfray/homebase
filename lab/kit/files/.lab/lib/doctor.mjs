@@ -1,14 +1,14 @@
 // `lab doctor` (PROTOCOL.md section 12, "Versions and drift"): checks that the lab is
 // installed and live. It reports each check as ok, FAIL or "cannot check", and names the
-// fix. It changes nothing.
+// fix. A "note" is something Connor may want to change, not a fault. It changes nothing.
 
 import { execFileSync, execSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 import { unpinnedActions } from './gate-run.mjs';
 import { digestText } from './receipt.mjs';
-import { readCanaries } from './state.mjs';
+import { projectExtras, readCanaries } from './state.mjs';
 import { kitDrift, MIN_CLAUDE_CODE } from './start.mjs';
 
 export const HOOK_EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'SubagentStop', 'Stop', 'ConfigChange'];
@@ -35,7 +35,23 @@ const readJsonIf = (path) => {
 const hasLabHook = (groups) =>
   (groups ?? []).some((group) => (group.hooks ?? []).some((hook) => [hook.command, ...(hook.args ?? [])].some((part) => typeof part === 'string' && part.includes('.lab/hooks/'))));
 
-// Runs the checks. Returns [{name, status: 'ok' | 'fail' | 'unknown', detail, fix?}].
+// The project's own agents, by the name Claude Code starts them by: `name` in the file's
+// frontmatter, or else the file name. The kit's two are left out.
+function ownAgents(root) {
+  const dir = join(root, '.claude', 'agents');
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { recursive: true })
+    .map(String)
+    .filter((file) => file.endsWith('.md'))
+    .map((file) => {
+      const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(join(dir, file), 'utf8'))?.[1] ?? '';
+      return /^name:[ \t]*["']?([^"'\r\n]+?)["']?[ \t]*$/m.exec(front)?.[1] ?? basename(file, '.md');
+    })
+    .filter((name) => !name.startsWith('lab-'))
+    .sort();
+}
+
+// Runs the checks. Returns [{name, status: 'ok' | 'fail' | 'note' | 'unknown', detail, fix?}].
 //   lock      the parsed .lab/lock.json, or null
 //   kitSettings  the kit's settings (merge/settings.lab.json is not installed, so the
 //                expected deny rules and switches are read from the project file's own
@@ -98,6 +114,17 @@ export function runDoctor({ root, lock, expected, env, home, probes = {}, manage
     : ['(no skills folder)'];
   if (loose.length === 0) add('skills', 'ok', 'every lab skill loads only when typed');
   else add('skills', 'fail', `not marked disable-model-invocation: ${loose.join(', ')}`, 'Run `repair` from the homebase clone.');
+
+  // The project's own agents: the guard starts only those the project file lists, and
+  // without this line that shows up first as a denial in the middle of some task.
+  const own = ownAgents(root);
+  const { agents: listed } = projectExtras(root);
+  const blocked = own.filter((name) => !listed.includes(name));
+  if (blocked.length > 0) {
+    add('project agents', 'note', `the guard blocks ${blocked.length} of this project's ${own.length} own agents: ${blocked.join(', ')}`, 'To let sessions start them, add their names to `extraAgents` in .lab/project.json, by PR.');
+  } else if (own.length > 0) {
+    add('project agents', 'ok', `sessions may start all ${own.length} of this project's own agents`);
+  }
 
   // The session's environment.
   if (env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS === '1') add('agent teams', 'fail', 'CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS is 1', 'Connor unsets it and starts a new session.');
@@ -237,7 +264,7 @@ export function canaryReport({ root, env }) {
 }
 
 export function doctorLines(results) {
-  const mark = { ok: 'ok  ', fail: 'FAIL', unknown: '?   ' };
+  const mark = { ok: 'ok  ', fail: 'FAIL', note: 'note', unknown: '?   ' };
   const lines = results.map((r) => `${mark[r.status]} ${r.name}: ${r.detail}${r.status !== 'ok' && r.fix ? `\n       Fix: ${r.fix}` : ''}`);
   const failed = results.filter((r) => r.status === 'fail').length;
   const unknown = results.filter((r) => r.status === 'unknown').length;

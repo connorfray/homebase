@@ -41,7 +41,7 @@ async function main(input, root) {
   if (READ_TOOLS.has(tool) && agentType !== 'lab-reviewer') return;
 
   const lib = (name) => import(new URL(`./kit/lib/${name}.mjs`, import.meta.url));
-  const [{ decide }, { currentBranch, isIgnored, tryGit }, { createPathResolver }, { assertValid }, { approvalsOf, loadSchema, readState }, { captureInputs }] = await Promise.all(
+  const [{ decide }, { currentBranch, isIgnored, tryGit }, { createPathResolver }, { assertValid }, { approvalsOf, loadSchema, projectExtras, readState }, { captureInputs }] = await Promise.all(
     ['guard', 'git', 'paths', 'schema', 'state', 'capture'].map(lib),
   );
   const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
@@ -68,6 +68,9 @@ async function main(input, root) {
       repoAt,
       resolvePath: createPathResolver({ root, cwd, home: homedir() }),
       isIgnored: (repoPath) => isIgnored(root, repoPath),
+      // The one thing read from the project: which of its own agents and MCP tools it
+      // allows. This guard's own G7 keeps a session from editing that file.
+      extras: () => projectExtras(root),
       capture: () => captureInputs(root, branch),
     },
     rules,

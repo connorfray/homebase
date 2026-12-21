@@ -123,16 +123,26 @@ export function biomeEntries(json, root) {
 // True for a lint command whose output the lab can count per file and rule.
 export const isCountable = (command) => isEslint(command) || isBiome(command);
 
-// Runs the mapped lint command with JSON output and returns its problems, or null when
-// it left none to read (a crash: the caller treats that as a failed run).
-export function runLint(root, command) {
-  if (!isBiome(command)) return runEslint(root, command);
+function runBiome(root, command) {
   const result = spawnSync(`${command} --reporter=json`, { cwd: root, shell: true, encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 });
   try {
     return biomeEntries(result.stdout, root);
   } catch {
     return null;
   }
+}
+
+// The kit's own files and agents' working copies are not the project's code. A linter
+// that does not leave them out must not fail the project for them, or a kit update could
+// not pass its own check.
+const NOT_THE_PROJECTS = /^\.(lab|claude\/worktrees)\//i;
+export const ofTheProject = (entries) => entries.filter((entry) => !NOT_THE_PROJECTS.test(entry.file));
+
+// Runs the mapped lint command with JSON output and returns the project's problems, or
+// null when it left none to read (a crash: the caller treats that as a failed run).
+export function runLint(root, command) {
+  const entries = isBiome(command) ? runBiome(root, command) : runEslint(root, command);
+  return entries === null ? null : ofTheProject(entries);
 }
 
 // `lab baseline`: writes .lab/baseline.json from the lint problems on this commit.

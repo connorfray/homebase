@@ -234,7 +234,7 @@ test('update: same version changes nothing, an older kit is refused, and install
   runInstall({ project: repo.root, homebase: homebase.root, mode: 'install', env });
   repo.git('switch', '-q', 'main');
   repo.git('merge', '-q', '--ff-only', `lab/install-kit-${kitVersion()}`);
-  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'install', env }).join('\n'), /already installed \(0\.1\.2\): use `update`/);
+  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'install', env }).join('\n'), /already installed \(0\.1\.3\): use `update`/);
   const same = runInstall({ project: repo.root, homebase: homebase.root, mode: 'update', env });
   assert.equal(same.ok, true);
   assert.match(same.lines[0], /^Nothing to change: the project already holds kit /);
@@ -243,8 +243,8 @@ test('update: same version changes nothing, an older kit is refused, and install
   t.after(() => rmSync(old, { recursive: true, force: true }));
   writeFileSync(path.join(old, 'VERSION'), '0.0.9\n');
   repo.git('switch', '-q', 'main');
-  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'update', env, kit: old }).join('\n'), /kit 0\.0\.9 is older than the installed 0\.1\.2: downgrades are refused/);
-  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'repair', env, kit: old }).join('\n'), /repair restores the locked release \(0\.1\.2\)/);
+  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'update', env, kit: old }).join('\n'), /kit 0\.0\.9 is older than the installed 0\.1\.3: downgrades are refused/);
+  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'repair', env, kit: old }).join('\n'), /repair restores the locked release \(0\.1\.3\)/);
 });
 
 test('repair restores a kit file that was changed, on its own branch', (t) => {

@@ -210,7 +210,7 @@ The lab is meant to take over work on your current app. I read its repo on 2026-
 3. **Coverage tool.** The app uses Vitest's v8 coverage; the kit's bug-fix check assumes the Istanbul one. Either the kit supports both or the app switches.
 4. **A Claude API key in GitHub.** The repo stores one as a repository secret for a task workflow. The lab's rule is no model keys in GitHub, because a PR can change a workflow and read repository secrets. Remove the secret and that workflow, and rotate the key.
 5. **Deploys.** The app already deploys on merge through Cloudflare's own Git-connected builds, so the lab's deploy workflow is not needed there. Keep Cloudflare's, with preview builds for branches reviewed against the earlier warning about their build token.
-6. **Existing session files.** The app has its own handoff, status and to-do files, Claude settings, skills and agents. The installer merges settings; the handoff and status files map onto the lab's notebook and handoff rules, and that mapping is a decision for the first lab session there.
+6. **Existing session files.** The app has its own handoff, status and to-do files, Claude settings, skills and agents. The installer merges settings; the handoff and status files map onto the lab's notebook and handoff rules, and that mapping is a decision for the first lab session there. The app's own agents and tools stay blocked until the project's settings file lists them (kit 0.1.3); a session cannot add to that list without your `gate change`.
 
 Until item 1 is done, do not turn on auto-merge for that repo: its merge would wait two hours per push.
 

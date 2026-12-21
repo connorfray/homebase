@@ -1,5 +1,41 @@
 # Lab kit changelog
 
+## 0.1.3
+
+Found by firing a pilot-app session's usual calls at the installed guard: it blocked all
+of the app's own agents, in every session, with or without a `/lab` change.
+
+- A project's own agents and tools: `extraAgents` and `extraMcpTools` in
+  `.lab/project.json` name the agents and MCP tools its sessions may use beyond the
+  lab's own (G10 and G12). Both are optional, and nothing is listed by default. A list
+  cannot name the lab's agents, a fork or every MCP server; G14 still stops a listed
+  GitHub tool from merging, pushing or deleting; and the file is a G7 path, so a session
+  adds to it only after `gate change`. A file that cannot be read allows nobody. The
+  managed guard reads the same list. What this gives up: a listed agent's work is not a
+  lab review, and it runs on the project's own prompt and model.
+- An agent's own checkout: Claude Code gives an agent with `isolation: worktree` a copy
+  of the repository under `.claude/worktrees/`, and G7 protects everything under
+  `.claude/`, so such an agent could not edit one file. A path in a checkout is now
+  judged by the path inside it: its app code may change, and its own `.lab/`, `.claude/`,
+  `.github/` and `CLAUDE.md` are protected like the main ones. A reviewer may not read
+  there (GC5).
+- `update` and `repair` leave `.lab/baseline.json` alone. Every update took the lint
+  baseline again, and `lab-gate` failed the PR for changing a file that is not the
+  kit's. The lint count now leaves out the kit's own files and agents' checkouts, so an
+  update cannot bring new problems of its own.
+- Prices: `.lab/prices.json` holds the current Claude models, read from Anthropic's price
+  table on 2026-12-21. Fable 5.2 was priced at half its rate and Haiku 5.5's cache reads
+  at half theirs; Opus 5.6 and the Sonnets were unknown, which marked the meter
+  unreliable.
+- `lab doctor` notes which of the project's own agents the guard blocks, so an install
+  says so instead of a session finding out. The installer prints that note, and no
+  longer prints a fix without the check it belongs to.
+- New repos: git and ESLint ignore agents' checkouts.
+- Known and left alone: Haiku 5.5 costs five times as much for a prompt over 100,000
+  tokens, and the meter prices it at the lower rate. In a repo made by `install --new`,
+  `build` fails until there is a workspace and `e2e` until there is a browser test, so
+  the first critical change has to bring both: no tests is never a pass.
+
 ## 0.1.2
 
 - The run on main after a merge (`lab check --ci` on a push) no longer fails on

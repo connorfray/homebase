@@ -22,6 +22,19 @@ export function loadSchema(name) {
   return schemaCache.get(name);
 }
 
+// The agents and MCP tools the project lets its sessions use beyond the lab's own, from
+// .lab/project.json, which a session changes only with `gate change`. A file that cannot
+// be read allows none, and `problem` says why.
+export function projectExtras(root) {
+  try {
+    const text = readFileSync(join(root, '.lab', 'project.json'), 'utf8');
+    const project = assertValid(loadSchema('project'), JSON.parse(text), '.lab/project.json');
+    return { agents: project.extraAgents ?? [], mcpTools: project.extraMcpTools ?? [] };
+  } catch (error) {
+    return { agents: [], mcpTools: [], problem: error.message.split('\n')[0].slice(0, 160) };
+  }
+}
+
 export const workDir = (root) => join(root, '.lab', 'work');
 // A branch name with "/" becomes nested folders: .lab/work/lab/x/state.json.
 export const branchDir = (root, branch) => join(workDir(root), ...branch.split('/'));
