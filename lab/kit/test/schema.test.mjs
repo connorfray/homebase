@@ -191,3 +191,10 @@ test('each config schema rejects an unknown key, a missing key and a wrong value
   assert.ok(bad('components', { parts: [{ ...samples.components.parts[0], kind: 'ceremony' }] }));
   assert.ok(bad('baseline', { entries: [{ check: 'lint', file: 'a', rule: 'r', count: 1.5 }] }));
 });
+
+test('checkTimeoutMinutes is optional in the project file, and held between 1 and 60', () => {
+  assert.deepEqual(validate(schema('project'), { ...samples.project, checkTimeoutMinutes: 30 }), []);
+  assert.equal(messages(schema('project'), { ...samples.project, checkTimeoutMinutes: 0 }).length, 1);
+  assert.equal(messages(schema('project'), { ...samples.project, checkTimeoutMinutes: 61 }).length, 1);
+  assert.equal(messages(schema('project'), { ...samples.project, checkTimeoutMinutes: 2.5 }).length, 1);
+});

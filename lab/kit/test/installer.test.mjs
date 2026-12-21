@@ -78,6 +78,17 @@ test('proposeCommands maps what the project has, and tests straight to their run
   assert.deepEqual(proposeCommands(null), {});
 });
 
+test('end-to-end tests are proposed only with a Playwright config at the project root', (t) => {
+  const repo = makeRepo(t);
+  // Playwright is installed, and its config lives in a subfolder: the bare command would
+  // find no config, so nothing is proposed.
+  repo.write('tests/e2e/playwright.config.ts', 'export default {};\n');
+  assert.equal(proposeCommands(PACKAGE, repo.root).e2e, undefined);
+  assert.equal(proposeCommands(PACKAGE, repo.root).unit, 'npx vitest run');
+  repo.write('playwright.config.mjs', 'export default {};\n');
+  assert.equal(proposeCommands(PACKAGE, repo.root).e2e, 'npx playwright test');
+});
+
 test('writeKit copies, merges and seeds, and the lock matches what is on disk', (t) => {
   const repo = project(t);
   const result = writeKit({ project: repo.root, kitCommit: COMMIT, now: NOW });
@@ -101,7 +112,8 @@ test('writeKit copies, merges and seeds, and the lock matches what is on disk', 
   // Seeds, with the commands proposed from package.json.
   const projectJson = readJson(at('.lab/project.json'));
   assert.deepEqual(validate(schema('project'), projectJson), []);
-  assert.deepEqual(projectJson.commands, proposeCommands(PACKAGE));
+  assert.deepEqual(projectJson.commands, proposeCommands(PACKAGE, repo.root));
+  assert.equal(projectJson.commands.e2e, undefined, 'no Playwright config at the root');
   assert.deepEqual([projectJson.reviews, projectJson.gateMode], ['off', 'observe']);
   for (const file of ['.lab/quarantine.json', '.dependency-cruiser.cjs', 'docs/lab/index.md', 'docs/lab/decisions/0001-adopt-lab.md']) assert.ok(existsSync(at(file)), file);
   // package.json: the lab script and the pinned devDependency, nothing else touched.
@@ -222,7 +234,7 @@ test('update: same version changes nothing, an older kit is refused, and install
   runInstall({ project: repo.root, homebase: homebase.root, mode: 'install', env });
   repo.git('switch', '-q', 'main');
   repo.git('merge', '-q', '--ff-only', `lab/install-kit-${kitVersion()}`);
-  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'install', env }).join('\n'), /already installed \(0\.1\.0\): use `update`/);
+  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'install', env }).join('\n'), /already installed \(0\.1\.1\): use `update`/);
   const same = runInstall({ project: repo.root, homebase: homebase.root, mode: 'update', env });
   assert.equal(same.ok, true);
   assert.match(same.lines[0], /^Nothing to change: the project already holds kit /);
@@ -231,8 +243,8 @@ test('update: same version changes nothing, an older kit is refused, and install
   t.after(() => rmSync(old, { recursive: true, force: true }));
   writeFileSync(path.join(old, 'VERSION'), '0.0.9\n');
   repo.git('switch', '-q', 'main');
-  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'update', env, kit: old }).join('\n'), /kit 0\.0\.9 is older than the installed 0\.1\.0: downgrades are refused/);
-  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'repair', env, kit: old }).join('\n'), /repair restores the locked release \(0\.1\.0\)/);
+  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'update', env, kit: old }).join('\n'), /kit 0\.0\.9 is older than the installed 0\.1\.1: downgrades are refused/);
+  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'repair', env, kit: old }).join('\n'), /repair restores the locked release \(0\.1\.1\)/);
 });
 
 test('repair restores a kit file that was changed, on its own branch', (t) => {

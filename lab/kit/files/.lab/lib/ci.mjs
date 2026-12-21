@@ -47,6 +47,13 @@ export function runCiChecks({ root, base, labels = [], prBody = '', evidencePath
   const approvals = record.status === 'ok' && record.value.kind === 'change' ? record.value.approvals : [];
   const from = mergeBase(root, base, 'HEAD');
   const started = Date.now();
+  // A kit PR (its receipt is a kit receipt) writes the kit's own workflows and scripts,
+  // which diff-guard would hold for Connor's decision on every install and update. Those
+  // files are left to lab-gate, which compares each one with the release on homebase.
+  // Only the files the kit receipt lists are left out, and the architecture rules file
+  // an install seeds; anything else in the PR is judged as usual.
+  const kitFiles = record.status === 'ok' && record.value.kind !== 'change' ? new Set(Object.keys(record.value.files)) : null;
+  const exempt = (item) => kitFiles !== null && item.file !== undefined && (kitFiles.has(item.file) || (item.file === '.dependency-cruiser.cjs' && showFile(root, from, item.file) === null));
   const run = runChecks({
     root,
     lanes: lanes.value,
@@ -54,6 +61,10 @@ export function runCiChecks({ root, base, labels = [], prBody = '', evidencePath
     // checks run, since the PR would otherwise choose its own commands.
     project: project.fromBase ? project.value : { ...project.value, commands: {} },
     state: { base: from, approvals, lane: { effective: labelLane(labels) ?? 'docs' } },
+    // With no commands to run, the lane's commands are not counted as missing: the PR
+    // that installs the kit could never pass its own check otherwise.
+    builtinsOnly: !project.fromBase,
+    exempt,
   });
   const lines = [...run.lines];
   if (!project.fromBase) lines.push('The base branch has no .lab/project.json yet: only the built-in checks ran.');

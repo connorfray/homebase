@@ -75,9 +75,16 @@ function compareVersions(a, b) {
   return 0;
 }
 
+// The Playwright config names `npx playwright test` finds on its own, at the root.
+const PLAYWRIGHT_CONFIGS = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'].map((ext) => `playwright.config.${ext}`);
+
 // Proposes lab commands from the project's package.json scripts. Unit and end-to-end
 // tests are mapped straight to their runners, so `lab check` can add a report.
-export function proposeCommands(packageJson) {
+//   project  the project folder, when there is one to look in. End-to-end tests are
+//            proposed only with a Playwright config at its root: a project that keeps
+//            the config elsewhere runs its suite its own way, and the bare command
+//            would find no config there.
+export function proposeCommands(packageJson, project = null) {
   const scripts = packageJson?.scripts ?? {};
   const commands = {};
   for (const [command, names] of Object.entries(PROPOSALS)) {
@@ -90,7 +97,8 @@ export function proposeCommands(packageJson) {
   if (deps.eslint) commands.lint = 'npx eslint . --max-warnings 0';
   else if (deps['@biomejs/biome']) commands.lint = 'npx biome lint .';
   if (deps.vitest) commands.unit = 'npx vitest run';
-  if (deps['@playwright/test']) commands.e2e = 'npx playwright test';
+  const rootConfig = project === null || PLAYWRIGHT_CONFIGS.some((name) => existsSync(join(project, name)));
+  if (deps['@playwright/test'] && rootConfig) commands.e2e = 'npx playwright test';
   return commands;
 }
 
@@ -103,7 +111,7 @@ export function proposalsFor({ project, fresh = false }) {
   if (existsSync(join(project, '.lab', 'project.json'))) return null;
   if (fresh) return { ...NEW_COMMANDS };
   const file = join(project, 'package.json');
-  return proposeCommands(existsSync(file) ? readJson(file) : null);
+  return proposeCommands(existsSync(file) ? readJson(file) : null, project);
 }
 
 // The prompt of section 12: Connor accepts, edits or leaves UNMAPPED each command.
@@ -170,7 +178,7 @@ export function writeKit({ project, kit = KIT, kitCommit, now = new Date(), fres
     if (path === '.lab/project.json') {
       const seeded = JSON.parse(content);
       // What Connor settled at the prompt, or else the installer's own proposals.
-      seeded.commands = commands ?? (fresh ? { ...NEW_COMMANDS } : proposeCommands(packageJson));
+      seeded.commands = commands ?? (fresh ? { ...NEW_COMMANDS } : proposeCommands(packageJson, project));
       // A new repo starts with the gate enforcing and reviews on; an existing one
       // starts in observe mode with reviews off (section 2).
       if (fresh) Object.assign(seeded, { gateMode: 'enforce', reviews: 'on' });
