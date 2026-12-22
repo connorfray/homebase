@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { briefPath, checkBrief, looksLikeFix } from '../files/.lab/lib/brief.mjs';
-import { hasHandoff, MAX_LINES, PHASES, readNotes } from '../files/.lab/lib/flow.mjs';
+import { clipChecks, hasHandoff, MAX_LINES, PHASES, readNotes } from '../files/.lab/lib/flow.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
 import { loadSchema, readState, updateState, writeState } from '../files/.lab/lib/state.mjs';
 import { makeRepo } from './helpers.mjs';
@@ -231,4 +231,22 @@ test('commands that need a change say so, and a step not built yet is named as s
   assert.match(lab('brief').err, /no change is in progress on this branch/);
   assert.equal(lab('note', 'x').code, 1);
   assert.match(lab('help').out, /Commands: size, gate, start, next, brief, note/);
+});
+
+test('a long check run shows what failed first, and the checks that passed on one line', () => {
+  const first = 'Checks for lane critical, on tree 0123456789ab:';
+  const passed = ['secrets', 'typecheck', 'lint', 'depcruise', 'build', 'migrations'].map((name) => `- ${name}: pass`);
+  const short = [first, ...passed, '- unit: pass (9 tests, 1 skipped)', '- ratchet: FAIL (unit: 8 tests, down from 9 on the base)'];
+  assert.deepEqual(clipChecks(short), short, 'as it came, while it fits');
+  const guard = ["- diff-guard: FAIL (skip needs Connor's decision)", "    skip: src/a.test.ts:3 it.skip('adds')"];
+  const kept = ['- gitleaks: not installed here', '- e2e: pass, flaky: failed once and passed on a rerun (4 tests, 0 skipped)', '- ratchet: pass (unit 8)', '  Connor allowed deleted-test: unit: 8 tests, down from 9 on the base'];
+  const asked = ['- acceptance A1 (it adds): VERIFIED, by red-green test', '- acceptance A2 (it opens): INCONCLUSIVE (a live run is for Connor to see)', '- acceptance A3 (it saves): NOT VERIFIED (`npx vitest run` fails)'];
+  const long = [first, kept[0], ...passed, ...guard, '- unit: pass (9 tests, 1 skipped)', '- types: UNMAPPED (map it)', ...kept.slice(1), ...asked];
+  assert.ok(long.length > MAX_LINES);
+  assert.deepEqual(clipChecks(long), [first, ...guard, '- types: UNMAPPED (map it)', asked[1], asked[2], '- 7 checks: pass', ...kept, asked[0]]);
+  // What still does not fit is cut at the end, never what failed.
+  const failing = Array.from({ length: 5 }, (_, i) => [`- c${i}: FAIL (exit 1)`, '    why', '    where']).flat();
+  const cut = clipChecks([first, ...passed, ...failing.slice(0, 12), ...kept]);
+  assert.deepEqual([cut.length, cut.slice(1, 13), cut[13], cut[14]], [MAX_LINES, failing.slice(0, 12), '- 6 checks: pass', '(and 4 more lines)']);
+  assert.equal(clipChecks([first, ...failing, ...passed]).at(-1), '(and 3 more lines)');
 });

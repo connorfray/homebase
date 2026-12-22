@@ -11,7 +11,7 @@ import { join } from 'node:path';
 
 import { isLockfile, lockfileProblems, runAudits } from './deps.mjs';
 import { parseDiff } from './diff.mjs';
-import { findItems, judge } from './diffguard.mjs';
+import { compareTests, findItems, isTestCode, judge } from './diffguard.mjs';
 import { decidedRules } from './gate.mjs';
 import { runGitleaks } from './gitleaks.mjs';
 import { diffText, git, laneInputs, listFiles, mergeBase, showFile, status, treeOf } from './git.mjs';
@@ -96,6 +96,42 @@ export function readReport(path) {
   }
   return null;
 }
+
+// The path in the repository of a file that a report names by its full path, or null for one
+// that is elsewhere. Windows paths compare without regard to case in the part before it (a
+// drive letter may be c: or C:).
+const slashed = (text) => String(text).replaceAll('\\', '/');
+function pathIn(root, path) {
+  const folder = `${slashed(root).replace(/\/+$/, '')}/`;
+  return slashed(path).slice(0, folder.length).toLowerCase() === folder.toLowerCase() ? slashed(path).slice(folder.length) : null;
+}
+
+// What the tests of each file did, by the JSON report of a Vitest run: a map from its path
+// to [{titles, ran}], where the titles of the blocks around a test stand before its own.
+export function readResults(reportFile, root) {
+  const results = new Map();
+  let report;
+  try {
+    report = JSON.parse(readFileSync(reportFile, 'utf8'));
+  } catch {
+    return results;
+  }
+  for (const { name, assertionResults = [] } of report?.testResults ?? []) {
+    const path = pathIn(root, name);
+    const tests = assertionResults.map(({ ancestorTitles = [], title, status }) => ({ titles: [...ancestorTitles, title], ran: status === 'passed' || status === 'failed' }));
+    // Two projects of one Vitest config can each run the file.
+    if (path !== null) results.set(path, [...(results.get(path) ?? []), ...tests]);
+  }
+  return results;
+}
+
+// Diff-guard items to look at, each with its file and line: the first few of each rule.
+const SHOWN = 3;
+const itemLines = (items) =>
+  [...Map.groupBy(items, ({ rule }) => rule)].flatMap(([rule, all]) => [
+    ...all.slice(0, SHOWN).map(({ file, line, text }) => `    ${[`${rule}:`, line === undefined ? file : `${file}:${line}`, text].filter(Boolean).join(' ')}`.slice(0, 160)),
+    ...(all.length > SHOWN ? [`    ${rule}: and ${all.length - SHOWN} more`] : []),
+  ]);
 
 // The command as it is run: for the two runners the lab knows, flags are added so the
 // run leaves a JSON report and skips the lab's repro folder.
@@ -278,14 +314,8 @@ export function measuredCommand(root, command, file) {
 //   root  the repository folder: the report names files by their full path, and the
 //         finding by its path in the repository
 export function coversLines(json, file, start, end, root) {
-  const report = JSON.parse(json);
-  const slashed = (text) => String(text).replaceAll('\\', '/');
-  const wanted = slashed(file);
-  const prefix = `${slashed(root).replace(/\/+$/, '')}/`;
-  for (const [path, entry] of Object.entries(report)) {
-    const seen = slashed(entry?.path ?? path);
-    // Windows paths compare without regard to case (a drive letter may be c: or C:).
-    if (seen.slice(0, prefix.length).toLowerCase() !== prefix.toLowerCase() || seen.slice(prefix.length) !== wanted) continue;
+  for (const [path, entry] of Object.entries(JSON.parse(json))) {
+    if (pathIn(root, entry?.path ?? path) !== slashed(file)) continue;
     for (const [id, where] of Object.entries(entry.statementMap ?? {})) {
       if ((entry.s?.[id] ?? 0) > 0 && where.start.line <= end && where.end.line >= start) return true;
     }
@@ -303,10 +333,22 @@ function runMapped(root, name, mapped, tree, limitMs) {
   return first;
 }
 
+// Holds the tests of the changed files against those on the base, by what the unit run did
+// with them (compareTests). Without a run that passed, only their text is compared, and so
+// with one that picks tests by name: it says nothing of the others.
+function compareRun({ root, base, files, unit }) {
+  const isWhole = unit?.exit === 0 && !/\s(-t|--testNamePattern)\b/.test(unit.cmd);
+  const results = isWhole ? readResults(join(root, '.lab', 'tmp', 'report-unit.json'), root) : new Map();
+  const from = mergeBase(root, base, 'HEAD');
+  const changed = files.filter((file) => isTestCode(file) || results.has(file.path));
+  return compareTests(changed.map(({ path }) => ({ path, before: showFile(root, from, path), now: showFile(root, 'HEAD', path) })), results);
+}
+
 // Runs the lane's checks. Returns {ok, checks, lines, lane, open}:
 //   checks  the entries for state.checks, all for the current tree
 //   lines   what to print
-//   open    diff-guard rules that need Connor's decision, for the diff or for the ratchet
+//   open    diff-guard rules that need Connor's decision, for the diff, for tests that no
+//           longer run, or for the ratchet
 //   limitMs  how long one mapped command may run
 export function runChecks({ root, state, lanes, project, builtinsOnly = false, exempt = () => false, guardReportsOnly = false, limitMs = commandTimeoutMs(project) }) {
   if (status(root).length > 0) {
@@ -343,6 +385,7 @@ export function runChecks({ root, state, lanes, project, builtinsOnly = false, e
     lines.push(`- diff-guard: not judged after a merge (decided on the PR: ${guard.open.join(', ')})`);
   } else {
     builtin('diff-guard', 'lab check diff-guard', guard.open.map((rule) => `${rule} needs Connor's decision`));
+    lines.push(...itemLines(items.filter(({ rule }) => guard.open.includes(rule))));
   }
 
   // Any change to a lockfile: every package must come from the npm registry, under its
@@ -420,10 +463,25 @@ export function runChecks({ root, state, lanes, project, builtinsOnly = false, e
       ok = false;
     }
   }
+  // The diff-guard items that only a run can show: tests that no longer run.
+  const compared = builtinsOnly ? { items: [], markers: [], fresh: [] } : compareRun({ root, base: state.base, files, unit: checks.find(({ name }) => name === 'unit') });
+  const [off, fresh] = [compared.items, compared.fresh].map((all) => all.filter((item) => !exempt(item) && !items.some(({ rule, file, line }) => rule === item.rule && file === item.file && line === item.line)));
+  if (off.length > 0) {
+    const { warn: rules, open: undecided } = judge(off, lane, guardReportsOnly ? off.map(({ rule }) => rule) : decided);
+    const verdict = guardReportsOnly ? `not judged after a merge (decided on the PR: ${rules.join(', ')})` : `pass (Connor allowed ${rules.join(', ')})`;
+    lines.push(`- diff-guard, by what ran: ${undecided.length === 0 ? verdict : `FAIL (${undecided.map((rule) => `${rule} needs Connor's decision`).join('; ')})`}`, ...itemLines(off));
+    if (undecided.length > 0) {
+      Object.assign(checks.find(({ name }) => name === 'diff-guard'), { failKind: 'found', exit: 1 });
+      open.push(...undecided.filter((rule) => !open.includes(rule)));
+      ok = false;
+    }
+  }
+  if (fresh.length > 0) lines.push('- new tests that did not run:', ...itemLines(fresh));
+
   // The test ratchet, from the standard lane up: no fewer tests than the base, no more
   // skips, unless Connor allowed it. It is static, so it runs even when a test above failed.
   if (!builtinsOnly && laneRank(lane) >= laneRank('standard')) {
-    const markers = items.filter(({ rule }) => ['skip', 'todo', 'fixme'].includes(rule));
+    const markers = [...items.filter(({ rule }) => ['skip', 'todo', 'fixme'].includes(rule)).map(({ rule }) => ({ rule })), ...compared.markers];
     const ran = checks.some(({ name, testsRun }) => TEST_COMMANDS.has(name) && testsRun > 0);
     const ratchet = runRatchet({ root, base: state.base, commands: project.commands, markers, ran, decided, reportOnly: guardReportsOnly, limitMs });
     lines.push(...ratchet.lines);

@@ -30,9 +30,25 @@ function endOfInner(text, i) {
     else if (text[k] === '}') {
       if (depth === 0) return k;
       depth -= 1;
-    } else if (/['"`]/.test(text[k])) k = Math.max(k, text.indexOf(text[k], k + 1));
+    } else if (text[k] === '`') k = endOfTemplate(text, k + 1);
+    else if (/['"]/.test(text[k])) {
+      // To the same quote on this line. Where there is none, it is no string: /'/
+      let end = k + 1;
+      while (end < text.length && text[end] !== '\n' && text[end] !== text[k]) end += text[end] === '\\' ? 2 : 1;
+      if (text[end] === text[k]) k = end;
+    }
   }
   return text.length;
+}
+
+// Index of the backtick that closes the template whose text starts at `i`.
+function endOfTemplate(text, i) {
+  let k = i;
+  while (k < text.length && text[k] !== '`') {
+    if (text.startsWith('${', k)) k = endOfInner(text, k + 2) + 1;
+    else k += text[k] === '\\' ? 2 : 1;
+  }
+  return k;
 }
 
 // Reads the string whose body starts at `i` and ends at `quote`: its parts, {text} or
@@ -60,13 +76,15 @@ function readString(text, i, quote, { raw = false, mark = null, python = false }
   return { parts, end: text.startsWith(quote, k) ? k + quote.length : k };
 }
 
-// The words and signs of a script. Each knows the bracket around it (`up`), an opening
-// bracket the one that closes it (`close`), and that one its opening bracket (`open`). A
-// python line end carries the indentation of the next line. Comments are left out.
+// The words and signs of a script. Each knows where it stands (`at`) and the bracket around
+// it (`up`), an opening bracket the one that closes it (`close`), and that one its opening
+// bracket (`open`). A python line end carries the indentation of the next line. Comments are
+// left out.
 export function readTokens(source, python) {
   const tokens = [];
   const open = [];
-  const push = (type, value, more) => tokens.push({ type, value, up: open.at(-1) ?? -1, ...more });
+  let here = 0;
+  const push = (type, value, more) => tokens.push({ type, value, at: here, up: open.at(-1) ?? -1, ...more });
   const sign = (value, more) => {
     const start = /^[)\]}]$/.test(value) ? open.pop() : undefined;
     if (start !== undefined) tokens[start].close = tokens.length;
@@ -98,6 +116,7 @@ export function readTokens(source, python) {
     for (let i = 0; i < text.length; ) {
       const c = text[i];
       let m;
+      if (text === source) here = i; // and not in the code inside a string
       if (c === '\n' && python) {
         m = at(LINE_END, text, i);
         if (open.length === 0) push('line', '\n', { indent: m[1].length });
@@ -116,7 +135,7 @@ export function readTokens(source, python) {
         continue;
       } else if ((m = at(NAME, text, i))) push('name', m[0]);
       else if ((m = at(NUMBER, text, i))) push('number', m[0]);
-      else if (!python && c === '/' && !afterValue() && (m = at(REGEX, text, i))) push('regex', '');
+      else if (!python && c === '/' && !afterValue() && tokens.at(-1)?.value !== '<' && (m = at(REGEX, text, i))) push('regex', ''); // `</b>` closes a tag
       else {
         m = at(SIGN, text, i) ?? [c];
         sign(m[0] === '?.' ? '.' : m[0]);

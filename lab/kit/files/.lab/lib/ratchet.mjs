@@ -5,9 +5,10 @@
 //
 // What the lists hold was read from Vitest 4.1.11 and 5.1.2 and Playwright 1.66.1:
 // - Vitest, when it only reads the files, lists the calls of `test` and `it`. A test turned
-//   into `test.skip`, `test.todo` or `test.skipIf` leaves the list, so it shows up here as a
-//   lower count. `test.each` is one entry. A test that a condition keeps from running stays
-//   on the list: the diff-guard looks for those.
+//   into `test.skip`, `test.todo` or `test.skipIf`, or given the option `{ skip: true }`,
+//   leaves the list, so it shows up here as a lower count. `test.each` is one entry. A test
+//   that a condition keeps from running stays on the list: compareTests in diffguard.mjs
+//   looks for those.
 // - A test file in which it finds no test, since a function makes them all, leaves it with
 //   no list at all. So does one that it cannot read.
 // - Playwright lists every test for each project, with `expectedStatus: "skipped"` on a
@@ -20,23 +21,21 @@ import { join, relative } from 'node:path';
 
 import { git, tryGit } from './git.mjs';
 import { firstLine, plain, RAISE_LIMIT, runCommand } from './run.mjs';
-import { readTokens } from './script-parser.mjs';
+import { startsWithTest } from './test-file.mjs';
 
 // True for a listed call that is no test. Vitest takes any name that starts with `test` or
-// ends in `Test` for one, so a helper such as `testEnv({ DB })` is on its list. A test is
-// given a function after its name.
+// ends in `Test` for one, so a helper such as `testEnv({ DB })` is on its list, and so is a
+// function of the project's own that is called `test`, as in `test(grid)`.
 //   lines  the lines of the file, and `location` where in it the call stands
 function isHelper(lines, location) {
   if (location === undefined) return false;
   const text = lines.slice(location.line - 1, location.line + 40).join('\n');
   // Vitest 4.1 counts columns from 0, and Vitest 5 from 1.
   const from = /[\w$]/.test(text[location.column - 1] ?? '') ? location.column - 1 : location.column;
-  const name = /^[\w$]*/.exec(text.slice(from))[0];
-  if (name === 'test' || !/^test|Test$/.test(name)) return false;
-  const tokens = readTokens(text.slice(from), false);
-  const open = tokens.findIndex(({ type, value }) => type === 'sign' && value === '(');
-  const given = tokens.filter(({ up }) => up === open).map(({ value }) => value);
-  return !given.includes(',') || !given.slice(given.indexOf(',')).some((value) => value === '=>' || value === 'function');
+  const call = text.slice(from);
+  const name = /^[\w$]*/.exec(call)[0];
+  if (/^(it|test)$/.test(name)) return /^\w+\s*\(\s*[\w$.]+\s*\)/.test(call);
+  return /^test|Test$/.test(name) && !startsWithTest(call);
 }
 
 // Counts a `vitest list --json` file: {tests, skipped, files}, with the file of each test.
@@ -70,20 +69,17 @@ export function countPlaywrightList(text) {
 
 // What the ratchet holds against a change: [{rule, text}]. Empty means it passes.
 //   base, head  {unit?: {tests, skipped, files?}, e2e?: {tests, skipped}}
-//   markers     the skip, todo and fixme markers the change adds, as the diff-guard found
-//               them: [{rule, file, text}]
+//   markers     the tests that `.skip` or its like took off Vitest's list, with the file each
+//               was in (compareTests), and the markers on the lines of the diff, without
+//               one: [{rule, from?}]
 //   ran         true when a test command ran at least one test on this change
 //   rule        the diff-guard rule whose `diff-guard ok` lets it through, or null when
 //               nothing does
 // The decision on a marker covers what the marker does to the count too: Vitest leaves a
-// skipped test out of its list, and Playwright lists a fixme as skipped. A marker on one
-// test takes one off the list, and one on a block of them any number.
+// skipped test out of its list, and Playwright lists a fixme as skipped.
 export function ratchetProblems(base, head, markers = [], ran = false) {
   const problems = [];
   const add = (rule, text) => problems.push({ rule, text });
-  const reach = new Map();
-  for (const { file, text = '' } of markers) reach.set(file, (reach.get(file) ?? 0) + (/(^|[^\w.])x?(it|test)\b(?!\.describe\b)/.test(text) ? 1 : Infinity));
-  const fallIn = (file, before, now) => [before, now].map(({ files = [] }) => files.filter((listed) => listed.endsWith(`/${file}`)).length).reduce((a, b) => a - b);
   const added = new Set(markers.map(({ rule }) => rule));
   const skipRule = added.has('fixme') && !added.has('skip') ? 'fixme' : 'skip';
   const counts = Object.values(head);
@@ -92,8 +88,8 @@ export function ratchetProblems(base, head, markers = [], ran = false) {
     const before = base[name];
     if (!before) continue; // new on this change: nothing to fall below
     const fall = before.tests - now.tests;
-    const marked = [...reach].reduce((sum, [file, most]) => sum + Math.min(most, fallIn(file, before, now)), 0);
-    if (fall > 0) add(fall <= marked ? markers.find(({ file }) => fallIn(file, before, now) > 0).rule : 'deleted-test', `${name}: ${now.tests} tests, down from ${before.tests} on the base`);
+    const off = markers.filter(({ from }) => from !== undefined && (before.files ?? []).some((file) => file.endsWith(`/${from}`)));
+    if (fall > 0) add(fall <= off.length ? off[0].rule : 'deleted-test', `${name}: ${now.tests} tests, down from ${before.tests} on the base`);
     if (now.skipped > before.skipped) add(skipRule, `${name}: ${now.skipped} skipped tests, up from ${before.skipped} on the base`);
   }
   for (const name of Object.keys(base)) {
@@ -195,7 +191,7 @@ function listCounts({ dir, commands, tmp, tag, readOnly, limitMs, exec }) {
 // Runs the ratchet for the committed head against `base`. The base is checked out to
 // a worktree under .lab/tmp/, where the runners still find the head's node_modules.
 //   commands    the mapped commands, from the base branch's project.json
-//   markers     the skip, todo and fixme markers the change adds: [{rule, file, text}]
+//   markers     as for ratchetProblems
 //   ran         true when a test command ran at least one test on the head
 //   decided     the diff-guard rules Connor allowed for this change
 //   reportOnly  true for the run after a merge, which cannot know what he allowed on the PR

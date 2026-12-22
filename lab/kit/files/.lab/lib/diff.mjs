@@ -29,10 +29,9 @@ function headerPath(line, prefix) {
   return path.startsWith(prefix) ? path.slice(prefix.length) : path;
 }
 
-// Returns [{path, isNew, isDeleted, binary, added, removed, kept}], where the last three are
-// lists of {line, text}: `kept` holds the unchanged lines that git shows around a change.
-// `path` is the new path, or the old one for a deleted file. Line numbers are those of the
-// new file, and for removed lines those of the old one.
+// Returns [{path, isNew, isDeleted, binary, added: [{line, text}], removed: [{line, text}]}].
+// `path` is the new path, or the old one for a deleted file. Line numbers are those of
+// the new file for added lines and of the old file for removed ones.
 export function parseDiff(text) {
   const files = [];
   let file = null;
@@ -41,7 +40,7 @@ export function parseDiff(text) {
   let inHunk = false;
   for (const line of String(text).replace(/\r\n/g, '\n').split('\n')) {
     if (line.startsWith('diff --git ')) {
-      file = { path: null, isNew: false, isDeleted: false, binary: false, added: [], removed: [], kept: [] };
+      file = { path: null, isNew: false, isDeleted: false, binary: false, added: [], removed: [] };
       files.push(file);
       inHunk = false;
       // A file with no content change (a mode change, an empty file) has no ---/+++ lines.
@@ -76,7 +75,6 @@ export function parseDiff(text) {
       file.removed.push({ line: oldLine, text: line.slice(1) });
       oldLine += 1;
     } else if (inHunk && line.startsWith(' ')) {
-      file.kept.push({ line: newLine, text: line.slice(1) });
       oldLine += 1;
       newLine += 1;
     }

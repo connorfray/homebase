@@ -52,8 +52,9 @@ export function makeRepo(t, { kit = false } = {}) {
 export const isWidgetGroup = (group) => JSON.stringify(group).includes('CODE_WIDGET_');
 
 // A stand-in for the project's own Vitest, where `npx vitest` finds it. Its tests are the
-// lines of tests.txt in the folder it runs in, and they all pass. It lists them as the real
-// one does: 5.0 and later read the files, 4.1 does when asked to, and any other listing loads
+// lines of tests.txt in the folder it runs in, and they all pass, as tests of src/a.test.ts.
+// Those that ran.txt names, where there is one, are the only ones that run. It lists them as
+// the real one does: 5.0 and later read the files, 4.1 does when asked to, and any other listing loads
 // them, which fails in the base's checkout, as it does in the pilot app. Reading does not
 // find a test that a function makes, whose name starts with "made" here: a file with no
 // other tests is named, and no list is left. Listing takes 20 seconds where slow.txt is.
@@ -64,14 +65,17 @@ const { version } = JSON.parse(readFileSync(new URL('./package.json', import.met
 const [major, minor] = version.split('.').map(Number);
 const [verb, ...args] = process.argv.slice(2);
 const valueOf = (name) => args.find((arg) => arg.startsWith(name + '='))?.slice(name.length + 1);
-const names = readFileSync('tests.txt', 'utf8').split('\\n').filter(Boolean);
+const linesOf = (file) => readFileSync(file, 'utf8').split('\\n').filter(Boolean);
+const names = linesOf('tests.txt');
+const file = process.cwd().replaceAll('\\\\', '/') + '/src/a.test.ts';
 if (verb === 'run') {
-  writeFileSync(valueOf('--outputFile.json'), JSON.stringify({ numTotalTests: names.length, numPassedTests: names.length, numFailedTests: 0, numPendingTests: 0, testResults: [] }));
+  const ran = existsSync('ran.txt') ? linesOf('ran.txt') : names;
+  const assertionResults = ran.map((title) => ({ ancestorTitles: [], title, status: 'passed' }));
+  writeFileSync(valueOf('--outputFile.json'), JSON.stringify({ numTotalTests: names.length, numPassedTests: ran.length, numFailedTests: 0, numPendingTests: names.length - ran.length, testResults: [{ name: file, assertionResults }] }));
 } else {
   const asked = args.includes('--static-parse');
   if (asked && (major < 4 || (major === 4 && minor < 1))) throw new Error('Unknown option \`--staticParse\`');
   if (!asked && major < 5 && basename(process.cwd()) === 'ratchet-base') throw new Error('Denied ID');
-  const file = process.cwd().replaceAll('\\\\', '/') + '/src/a.test.ts';
   const listed = names.filter((name) => !name.startsWith('made '));
   const left = args.some((arg, i) => args[i - 1] === '--exclude' && arg === file);
   if (existsSync('slow.txt')) await new Promise((done) => setTimeout(done, 20_000));

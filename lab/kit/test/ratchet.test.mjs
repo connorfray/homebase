@@ -28,7 +28,7 @@ test('a Vitest list is one test per entry; anything else is refused', () => {
   assert.throws(() => countVitestList('No test files found'), SyntaxError);
 });
 
-test("a helper on Vitest's list is no test: it gets no function after its name", () => {
+test("a helper on Vitest's list is no test: it gets no function after its title", () => {
   // Real entries of Vitest 4.1.11, whose columns start at 0, and of 5.1.2, at 1.
   const source = [
     "const { env } = testEnv({ DB: db });",
@@ -47,13 +47,16 @@ test("a helper on Vitest's list is no test: it gets no function after its name",
     "test('is named', isNamed);",
     "makeTest(db);",
     "rowTest<Row>('is typed', () => {});",
+    "const isFine = test(grid) && test(row.cells) && it(works), title = test(`a ${name}`, run);",
+    "dbTest('takes a function by name', caseOne);",
+    "testUser('Ann', role);",
   ];
-  const calls = [[1, 'testEnv'], [2, "test('adds"], [2, 'testUser'], [3, "('each"], [4, 'testWithDb'], [5, "it('is"], [7, 'apiTest'], [8, 'testClient'], [9, 'dbTest'], [13, 'testEnd'], [14, "test('is"], [15, 'makeTest'], [16, 'rowTest']];
+  const calls = [[1, 'testEnv'], [2, "test('adds"], [2, 'testUser'], [3, "('each"], [4, 'testWithDb'], [5, "it('is"], [7, 'apiTest'], [8, 'testClient'], [9, 'dbTest'], [13, 'testEnd'], [14, "test('is"], [15, 'makeTest'], [16, 'rowTest'], [17, 'test(grid)'], [17, 'test(row'], [17, 'it(works'], [17, 'test(`a'], [18, 'dbTest'], [19, 'testUser']];
   for (const first of [0, 1]) {
     const list = calls.map(([line, text]) => ({ name: text, file: FILE, location: { line, column: source[line - 1].indexOf(text) + first } }));
     const kept = list.filter((entry) => countVitestList(JSON.stringify([entry]), () => source).tests === 1).map(({ name }) => name);
-    assert.deepEqual(kept, calls.map(([, text]) => text).filter((text) => !/^(test(Env|User|Client|End)|makeTest)/.test(text)), `columns from ${first}`);
-    assert.equal(countVitestList(JSON.stringify(list), () => source).tests, 8);
+    assert.deepEqual(kept, calls.map(([, text]) => text).filter((text) => !/^(test(Env|User|Client|End|\(grid|\(row)|makeTest|it\(works)/.test(text)), `columns from ${first}`);
+    assert.equal(countVitestList(JSON.stringify(list), () => source).tests, 10);
     // Without the file, or a place in it, every entry counts.
     assert.equal(countVitestList(JSON.stringify(list), () => []).tests, list.length);
   }
@@ -107,26 +110,22 @@ test('the decision on a marker covers what the marker does to the count', () => 
   const unit = (...files) => ({ unit: { tests: files.length, skipped: 0, files: files.map((file) => `C:/repo/${file}`) } });
   const rules = (base, head, markers) => ratchetProblems(base, head, markers).map((problem) => problem.rule);
   const base = unit('src/cart.test.ts', 'src/cart.test.ts', 'src/cart.test.ts', 'src/total.test.ts');
-  const skip = { rule: 'skip', file: 'src/cart.test.ts' };
-  // Vitest's list no longer has the skipped test: one of them, or a whole block of them.
-  assert.deepEqual(rules(base, unit('src/cart.test.ts', 'src/cart.test.ts', 'src/total.test.ts'), [skip]), ['skip']);
-  assert.deepEqual(rules(base, unit('src/total.test.ts'), [skip]), ['skip']);
-  assert.deepEqual(rules(base, unit('src/cart.test.ts', 'src/cart.test.ts', 'src/total.test.ts'), [{ ...skip, rule: 'todo' }]), ['todo']);
-  // A test that went from a file without a marker was deleted.
-  assert.deepEqual(rules(base, unit('src/cart.test.ts', 'src/cart.test.ts', 'src/cart.test.ts'), [skip]), ['deleted-test']);
-  assert.deepEqual(rules(base, unit('src/cart.test.ts', 'src/cart.test.ts'), [skip]), ['deleted-test']);
-  assert.deepEqual(rules(base, unit('src/cart.test.ts', 'src/cart.test.ts', 'src/total.test.ts'), [{ rule: 'skip', file: 'cart.test.ts2' }]), ['deleted-test']);
-  // A marker on one test takes one off the list, and one on a block any number.
-  const two = unit('src/cart.test.ts', 'src/total.test.ts');
-  for (const text of ["it.skip('adds', () => {", "if (SLOW) it.skip('adds', () => {", "xit('adds', () => {", "test.todo('adds');", "it.skipIf(SLOW)('adds', () => {", "test('adds', { skip: true }, () => {"]) assert.deepEqual(rules(base, two, [{ ...skip, text }]), ['deleted-test'], text);
-  for (const text of ["describe.skip('cart', () => {", "xdescribe('cart', () => {", "test.describe.skip('cart', () => {", '{ skip: true },']) assert.deepEqual(rules(base, two, [{ ...skip, text }]), ['skip'], text);
-  const one = { ...skip, text: "it.skip('adds', () => {" };
-  assert.deepEqual(rules(base, two, [one, one]), ['skip'], 'two tests, two markers');
-  assert.deepEqual(rules(base, two, [{ rule: 'todo', file: 'src/new.test.ts', text: "it.todo('later');" }, one, one]), ['skip'], 'the marker that did it is named');
+  const off = (rule, from = 'src/cart.test.ts') => ({ rule, from });
+  // Each test that a marker took off Vitest's list makes up for one.
+  const [two, one] = [unit('src/cart.test.ts', 'src/cart.test.ts', 'src/total.test.ts'), unit('src/cart.test.ts', 'src/total.test.ts')];
+  assert.deepEqual(rules(base, two, [off('skip')]), ['skip']);
+  assert.deepEqual(rules(base, two, [off('todo')]), ['todo'], 'the marker that did it is named');
+  assert.deepEqual(rules(base, one, [off('skip'), off('skip')]), ['skip']);
+  assert.deepEqual(rules(base, one, [off('skip')]), ['deleted-test'], 'one of the two was deleted');
+  assert.deepEqual(rules(base, two, [{ rule: 'skip' }]), ['deleted-test'], 'a marker on a line of the diff may stand on no test the base had');
+  // Nor does one of a file that is not on this list, such as a browser test.
+  assert.deepEqual(rules(base, two, [off('skip', 'e2e/cart.spec.ts')]), ['deleted-test']);
+  assert.deepEqual(rules(base, two, [off('skip', 'cart.test.ts2'), off('fixme', 'rc/cart.test.ts')]), ['deleted-test']);
+  assert.deepEqual(rules(base, two, [off('todo', 'e2e/cart.spec.ts'), off('skip')]), ['skip']);
   // Playwright lists a fixme as a skipped test.
   const e2e = (skipped) => ({ e2e: { tests: 4, skipped } });
-  assert.deepEqual(rules(e2e(0), e2e(1), [{ rule: 'fixme', file: 'e2e/home.spec.ts' }]), ['fixme']);
-  for (const markers of [[], [{ rule: 'todo', file: 'src/a.test.ts' }], [{ rule: 'fixme', file: 'e2e/a.spec.ts' }, { rule: 'skip', file: 'e2e/b.spec.ts' }]]) assert.deepEqual(rules(e2e(0), e2e(1), markers), ['skip']);
+  assert.deepEqual(rules(e2e(0), e2e(1), [{ rule: 'fixme' }]), ['fixme']);
+  for (const markers of [[], [{ rule: 'todo' }], [{ rule: 'fixme' }, { rule: 'skip' }]]) assert.deepEqual(rules(e2e(0), e2e(1), markers), ['skip']);
 });
 
 // A stand-in for the runners: it "lists" the tests named in tests.txt of the folder it
