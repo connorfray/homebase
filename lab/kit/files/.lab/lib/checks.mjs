@@ -424,7 +424,8 @@ export function runChecks({ root, state, lanes, project, builtinsOnly = false, e
   // skips, unless Connor allowed it. It is static, so it runs even when a test above failed.
   if (!builtinsOnly && laneRank(lane) >= laneRank('standard')) {
     const markers = items.filter(({ rule }) => ['skip', 'todo', 'fixme'].includes(rule));
-    const ratchet = runRatchet({ root, base: state.base, commands: project.commands, markers, decided, reportOnly: guardReportsOnly, limitMs });
+    const ran = checks.some(({ name, testsRun }) => TEST_COMMANDS.has(name) && testsRun > 0);
+    const ratchet = runRatchet({ root, base: state.base, commands: project.commands, markers, ran, decided, reportOnly: guardReportsOnly, limitMs });
     lines.push(...ratchet.lines);
     open.push(...ratchet.open.filter((rule) => !open.includes(rule)));
     const counted = Object.values(ratchet.head);

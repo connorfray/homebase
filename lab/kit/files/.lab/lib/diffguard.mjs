@@ -32,7 +32,43 @@ const TEST_FILE = /(\.(test|spec)\.[cm]?[jt]sx?$)|((^|\/)(__tests__|e2e|tests?)\
 const CODE_FILE = /\.[cm]?[jt]sx?$/i;
 const MARKDOWN = /\.mdx?$/i;
 const TEST_CALL = /(^|[^\w.])(it|test|describe)(\.(each|concurrent|sequential|skip|only|fixme|todo|fails|runIf|skipIf)\b[^(]*)?\s*\(/;
-const count = (lines, pattern) => lines.filter((entry) => pattern.test(entry.text)).length;
+// A line that is such a call with its name: other code has functions called `test` too.
+const NAMED_TEST = /^\s*(it|test|describe)(\.\w+(\([^()]*\))?)*\s*\(\s*['"`]/;
+// A line that is only a comment: a test in it does not run.
+const COMMENT = /^\s*(\/\/|\/?\*)/;
+const count = (lines, pattern) => lines.filter(({ text }) => !COMMENT.test(text) && pattern.test(text)).length;
+
+// The options that keep a test from running as `.skip` and `.todo` do, on the line of the
+// test or on one of their own. A plain number is an option of something else.
+const SET = String.raw`(skip|todo)\s*:(?!\s*(?:false|undefined|null|\d+)\s*[,}])`;
+const OPTIONS = [
+  new RegExp(String.raw`(?:^|[^\w.])(?:it|test|describe)[\w.]*\(\s*(?:'[^']*'|"[^"]*"|\`[^\`]*\`)\s*,\s*\{(?:[^{}]*,)?\s*${SET}`),
+  new RegExp(String.raw`^\s*\{\s*${SET}[^,{}]*\},?\s*$`),
+];
+const optionIn = (text) => OPTIONS.map((pattern) => pattern.exec(text)?.[1]).find(Boolean);
+
+// The lines that put a test the file had under a condition: `it.skipIf(…)('name'`, an `if`
+// before it or on the line above, or an early return on the line below.
+const TITLE = /\(\s*(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|`((?:\\.|[^`\\])*)`)/;
+const titleOf = (text) => TITLE.exec(text)?.slice(1).find((title) => title !== undefined);
+const isConditional = (text) => /\.(skipIf|runIf)\s*\(/.test(text);
+function underCondition({ added, removed, kept = [] }) {
+  const isTest = ({ text }) => TEST_CALL.test(text) && !COMMENT.test(text);
+  const had = removed.filter(isTest).map(({ text }) => text.trim());
+  const always = new Set(had.filter((text) => !isConditional(text)).map(titleOf));
+  const now = new Map([...added, ...kept].map((entry) => [entry.line, entry]));
+  const same = new Set(kept);
+  const wasThere = (entry) => entry !== undefined && isTest(entry) && (same.has(entry) || had.includes(entry.text.trim()));
+  return added.filter((entry) => {
+    const text = entry.text.trim();
+    if (isTest(entry) && isConditional(text)) return always.has(titleOf(text));
+    if (!/^(\}\s*else\s+)?if\s*\(/.test(text)) return false;
+    const next = now.get(entry.line + 1);
+    const returns = /\)\s*(\{\s*)?return\b/.test(text) || (text.endsWith('{') && /^\s*return\b/.test(next?.text));
+    if (returns) return wasThere(now.get(entry.line - 1));
+    return /\)\s*\{?$/.test(text) ? wasThere(next) : had.some((test) => text.endsWith(` ${test}`));
+  });
+}
 
 // Markers in a PR title or commit message that stop lab-checks (GitHub docs, "Skipping
 // workflow runs"). Returns the markers found.
@@ -60,8 +96,9 @@ export function findItems({ files, messages = [], lanes }) {
   }
   for (const file of files) {
     const { path } = file;
-    const isTest = TEST_FILE.test(path);
     const isCode = CODE_FILE.test(path);
+    // Tests that several test files share can stand in any file.
+    const isTest = TEST_FILE.test(path) || (isCode && count([...file.added, ...file.removed], NAMED_TEST) > 0);
     const isWorkflow = Boolean(firstPathMatch(['.github/workflows/**'], path));
 
     if (firstPathMatch(['**/migrations/**'], path) && !file.isNew) add('old-migration', file);
@@ -76,7 +113,9 @@ export function findItems({ files, messages = [], lanes }) {
       if (!MARKDOWN.test(path) && /(^|[\s"'`=])--no-verify\b/.test(text)) add('no-verify', file, entry);
       const onError = /^\s*-?\s*continue-on-error\s*:\s*(\S*)/.exec(text);
       if (isWorkflow && onError && onError[1] !== 'false') add('continue-on-error', file, entry);
-      if (isTest) {
+      if (isTest && !COMMENT.test(text)) {
+        const option = optionIn(text);
+        if (option) add(option, file, entry);
         if (/\.only\b\s*[(.`]/.test(text)) add('only', file, entry);
         if (/\.skip\b\s*[(.`]/.test(text) || /(^|[^\w.])x(it|test|describe)\s*\(/.test(text)) add('skip', file, entry);
         if (/\.fixme\b\s*[(.`]/.test(text)) add('fixme', file, entry);
@@ -90,6 +129,7 @@ export function findItems({ files, messages = [], lanes }) {
         if (/\bas\s+any\b/.test(text)) add('as-any', file, entry);
       }
     }
+    if (isTest) for (const entry of underCondition(file)) add('skip', file, entry);
     if (isTest && !file.isDeleted) {
       if (count(file.removed, TEST_CALL) > count(file.added, TEST_CALL)) add('deleted-test', file);
       if (count(file.removed, /\bexpect\s*\(/) > count(file.added, /\bexpect\s*\(/)) add('fewer-expect', file);

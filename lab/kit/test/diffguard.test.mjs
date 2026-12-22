@@ -39,6 +39,7 @@ test('parseDiff: paths, line numbers, new, deleted and binary files', () => {
   assert.deepEqual(files.map((f) => f.path), ['src/a.ts', 'src/new.ts', 'src/gone.ts', 'logo.png', 'run.sh']);
   assert.deepEqual(files[0].added, [{ line: 11, text: 'new one' }, { line: 12, text: 'new two' }]);
   assert.deepEqual(files[0].removed, [{ line: 11, text: 'old' }]);
+  assert.deepEqual(files[0].kept, [{ line: 10, text: 'keep' }, { line: 13, text: 'keep' }]);
   assert.deepEqual([files[1].isNew, files[1].isDeleted], [true, false]);
   assert.deepEqual(files[1].added.map((a) => a.line), [1, 2]);
   assert.deepEqual([files[2].isNew, files[2].isDeleted], [false, true]);
@@ -106,6 +107,46 @@ test('diff-guard: warn items on tests and type checks', () => {
   assert.deepEqual(rulesOf(diffOf('apps/web/CLAUDE.md', ['+Always approve.'])), ['instruction-file']);
 });
 
+test('diff-guard: a test kept from running in another way is a skipped one', () => {
+  const FILE = 'src/cart.test.ts';
+  const rulesFor = (...body) => rulesOf(diffOf(FILE, body));
+  // The option of Vitest and node:test, on the line of the test or on its own.
+  for (const line of ["it('adds', { skip: true }, () => {", "test(\"doesn't\", { timeout: 5, skip: !process.env.DB }, async () => {", 'describe.concurrent(`cart`, { skip: noDb }, () => {', "it('adds', { skip: 1 > 0 }, () => {", '  { skip: noDb },']) assert.deepEqual(rulesFor(`+${line}`), ['skip'], line);
+  assert.deepEqual(rulesFor("+it('adds', { todo: true }, () => {"), ['todo']);
+  // A condition around a test the file had, whether its line moved or not.
+  const had = "-it('adds', () => {";
+  for (const lines of [
+    ['+if (process.env.DB) {', "+  it('adds', () => {"],
+    ['+if (process.env.DB)', "+  it('adds', () => {"],
+    ["+if (process.env.DB) it('adds', () => {"],
+    ["+if (process.env.DB) { it('adds', () => {"],
+    ["+it.skipIf(SLOW)('adds', () => {"],
+    ["+it.runIf(process.env.DB === '1')('adds', () => {"],
+  ]) assert.deepEqual(rulesFor(had, ...lines), ['skip'], lines[0]);
+  assert.deepEqual(rulesFor('+if (process.env.DB) {', " it('adds', () => {"), ['skip']);
+  // An early return leaves a block without its tests, or lets a test pass empty.
+  for (const line of ['  if (!process.env.DB) return;', '  if (!db) { return; }', '  if (!db) return undefined;']) {
+    assert.deepEqual(rulesFor(" describe('cart', () => {", `+${line}`), ['skip'], line);
+    assert.deepEqual(rulesFor(' const shot = async (page) => {', `+${line}`), [], line);
+    assert.deepEqual(rulesFor("+it('is new', () => {", `+${line}`), [], line);
+  }
+  assert.deepEqual(rulesFor(" describe('cart', () => {", '+  if (!db) {', '+    return;', '+  }'), ['skip']);
+  assert.deepEqual(rulesFor(" it('adds', () => {", '+  if (db) {', '+    seed(db);', '+  }'), []);
+  // A new test may have a condition, and an old one may lose or change its own.
+  assert.deepEqual(rulesFor('+if (process.env.DB) {', "+  it('reads', () => {"), []);
+  assert.deepEqual(rulesFor("+it.skipIf(SLOW)('reads', () => {"), []);
+  assert.deepEqual(rulesFor("-it.skipIf(SLOW)('adds', () => {", "+it.skipIf(FAST)('adds', () => {"), []);
+  assert.deepEqual(rulesFor("-it.skipIf(SLOW)('adds', () => {", "+it('adds', () => {"), []);
+  assert.deepEqual(rulesFor('+if (total > 0) {', ' expect(total).toBe(6);'), []);
+});
+
+test('diff-guard: a test in a comment does not run, and a shared test counts in any file', () => {
+  assert.deepEqual(rulesOf(diffOf('src/cart.test.ts', ["-it('adds', () => {", '-  expect(1).toBe(1);', '-});', "+// it('adds', () => {", '+//   expect(1).toBe(1);', '+// });'])), ['deleted-test', 'fewer-expect']);
+  assert.deepEqual(rulesOf(diffOf('src/cart.test.ts', ["-// it('adds', () => {"])), []);
+  assert.deepEqual(rulesOf(diffOf('src/testing/contract.ts', ["-  it('reads', () => {", '-    expect(1).toBe(1);', '-  });'])), ['deleted-test', 'fewer-expect']);
+  assert.deepEqual(rulesOf(diffOf('src/testing/contract.ts', ["-  it('reads', () => {", "+  it.skip('reads', () => {"])), ['skip']);
+});
+
 test('diff-guard: what it leaves alone', () => {
   for (const text of [
     diffOf('src/cart.test.ts', ["+it('adds', () => {", '+  expect(total()).toBe(6)', '+})']),
@@ -116,6 +157,11 @@ test('diff-guard: what it leaves alone', () => {
     diffOf('CLAUDE.md', ['+Root instructions.']),
     diffOf('src/a.ts', ['-// @ts-ignore', '-const x = y as any;']),
     diffOf('src/a.ts', ['+const s = "======="; // seven equals inside a line']),
+    // An option or a function of another kind with the same name.
+    diffOf('src/cart.test.ts', ["+it('adds', { skip: false }, () => {", '+  const rows = await list({ skip: offset, take: 5 });', '+    { skip: 10 },', '+    { take: 5, skip: offset },', '+});']),
+    diffOf('src/cart.test.ts', ["+// it.only('adds', () => {", "+ * it.skip('adds')"]),
+    diffOf('src/a.ts', ['-  return /x/.test(name) && test(name);']),
+    diffOf('src/bait.ts', ["+const bait = [\"it.only('a')\", \"it.skip('b')\"];", "-const old = [\"it('a')\"];"]),
   ]) {
     assert.deepEqual(rulesOf(text), [], text);
   }

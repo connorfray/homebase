@@ -54,9 +54,11 @@ export const isWidgetGroup = (group) => JSON.stringify(group).includes('CODE_WID
 // A stand-in for the project's own Vitest, where `npx vitest` finds it. Its tests are the
 // lines of tests.txt in the folder it runs in, and they all pass. It lists them as the real
 // one does: 5.0 and later read the files, 4.1 does when asked to, and any other listing loads
-// them, which fails in the base's checkout, as it does in the pilot app.
+// them, which fails in the base's checkout, as it does in the pilot app. Reading does not
+// find a test that a function makes, whose name starts with "made" here: a file with no
+// other tests is named, and no list is left. Listing takes 20 seconds where slow.txt is.
 const VITEST_CLI = `
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 const [major, minor] = version.split('.').map(Number);
@@ -70,7 +72,11 @@ if (verb === 'run') {
   if (asked && (major < 4 || (major === 4 && minor < 1))) throw new Error('Unknown option \`--staticParse\`');
   if (!asked && major < 5 && basename(process.cwd()) === 'ratchet-base') throw new Error('Denied ID');
   const file = process.cwd().replaceAll('\\\\', '/') + '/src/a.test.ts';
-  writeFileSync(valueOf('--json'), JSON.stringify(names.map((name) => ({ name, file }))));
+  const listed = names.filter((name) => !name.startsWith('made '));
+  const left = args.some((arg, i) => args[i - 1] === '--exclude' && arg === file);
+  if (existsSync('slow.txt')) await new Promise((done) => setTimeout(done, 20_000));
+  if (listed.length === 0 && names.length > 0 && !left) console.error('\\u001b[31mError\\u001b[39m: No test suite found in file ' + file);
+  else writeFileSync(valueOf('--json'), JSON.stringify(left ? [] : listed.map((name) => ({ name, file }))));
 }
 `;
 export function fakeVitest(repo, version) {

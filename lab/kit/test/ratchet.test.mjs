@@ -28,6 +28,35 @@ test('a Vitest list is one test per entry; anything else is refused', () => {
   assert.throws(() => countVitestList('No test files found'), SyntaxError);
 });
 
+test("a helper on Vitest's list is no test: it gets no function after its name", () => {
+  // Real entries of Vitest 4.1.11, whose columns start at 0, and of 5.1.2, at 1.
+  const source = [
+    "const { env } = testEnv({ DB: db });",
+    "  test('adds', () => { const user = testUser('bob'); });",
+    "test.each([1, 2])('each %i', (n) => {});",
+    "testWithDb('reads', async ({ db }) => {});",
+    "it('is long', { timeout: 5_000 }, async () => {",
+    "});",
+    "apiTest('answers', async function () {});",
+    "const app = testClient(api, 'http://localhost'), more = [() => 1];",
+    "dbTest(",
+    "  'spans lines',",
+    "  () => {},",
+    ");",
+  ];
+  const calls = [[1, 'testEnv'], [2, "test('adds"], [2, 'testUser'], [3, "('each"], [4, 'testWithDb'], [5, "it('is"], [7, 'apiTest'], [8, 'testClient'], [9, 'dbTest']];
+  const tests = [2, 3, 4, 5, 7, 9];
+  for (const first of [0, 1]) {
+    const list = calls.map(([line, text]) => ({ name: text, file: FILE, location: { line, column: source[line - 1].indexOf(text) + first } }));
+    const kept = list.filter((entry) => countVitestList(JSON.stringify([entry]), () => source).tests === 1).map(({ name }) => name);
+    assert.deepEqual(kept, calls.map(([, text]) => text).filter((text) => !/^test(Env|User|Client)/.test(text)), `columns from ${first}`);
+    assert.equal(countVitestList(JSON.stringify(list), () => source).tests, tests.length);
+    // Without the file, or a place in it, every entry counts.
+    assert.equal(countVitestList(JSON.stringify(list), () => []).tests, list.length);
+  }
+  assert.equal(countVitestList(JSON.stringify([{ name: 'testEnv', file: FILE }]), () => source).tests, 1);
+});
+
 test('a Playwright list counts each test per project, nested suites too, and its skips', () => {
   const list = playwrightList(
     [{ title: 'home', tests: [pwTest('passed'), pwTest('passed')] }, { title: 'later', tests: [pwTest('skipped')] }],
@@ -63,6 +92,11 @@ test('the ratchet: fewer tests, more skips, or nothing to run', () => {
   assert.deepEqual(ratchetProblems({}, { unit: { tests: 1, skipped: 0 } }), []);
   assert.deepEqual(ratchetProblems({}, { unit: { tests: 0, skipped: 0 } }), [{ rule: null, text: 'no tests would run on this change' }]);
   assert.deepEqual(texts({}, { e2e: { tests: 2, skipped: 2 } }), ['no tests would run on this change'], 'all skipped is nothing to run');
+  // Tests that a function makes are not on the list, but they ran, or their file was named.
+  const none = { unit: { tests: 0, skipped: 0 } };
+  assert.deepEqual(ratchetProblems(none, none, [], true), []);
+  assert.deepEqual(ratchetProblems(none, { unit: { tests: 0, skipped: 0, left: ['src/store.test.ts'] } }), []);
+  assert.deepEqual(ratchetProblems({ unit: { tests: 3, skipped: 0 } }, none, [], true).map(({ rule }) => rule), ['deleted-test'], 'a fall to none is still a fall');
 });
 
 test('the decision on a marker covers what the marker does to the count', () => {
@@ -78,6 +112,13 @@ test('the decision on a marker covers what the marker does to the count', () => 
   assert.deepEqual(rules(base, unit('src/cart.test.ts', 'src/cart.test.ts', 'src/cart.test.ts'), [skip]), ['deleted-test']);
   assert.deepEqual(rules(base, unit('src/cart.test.ts', 'src/cart.test.ts'), [skip]), ['deleted-test']);
   assert.deepEqual(rules(base, unit('src/cart.test.ts', 'src/cart.test.ts', 'src/total.test.ts'), [{ rule: 'skip', file: 'cart.test.ts2' }]), ['deleted-test']);
+  // A marker on one test takes one off the list, and one on a block any number.
+  const two = unit('src/cart.test.ts', 'src/total.test.ts');
+  for (const text of ["it.skip('adds', () => {", "xit('adds', () => {", "test.todo('adds');", "it.skipIf(SLOW)('adds', () => {", "test('adds', { skip: true }, () => {"]) assert.deepEqual(rules(base, two, [{ ...skip, text }]), ['deleted-test'], text);
+  for (const text of ["describe.skip('cart', () => {", "xdescribe('cart', () => {", "test.describe.skip('cart', () => {", '{ skip: true },']) assert.deepEqual(rules(base, two, [{ ...skip, text }]), ['skip'], text);
+  const one = { ...skip, text: "it.skip('adds', () => {" };
+  assert.deepEqual(rules(base, two, [one, one]), ['skip'], 'two tests, two markers');
+  assert.deepEqual(rules(base, two, [{ rule: 'todo', file: 'src/new.test.ts', text: "it.todo('later');" }, one, one]), ['skip'], 'the marker that did it is named');
   // Playwright lists a fixme as a skipped test.
   const e2e = (skipped) => ({ e2e: { tests: 4, skipped } });
   assert.deepEqual(rules(e2e(0), e2e(1), [{ rule: 'fixme', file: 'e2e/home.spec.ts' }]), ['fixme']);
@@ -133,6 +174,33 @@ test("a killed run's checkout of the base is gone before the head is listed", (t
   writeFileSync(path.join(left, 'left-over.txt'), 'x');
   assert.equal(run().ok, true);
   assert.deepEqual(calls.map((call) => call.leftOver), [false, false]);
+});
+
+test('a file whose tests a function makes is left out, on each side by itself, and named', (t) => {
+  // Vitest gives no list at all then, and names the file.
+  const folder = 'my app (1)';
+  const made = (dir) => `${dir.replaceAll('\\', '/')}/${folder}/store $1.test.ts`;
+  const { repo, run, calls } = change(t, ['a', 'b', 'c'], ['a', 'b']);
+  const list = fakeRunner(calls);
+  const real = (named) => (command, options) => {
+    const files = named(path.basename(options.cwd) === 'ratchet-base').map((of) => of(options.cwd));
+    const pattern = (file) => ` --exclude "${file.replace('(1)', '\\(1\\)').replace('$', '?')}"`;
+    if (files.every((file) => command.includes(pattern(file)))) return list(command, options);
+    calls.push({ command });
+    return { exit: 0, stdout: '', stderr: files.map((file) => `\u001b[31m\u001b[1mError\u001b[22m: No test suite found in file ${file}\u001b[39m\n`).join('') };
+  };
+  const both = run(undefined, { exec: real(() => [made]) });
+  assert.equal(calls.length, 4);
+  assert.deepEqual([both.ok, both.lines.at(-1)], [false, `  Not counted, since a function makes their tests: ${folder}/store $1.test.ts`]);
+  assert.match(both.lines[0], /unit: 2 tests, down from 3 on the base/);
+  // Only the head has such a file: the base is listed whole.
+  calls.length = 0;
+  assert.equal(run(undefined, { exec: real((base) => (base ? [] : [made])), decided: ['deleted-test'] }).ok, true);
+  assert.equal(calls.length, 3);
+  // With many of them, the first few are named.
+  const many = run(undefined, { exec: real((base) => (base ? [] : [1, 2, 3, 4, 5, 6, 7].map((n) => (dir) => made(dir).replace('$1', `$${n}`)))) });
+  assert.match(many.lines.at(-1), /store \$5\.test\.ts and 2 more$/);
+  assert.equal(repo.git('worktree', 'list').split('\n').length, 1);
 });
 
 test("the list is taken with the mapped command's own arguments", (t) => {
@@ -197,6 +265,11 @@ test('runRatchet: an unlistable head fails; an unlistable base is said, not fail
   const head = run();
   assert.equal(head.ok, false);
   assert.match(head.lines[0], /^- ratchet: FAIL \(unit: the tests could not be listed \(the runner left no list\)/);
+
+  // It says why in the runner's own words: these are from Vitest 4.1.11 and 5.1.2.
+  const said = (output) => run(undefined, { exec: () => ({ exit: 1, stdout: '', stderr: output }) }).lines[0];
+  assert.match(said('\u001b[31mError\u001b[39m: Unexpected "]"\n ❯ src/bad.test.ts:2:18\n\n'), /the runner left no list: Error: Unexpected "\]" src\/bad\.test\.ts:2:18\)/);
+  assert.match(said("failed to load config\n\n⎯⎯⎯ Collect Error ⎯⎯⎯\nError: Build failed with 1 error:\n[UNRESOLVED_IMPORT] Could not resolve './nope' in vitest.config.ts\n   ╭─[ vitest.config.ts:1:344 ]\n   │\n"), /left no list: Error: Build failed with 1 error: \[UNRESOLVED_IMPORT\] Could not resolve '\.\/nope' in vitest\.config\.ts \[ vitest\.config\.ts:1:344 \]\)/);
 
   // A listing the lab stopped says so, and what to do: it is no fault of the project's.
   const stopped = "the lab's 45-minute time limit stopped it";

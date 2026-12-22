@@ -294,6 +294,40 @@ test('a fall in the test count becomes the same card, and the same reply clears 
   assert.equal(state().phase, 'receipt');
 });
 
+// A change in the standard lane, whose tests are those of the stand-in Vitest.
+function counted(t, before, after) {
+  const made = change(t, { project: projectWith({ ...COMMANDS, unit: 'npx vitest run' }) });
+  fakeVitest(made.repo, '4.1.11');
+  made.repo.write('tests.txt', before);
+  const base = made.repo.commit('tests');
+  updateState(made.repo.root, 'lab/x', (s) => {
+    s.base = base;
+    s.lane.effective = 'standard';
+  });
+  made.repo.write('tests.txt', after);
+  made.repo.write('src/a.ts', 'x\n');
+  made.repo.commit('change');
+  return made;
+}
+
+test('an app whose tests a function makes passes the count: they ran', (t) => {
+  const { lab } = counted(t, 'made one\nmade two\n', 'made one\nmade two\n');
+  const run = lab('check');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /- unit: pass \(2 tests, 0 skipped\)/);
+  assert.match(run.out, /- ratchet: pass \(unit 0\)\n {2}Not counted, since a function makes their tests: src\/a\.test\.ts/);
+});
+
+test("the project's own time limit holds for the count too", (t) => {
+  const { repo, state } = counted(t, 'adds\n', 'adds\n');
+  repo.write('slow.txt', 'x\n');
+  repo.commit('listing takes long');
+  const lanes = JSON.parse(readFileSync(path.join(KIT, 'files', '.lab', 'lanes.json'), 'utf8'));
+  const run = runChecks({ root: repo.root, state: state(), lanes, project: projectWith({ ...COMMANDS, unit: 'npx vitest run' }), limitMs: STOP_AFTER_MS });
+  const stopped = `- ratchet: FAIL (unit: the tests could not be listed (the lab's ${STOP_AFTER_MS / 60_000}-minute time limit stopped it; \`checkTimeoutMinutes\` in .lab/project.json raises it, up to 60)`;
+  assert.ok(run.lines.some((line) => line.startsWith(stopped)), run.lines.join('\n'));
+});
+
 test('a re-run on a new tree replaces the older results of the same checks', (t) => {
   const { repo, lab, state, setOutcome } = change(t, { outcome: { passed: 4, failed: 1, skipped: 0 } });
   repo.write('src/a.ts', 'x\n');
