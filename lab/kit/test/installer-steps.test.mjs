@@ -65,7 +65,7 @@ test('a kit whose guard does not answer is not committed', (t) => {
   assert.equal(result.ok, false);
   assert.match(result.lines[0], /^The guard just written does not answer as it should: a force push was not denied by a guard rule/);
   assert.equal(result.lines[1], `Nothing was committed. The files are on branch ${BRANCH}.`);
-  assert.equal(result.lines[2], `To go back: git reset --hard ; git clean -fd ; git switch main ; git branch -D ${BRANCH}`);
+  assert.equal(result.lines[2], `To go back: git reset --hard ; git clean -fd -e .lab/work -e .lab/tmp -e lab-repro -e lab-reviews ; git switch main ; git branch -D ${BRANCH}`);
   assert.equal(repo.git('log', '-1', '--format=%s'), 'the app');
   assert.deepEqual(ran, [], 'no package was installed for a kit that is refused');
 });
@@ -154,7 +154,11 @@ test('the prompt is for a first install, and what Connor settles is what gets wr
 
 test('a run that anything stops halfway says so, and the way back that it names leads back', (t) => {
   const { repo, homebase, env } = setup(t);
-  const seen = () => [repo.git('status', '--porcelain'), repo.git('branch', '--list'), repo.git('log', '-1', '--format=%s')];
+  // What an install that was given up has left. Main does not ignore it.
+  const kept = ['.lab/work/plan.md', '.lab/tmp/doctor.json', 'lab-repro/a.test.mjs', 'lab-reviews/r1.md'];
+  for (const file of kept) repo.write(file, 'kept\n');
+  // The installer's own try of the guard leaves its record there too.
+  const seen = () => [repo.git('status', '--porcelain', '--untracked-files=all').replace('?? .lab/work/canary.json\n', ''), repo.git('branch', '--list'), repo.git('log', '-1', '--format=%s')];
   const before = seen();
   // A hook of the project's own that turns the commit down, when all the files are staged.
   const hook = path.join(repo.root, '.git', 'hooks', 'pre-commit');
@@ -170,7 +174,8 @@ test('a run that anything stops halfway says so, and the way back that it names 
   assert.match(back, /^To go back: git reset --hard ; /);
   for (const command of back.replace('To go back: ', '').split(' ; ')) repo.git(...command.split(' ').slice(1));
   assert.deepEqual(seen(), before);
-  assert.deepEqual(readdirSync(repo.root).sort(), ['.git', 'README.md', 'package.json']);
+  assert.deepEqual(readdirSync(repo.root).sort(), ['.git', '.lab', 'README.md', 'lab-repro', 'lab-reviews', 'package.json']);
+  for (const file of kept) assert.equal(readFileSync(path.join(repo.root, file), 'utf8'), 'kept\n', file);
 });
 
 test('a failed npm install stops before the commit; without a runner the steps are printed', (t) => {

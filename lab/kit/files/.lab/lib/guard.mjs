@@ -35,7 +35,7 @@ import { canNameProgram, isProjectPath, startsCommand, WORDS_ONLY } from './guar
 import { changedDir, checkCode, checkDotNet, checkOutputs, checkScriptFiles, checkWrites } from './guard-writes.mjs';
 import { beforeDashes, deny, denyUntil, hasShortFlag, isOption, own, programName, strictest } from './guard-util.mjs';
 import { overCeiling } from './meter.mjs';
-import { HERE_STRING, parseCommands, readCommand } from './shell.mjs';
+import { HERE_STRING, parseCommands, PLACEHOLDER, readCommand } from './shell.mjs';
 
 const SHELL_DIALECTS = {
   Bash: ['bash'],
@@ -346,6 +346,13 @@ function checkCommand(rawTokens, active, context, scan = true) {
     const hidden = checkLauncher(program, args, active, context);
     if (hidden) return hidden;
   }
+  if (args.length > 0 && args[0] !== PLACEHOLDER && context.functions?.has(tokens[0])) {
+    // A function of this line that runs its words: `run $c`, or a whole command as one word.
+    for (const words of spelledOut(args, context.variables ?? new Map(), context.dialect) ?? [args]) {
+      const inner = /\s/.test(words[0] ?? '') ? checkText(words[0], active, context) : checkCommand(words, active, { ...context, functions: undefined });
+      if (inner) return within(inner, `what ${program} runs: "${words.join(' ').slice(0, 60)}"`);
+    }
+  }
   if (scan && !GUARDED.has(program)) {
     // A program the guard does not know may run the words after it, so the words from each
     // guarded program or launcher on are checked as a command too.
@@ -452,6 +459,33 @@ function checkText(text, active, context) {
   return checkLine(text, 'cmd', new Set([...active].filter((rule) => /^G[789]$/.test(rule))), context);
 }
 
+// A variable that holds the words a function is given.
+const OWN_WORDS = /^\$\{?(?:[@*]|\d)(?::\d+)?\}?$/;
+
+// The functions that a line of bash defines and that run their own words, such as
+// `run() { echo "$*"; "$@"; }` or one with `eval "$1"`. The commands of a body come before
+// the one with the function's name, or after it when the brace is on the next line.
+function runningFunctions(text, read, dialect) {
+  const found = new Set();
+  const heads = dialect === 'bash' ? [...text.matchAll(/\bfunction\s+([\w.:-]+)(\s*\(\s*\))?|(?<![\w.:-])([\w.:-]+)(\s*\(\s*\))/g)] : [];
+  const parens = new Map(heads.map(([, one, after, two]) => [one ?? two, two !== undefined || after !== undefined ? 1 : 0]));
+  if (parens.size === 0) return found;
+  const runsWords = ({ words }) => {
+    const [first = '', ...args] = unwrap(words, dialect).tokens;
+    const program = programName(first);
+    return OWN_WORDS.test(first) || (own(SHELLS, program) !== undefined && /\$\{?[@*\d]/.test(commandText(program, args)));
+  };
+  const definitions = read.flatMap(({ words }, i) => {
+    const [name, ...rest] = words[0] === 'function' ? words.slice(1) : words;
+    return parens.has(name) && rest[0] === PLACEHOLDER ? [{ name, i, isBefore: rest.filter((word) => word === PLACEHOLDER).length > parens.get(name) }] : [];
+  });
+  for (const [n, { name, i, isBefore }] of definitions.entries()) {
+    const body = isBefore ? read.slice((definitions[n - 1]?.i ?? -1) + 1, i) : read.slice(i + 1, definitions[n + 1]?.i);
+    if (body.some(runsWords)) found.add(name);
+  }
+  return found;
+}
+
 // Every command of a command line written in `dialect`.
 function checkLine(text, dialect, active, context) {
   // Such as `A='eval "$A"'; eval "$A"`. The hook refuses what the guard cannot decide.
@@ -466,7 +500,8 @@ function checkLine(text, dialect, active, context) {
   // `dirs` collects the folders that `cd` commands in this line move to, and `variables` holds
   // what it gives to its variables.
   const variables = readVariables(read, parsed, dialect, context.variables);
-  const scoped = { ...context, dirs: [...(context.dirs ?? [])], dialect, line: text, variables, isSpelledOut: false, depth };
+  const functions = new Set([...(context.functions ?? []), ...runningFunctions(text, read, dialect)]);
+  const scoped = { ...context, dirs: [...(context.dirs ?? [])], dialect, line: text, variables, functions, isSpelledOut: false, depth };
   for (const [i, { words, outputs, sets }] of read.entries()) {
     if (active.has('GC1') && sets.some((name) => GIT_ENV.test(name))) return deny('GC1', GIT_ENV_ELSEWHERE);
     const inPipe = read.filter((_, n) => pipes[n] === pipes[i]);

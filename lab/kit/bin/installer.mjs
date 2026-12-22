@@ -399,10 +399,12 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
   const branch = branchOf(mode, kitVersion(kit));
   git(project, 'switch', '--quiet', '--create', branch);
   // What a run says that stops from here on. Main had no changes, so the way back loses none.
+  // The clean is told to leave the lab's working files, which main may not ignore yet.
+  const keeps = WORK_FOLDERS.map((folder) => `-e ${folder}`).join(' ');
   const stopped = (...reasons) => ({
     ok: false,
     branch,
-    lines: [...reasons, `Nothing was committed. The files are on branch ${branch}.`, `To go back: git reset --hard ; git clean -fd ; git switch main ; git branch -D ${branch}`],
+    lines: [...reasons, `Nothing was committed. The files are on branch ${branch}.`, `To go back: git reset --hard ; git clean -fd ${keeps} ; git switch main ; git branch -D ${branch}`],
   });
   try {
     if (mode === 'uninstall') return takeOut({ project, kit, git, branch });

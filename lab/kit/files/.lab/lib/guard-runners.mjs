@@ -146,8 +146,9 @@ function managerRun(program, args) {
     return own(verbs, verb) === undefined ? null : afterOwnWords(rest, { values: [...MANAGER_VALUES, '-p'], words: verbs[verb] });
   }
   // npm keeps every option before a bare `--` for itself, wherever it stands: `npm exec
-  // wrangler deploy --dry-run` deploys.
+  // wrangler deploy --dry-run` deploys, and `npm exec wrangler --version` tells npm's own.
   const dashes = args.indexOf('--');
+  if (args.slice(0, dashes < 0 ? undefined : dashes).some((arg) => /^(--version|-v|--help|--usage|-[hH?])$/.test(arg))) return null;
   const { plain, lines } = managerWords(program, dashes < 0 ? args : args.slice(0, dashes));
   const [verb, ...words] = plain;
   if (own(verbs, verb) === undefined) return null;

@@ -438,7 +438,7 @@ export function checkCode(text, active, context) {
 
 // What a script for node or python does to files, as readScript() in guard-scripts.mjs
 // tells it.
-export function checkScriptFiles({ writes, unread, texts, links, loads }, active, context) {
+export function checkScriptFiles({ writes, unread, named: names, links, loads }, active, context) {
   const folders = shellFolders(context);
   if (active.has('G8') && loads.some((name) => /hooks/i.test(name) && isHook(name, folders, context))) return deny('G8', HOOKS_BY_HAND);
   if (active.has('G7') && links) return deny('G7', LINK);
@@ -446,9 +446,9 @@ export function checkScriptFiles({ writes, unread, texts, links, loads }, active
     LOCAL_SETTINGS.test(file) ? classifyMention(file, `${file}, which this script writes,`, active, context) : classifyTarget(file, folders, active, context);
   const denial = strictest([...new Set(writes)].map(denied));
   if (denial || !unread) return denial;
-  // It writes a file whose name cannot be told: each path that it names may be that one. A
-  // folder's bare name is not counted, as it stands in many a list of folders to skip.
-  const named = new Set(texts.filter((text) => /^[^\s]*[./\\][^\s]*$/.test(text) && !/^(\.[/\\])?\.(git|lab|claude|github)[/\\]?$/.test(text)));
+  // It writes a file whose name cannot be told: each path that it names may be that one, if it
+  // does more than look at it. A folder's bare name is not counted.
+  const named = new Set(names.filter((text) => /^[^\s]*[./\\][^\s]*$/.test(text) && !/^(\.[/\\])?\.(git|lab|claude|github)[/\\]?$/.test(text)));
   const possible = strictest([...named].map(denied));
   return possible && { ...possible, reason: `${possible.reason} (this script writes a file whose name the guard cannot tell, so every path in it counts)` };
 }

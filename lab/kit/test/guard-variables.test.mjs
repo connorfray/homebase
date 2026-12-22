@@ -101,6 +101,32 @@ test('bash: lists, loops and arguments', () => {
   });
 });
 
+test('bash: a function that runs its words, and one that only prints them', () => {
+  const run = 'run() { echo "+ $*"; "$@"; }';
+  check({
+    allow: [
+      `${run}; run npm test; run npm run build`,
+      `${run}; for c in lint test; do run npm run $c; done`,
+      `${run}; run git commit -m "git push origin main is refused"`,
+      'run() { eval "$1"; }; run "npm test && git push origin lab/x"',
+      'log() { echo "$1"; }; log "git push origin main is refused"',
+      `log() { echo "$1"; }; ${run}; log "git push origin main"; run npm test`,
+      `${run}; run`,
+      `${run}; run "$1"`,
+    ],
+    G1: [
+      `${run}; for c in "npm test" "git push origin main"; do run $c; done`,
+      `${run}; c="git push origin main"; run $c`,
+      'run() { echo "+ $1"; $1; }; run "git push origin main"',
+      'function run { eval "$*"; }; run "git push origin main"',
+      'function run() { bash -c "$1"; }; run "git push origin main"',
+      'run()\n{\n  if ! "$@"; then exit 1; fi\n}\nrun git push origin main',
+      'retry() { for i in 1 2; do timeout 60 "$@" && return 0; done; }; c="git push origin main"; retry $c',
+    ],
+    G5: ['cmds=("npm test" "npm run deploy"); run() { eval "$1"; }; for c in "${cmds[@]}"; do run "$c"; done'], // eslint-disable-line no-template-curly-in-string
+  });
+});
+
 test('PowerShell: a command in a variable is judged as if it were typed', () => {
   check(
     {

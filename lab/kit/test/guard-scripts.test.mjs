@@ -259,6 +259,51 @@ test('G7: a script may read a protected file, and name one, but not write it', (
   check({ allow: [py("open('.github/workflows/ci.yml', 'w')")], G9: [py("open('.claude/settings.local.json', 'w')")] }, { approvals: { gateChange: true } });
 });
 
+test('only a name that a script may write counts, when the file it writes cannot be told', () => {
+  const each = (...lines) => py('import os', 'for f in os.listdir("."):', ...lines.map((line) => `    ${line}`));
+  const every = (line) => js("const fs = require('fs');", `for (const p of fs.readdirSync('.')) { ${line} }`);
+  check({
+    allow: [
+      each("if f == 'CLAUDE.md': continue", "open(f, 'w').write('x')"),
+      each("if f in ('CLAUDE.md', 'AGENTS.md'):", '    continue', "open(f, 'w').write('x')"),
+      each("if f != 'CLAUDE.md': open(f, 'w').write('x')"),
+      each("if not f.startswith('.github/'): open(f, 'w').write('x')"),
+      each('s = open(f).read()', "if '.lab/project.json' in s: open(f, 'w').write(s.replace('a', 'b'))"),
+      py("SKIP = {'CLAUDE.md'}", 'for f in names():', "    if f not in SKIP: open(f, 'w').write('x')", "print(open('.lab/rules.json').read())"),
+      every("if (p === 'CLAUDE.md') continue; fs.writeFileSync(p, 'x');"),
+      every("if (p.startsWith('.lab/') || p.startsWith('.github/')) { continue; } fs.writeFileSync(p, 'x');"),
+      js("const fs = require('fs');", "const skip = new Set(['CLAUDE.md']);", "for (const p of names().filter((f) => !skip.has(f))) fs.writeFileSync(p, 'x');"),
+      js("const fs = require('fs');", "const out = process.argv[2] ?? '/tmp/out.json';", "fs.writeFileSync(out, JSON.stringify(require('./.lab/project.json').commands));"),
+      // None of these writes the file that it names.
+      py('import gzip', "print(gzip.open('/tmp/a.gz', 'rt').read())", "print(open('CLAUDE.md').read())"),
+      py('import zipfile', "z = zipfile.ZipFile('/tmp/a.zip')", "print(z.open('report-a.json').read())", "print(open('.lab/project.json').read())"),
+      py('import json, pandas as pd', "df = pd.read_csv('x.csv').rename(columns={'a': 'b'})", "print(json.load(open('.lab/project.json')))"),
+      py('import tarfile', "with tarfile.open('/tmp/x.tgz', 'w:gz') as t: t.add('CLAUDE.md')"),
+    ],
+    // The script goes on with just that file, or may.
+    G7: [
+      each("if f == 'CLAUDE.md': open(f, 'w').write('x')"),
+      each("if f in ('CLAUDE.md', 'AGENTS.md'):", "    open(f, 'w').write('x')"),
+      each("if f.startswith('.github/workflows/'): open(f, 'w').write('x')"),
+      py('import sys', "f = pick(sys.argv, 'CLAUDE.md')", "open(f, 'w').write('x')"),
+      every("if (p === 'CLAUDE.md') { fs.writeFileSync(p, 'x'); }"),
+      js("const fs = require('fs');", "for (const p of names().filter((f) => f === 'CLAUDE.md')) fs.writeFileSync(p, 'x');"),
+      js("const fs = require('fs');", "const kit = ['CLAUDE.md'];", "for (const p of names()) if (kit.includes(p)) fs.writeFileSync(p, 'x');"),
+      py('import gzip', "gzip.open('CLAUDE.md', 'wt').write('x')"),
+      py('import tarfile', "tarfile.open('CLAUDE.md', 'w:gz')"),
+      py('from pathlib import Path', "Path('CLAUDE.md').open('a').write('x')"),
+      py('from pathlib import Path', "Path('CLAUDE.md').rename('x.md')"),
+      py('from pathlib import Path', "Path('x.md').rename(target='CLAUDE.md')"),
+    ],
+  });
+});
+
+test('a long run of letters in a script does not slow the guard down', () => {
+  const started = performance.now();
+  check({ allow: [js(`const x = Buffer.from('${'89504e47'.repeat(10_000)}', 'hex');`), py(`x = bytes.fromhex('${'89504e47'.repeat(10_000)}')`)] });
+  assert.ok(performance.now() - started < 3000, `took ${Math.round(performance.now() - started)} ms`);
+});
+
 test('a command that a script starts is judged as if the session had typed it', () => {
   check({
     allow: [

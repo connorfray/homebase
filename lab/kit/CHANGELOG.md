@@ -16,10 +16,16 @@
   the count fails and names the spec's error. The arguments of the mapped command, such as
   `--config`, go along too. Vitest neither counts nor runs copies of the project that a
   killed check left in `.lab/tmp/`.
-- The diff-guard sees more ways to switch a test off: the option `{ skip: true }`, a
-  `skipIf` or `runIf` put on a test, an `if` around it, an early return on its first line,
-  and a test turned into a comment. It also looks at tests that several files share, in
-  whatever file they stand.
+- The diff-guard notices tests that no longer run. After the tests ran, it holds those of
+  each changed test file against Vitest's report: a test of the base that something new
+  keeps from running (`{ skip: true }`, an `if` or an empty loop around it, a hook that
+  skips it), or that returns before its first check, needs a `diff-guard ok skip`. Before,
+  only `.skip` on the changed line counted. A test turned into a comment is a deleted one,
+  and tests that several files share count in whatever file they stand. Not noticed: a test
+  switched off from another file, by the environment, or in a file the PR does not change.
+  Playwright specs keep the rules for lines and the count.
+- A test that moves to another test file with its title is not a deleted test. Tests moved
+  into a shared function, a loop or `test.each` still ask.
 - One `diff-guard ok` covers the count as well: `deleted-test` for a removed test, and
   `skip`, `todo` or `fixme` for one that no longer runs. The reply let the change through,
   but the count went on failing for the same tests, so a removal that Connor allowed could
@@ -34,21 +40,23 @@
   Of a PowerShell list it saw only the last file: `Remove-Item .lab, src` passed.
 - The guard reads a command that is held in a variable, when the line says what that holds:
   `CMD="npm test"; $CMD`, `cmd=(git status); "${cmd[@]}"`, `for t in git gh; do $t
-  --version; done`, PowerShell `$exe = "npm"; & $exe test`. It refused them all as soon as
-  the line named git or said push, merge or deploy anywhere. What the line does not say is
-  still refused when it may be one of the guarded programs.
+  --version; done`, PowerShell `$exe = "npm"; & $exe test`, or a function that runs its
+  words, `run() { echo "+ $*"; "$@"; }`. It refused them all as soon as the line named git
+  or said push, merge or deploy anywhere. What the line does not say is still refused when
+  it may be one of the guarded programs.
 - The guard reads scripts for node and python: the commands they start and the files they
   change. It follows values through names, lists, loops, functions and paths put together
   from parts. It only looked for names, and only in inline code. So a script on the
   program's input could do anything (`python3 - <<EOF`), while inline code that just read
-  `.lab/rules.json`, or named git in a comment, was refused. Inline code in other languages
-  is still judged by the names in it.
+  `.lab/rules.json`, or named git in a comment, was refused. When a script writes a file
+  whose name cannot be told, each path in it counts, but for those it only reads or leaves
+  out. Inline code in other languages is still judged by the names in it.
 - The guard no longer refuses what is harmless: a word that is no command (`grep -rn git
   src`, `which claude`, `mkdir -p src/claude`, `npx vitest run claude`), a push with `2>&1`
-  behind it, a question for help or a version (`npx wrangler deploy --help`), an install
-  that names a program (`pnpm add -D wrangler`), and a copy of a protected file to another
-  place. Over 6,663 commands from real sessions, it refuses 4 more than 0.1.4 did, each
-  rightly, and 119 fewer.
+  behind it, a question for help or a version (`npx wrangler deploy --help`, `npm exec
+  wrangler --version`), an install that names a program (`pnpm add -D wrangler`), and a copy
+  of a protected file to another place. Over 6,663 commands from real sessions, it refuses 4
+  more than 0.1.4 did, each rightly, and 119 fewer.
 - No reply is offered where it would lift nothing: for `cp CLAUDE.md $DIR/`, whose target
   may be another checkout, the denial asks for the path written out.
 - What the guard still cannot see, and the checks on the PR are for: what an npm script or a
@@ -64,7 +72,8 @@
 - The installer reads every file of the project that it needs before it changes anything. A
   comment in `.claude/settings.json`, or a comma too many in `.lab/project.json`, stopped it
   halfway, on a new branch with half the kit written; now it names the file and stops on
-  main. Whatever stops it later, the output has the commands that lead back. A byte order
+  main. Whatever stops it later, the output has the commands that lead back, which keep the
+  lab's own working files. A byte order
   mark, which some Windows editors put in front of a file, stops nothing. A branch left from
   an earlier run is named, with the way out: a second `repair` died of git's own error.
 - Uninstalling no longer commits the lab's working files. The kit's lines in `.gitignore`

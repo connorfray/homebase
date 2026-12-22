@@ -83,6 +83,8 @@ test('the command that a runner starts is judged as if it stood alone', () => {
 
 test('npm keeps the options before `--` for itself, so that rehearsal is a real deploy', () => {
   deniedBy('G5', ['npm exec wrangler deploy --dry-run', 'npm x wrangler --dry-run deploy']);
+  // These npm answers itself.
+  allowed(['npm exec wrangler --version', 'npm x wrangler --version', 'npm exec wrangler deploy --help', 'npm --version']);
   allowed(['npm exec -- wrangler deploy --dry-run', 'npm exec wrangler -- deploy --dry-run', 'npx wrangler deploy --dry-run']);
 });
 
