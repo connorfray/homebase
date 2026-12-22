@@ -2,12 +2,14 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { buildRelease, installProblems, KIT, kitVersion, listTree, proposeCommands, runInstall, widgetHooksDiffer, writeKit } from '../bin/installer.mjs';
+import { buildRelease, installProblems, KIT, kitVersion, listTree, outOfDate, proposeCommands, runInstall, widgetHooksDiffer, writeKit } from '../bin/installer.mjs';
 import { checkKitReceipt } from '../files/.lab/lib/gate-run.mjs';
 import { MERGE_TARGETS } from '../files/.lab/lib/merge.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
@@ -272,10 +274,17 @@ test('install and update ask GitHub whether homebase is up to date, and change n
   const behind = `homebase is out of date: GitHub has a newer main. Run \`git -C "${homebase.root}" pull\`, then this command again`;
   assert.deepEqual(problems('update'), [behind]);
   assert.ok(problems('install').includes(behind));
+  // The branch of the last update has the name that the old clone gives to this one.
+  repo.git('branch', `lab/kit-${kitVersion()}`);
+  assert.deepEqual(problems('update'), [behind]);
+  repo.git('branch', '-q', '-D', `lab/kit-${kitVersion()}`);
   // Repair puts back the release that is installed, so an older clone is the right one.
   assert.deepEqual([problems('repair'), problems('uninstall')], [[], []]);
   assert.equal(homebase.git('show-ref'), refs);
   homebase.git('pull', '--quiet');
+  assert.deepEqual(problems('update'), []);
+  // A branch whose name ends like main's is not main.
+  homebase.git('-C', homebase.github, 'branch', 'claude/refs/heads/main', 'main~1');
   assert.deepEqual(problems('update'), []);
 
   // With no answer nobody knows how old the clone is.
@@ -283,6 +292,16 @@ test('install and update ask GitHub whether homebase is up to date, and change n
   const [unanswered, ...others] = problems('update');
   assert.match(unanswered, /^homebase may be out of date: GitHub could not be asked \(fatal: .*github\.git-gone.*\)\. Run `git -C ".*" pull`, then this command again$/);
   assert.deepEqual([others, problems('repair')], [[], []]);
+});
+
+test('homebase may be out of date when GitHub does not answer in time', async (t) => {
+  const homebase = homebaseClone(t);
+  // The system takes the connection, and nothing ever comes back.
+  const silent = createServer().listen(0, '127.0.0.1');
+  t.after(() => silent.close());
+  await once(silent, 'listening');
+  homebase.git('remote', 'set-url', 'origin', `git://127.0.0.1:${silent.address().port}/homebase.git`);
+  assert.match(outOfDate(homebase.root, homebase.env, 1), /^homebase may be out of date: GitHub could not be asked \(no answer in 1 seconds\)\. /);
 });
 
 test('a file the kit has a part in and cannot read stops the installer before it changes anything', (t) => {
@@ -393,6 +412,13 @@ test('update: same version changes nothing, an older kit is refused, and install
   repo.git('branch', `lab/kit-${kitVersion()}`);
   const left = installProblems({ project: repo.root, homebase: homebase.root, mode: 'update', env });
   assert.deepEqual(left, [`the project already holds kit ${kitVersion()}, the release in homebase. The branch lab/kit-${kitVersion()} is left from that update. To delete it: git branch -D lab/kit-${kitVersion()}`]);
+  // On the branch of an update that is not merged yet, main does not hold the release.
+  repo.git('switch', '-q', `lab/kit-${kitVersion()}`);
+  assert.deepEqual(installProblems({ project: repo.root, homebase: homebase.root, mode: 'update', env }), [
+    'the project is not on main: run `git switch main; git pull`',
+    `the branch lab/kit-${kitVersion()} is there from an earlier run. If its pull request is still open, go on with that one. If not, delete the branch: git branch -D lab/kit-${kitVersion()}`,
+  ]);
+  repo.git('switch', '-q', 'main');
   repo.git('branch', '-q', '-D', `lab/kit-${kitVersion()}`);
   // An older kit in the homebase clone: a downgrade.
   const old = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'lab-kit-old-')));

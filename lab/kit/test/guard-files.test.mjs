@@ -212,8 +212,9 @@ test('resolver: Windows spellings', { skip: process.platform !== 'win32' && 'Win
   assert.equal(resolve(gitBash).repo, '.lab/rules.json');
 });
 
+const windows = { cwd: 'C:\\Users\\u\\app', home: 'C:\\Users\\u', path: path.win32 };
+
 test('Git Bash on Windows spells C:\\x as /c/x: the same path, for files and for git\'s folders', () => {
-  const windows = { cwd: 'C:\\Users\\u\\app', home: 'C:\\Users\\u', path: path.win32 };
   const notOnThisDisk = () => {
     throw new Error('no such file');
   };
@@ -222,15 +223,49 @@ test('Git Bash on Windows spells C:\\x as /c/x: the same path, for files and for
     for (const file of ['/c/Users/u/app/.lab/rules.json', '/C/Users/u/app/.lab/rules.json', '~/app/.lab/rules.json', '.lab\\rules.json']) assert.equal(resolve(file).repo, '.lab/rules.json', file);
     assert.equal(resolve('rules.json', ['/c/Users/u/app/.lab']).repo, '.lab/rules.json');
     // The case of a drive's letter, which stays as it was typed, does not matter to Windows.
-    const place = (spec) => JSON.parse(JSON.stringify(gitPlace({ dirs: [], ...spec }, { ...windows, cwd })).replaceAll('c:', 'C:'));
+    const place = (spec) => JSON.parse(JSON.stringify(gitPlace({ dirs: [], inGitBash: true, ...spec }, { ...windows, cwd })).replaceAll('c:', 'C:'));
     assert.deepEqual(place({}), { dir: 'C:\\Users\\u\\app', options: [] });
-    for (const dirs of [['/c/Users/u/app-session'], ['C:/Users/u/app-session'], ['~/app-session'], ['../app-session'], ['/c/Users/u', 'app-session']]) {
+    for (const dirs of [['/c/Users/u/app-session'], ['C:/Users/u/app-session'], ['../app-session'], ['/c/Users/u', 'app-session']]) {
       assert.deepEqual(place({ dirs }), { dir: 'C:\\Users\\u\\app-session', options: [] }, dirs.join(' '));
     }
     assert.deepEqual(place({ dirs: ['/c/Users/u'], gitDir: '/c/repos/app.git', workTree: 'app' }), { dir: 'C:\\Users\\u', options: ['--git-dir=C:\\repos\\app.git', '--work-tree=C:\\Users\\u\\app'] });
+    // Any other program reads /c as a folder on the drive it is on.
+    assert.deepEqual(place({ dirs: ['/c/Users/u/app-session'], inGitBash: false }), { dir: 'C:\\c\\Users\\u\\app-session', options: [] });
   }
   // Elsewhere /c is a folder like any other.
-  assert.equal(gitPlace({ dirs: ['/c/app'] }, { cwd: '/repo', home: '/home/u', path: path.posix }).dir, '/c/app');
+  assert.equal(gitPlace({ dirs: ['/c/app'], inGitBash: true }, { cwd: '/repo', path: path.posix }).dir, '/c/app');
+});
+
+test('G3: only what Git Bash reads itself may spell a folder /c/x', () => {
+  // The session is in the main folder, on main. Beside it is a folder on a branch of its own.
+  const branches = { [windows.cwd.toLowerCase()]: 'main', 'c:\\users\\u\\app-session': 'claude/session' };
+  const repoAt = (spec) => {
+    const branch = branches[gitPlace(spec, windows).dir.toLowerCase()];
+    if (!branch) throw new Error('not a git repository');
+    return { branch };
+  };
+  const rule = (tool, command) => decide({ tool, input: { command } }, contextWith({ branch: 'main', repoAt }), rules).rule;
+  for (const command of ['git -C /c/Users/u/app-session commit -m x', 'cd /c/Users/u/app-session && git commit -m x', 'cd /c/Users/u && git -C app-session commit -m x', '(cd /c/Users/u/app-session && git commit -m x)']) {
+    assert.equal(rule('Bash', command), undefined, command);
+  }
+  // After a `cd` that fails, PowerShell and cmd go on where they are, and a line that a
+  // script or npm starts is one for cmd.
+  for (const [tool, command] of [
+    ['Bash', 'git commit -m x'],
+    ['Bash', 'cd /c/Users/u/app && git commit -m x'],
+    ['PowerShell', 'cd /c/Users/u/app-session; git commit -m x'],
+    ['PowerShell', 'Set-Location /c/Users/u/app-session; git commit -m x'],
+    ['Monitor', 'cd /c/Users/u/app-session; git commit -m x'],
+    ['Bash', 'npm exec -c "cd /c/Users/u/app-session & git commit -m x"'],
+    ['Bash', 'node -e "require(\'child_process\').execSync(\'cd /c/Users/u/app-session & git commit -m x\')"'],
+    ['Bash', 'python -c "import os, subprocess; os.chdir(\'/c/Users/u/app-session\'); subprocess.run([\'git\', \'commit\', \'-m\', \'x\'])"'],
+    // The guard does not know where the line's own `~` leads.
+    ['Bash', 'git -C ~/app-session commit -m x'],
+    ['Bash', "git -C '~/app-session' commit -m x"],
+    ['Bash', 'HOME=/c/other; cd ~/app-session; git commit -m x'],
+  ]) {
+    assert.equal(rule(tool, command), 'G3', command);
+  }
 });
 
 test('G7 to G9: a file in an agent\'s own checkout is judged by its path inside it', () => {

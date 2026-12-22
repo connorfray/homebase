@@ -6,7 +6,7 @@
 //
 //   call     {tool, input}: the tool name and its input as Claude Code hands them to a hook
 //   context  {lane, mainBranch?, approvals?, changeOpen?, repoAt(spec), resolvePath(raw)}:
-//            repoAt resolves the repository a git command names ({dirs, gitDir, workTree})
+//            repoAt resolves the repository a git command names (the spec of gitPlace())
 //            and returns {branch} or null; resolvePath is the resolver of paths.mjs;
 //            approvals holds Connor's recorded replies for this PR, such as
 //            {gateChange: true}; changeOpen is false when no lab change is in progress
@@ -223,7 +223,7 @@ function checkGit(git, env, active, context) {
     if (repo === undefined) {
       try {
         // Folders that `cd` commands earlier in the line moved to come before git's own -C.
-        repo = context.repoAt({ ...git.spec, dirs: [...(context.dirs ?? []), ...git.spec.dirs] }) ?? null;
+        repo = context.repoAt({ ...git.spec, dirs: [...(context.dirs ?? []), ...git.spec.dirs], inGitBash: context.inGitBash }) ?? null;
       } catch {
         repo = null;
       }
@@ -423,7 +423,7 @@ function checkScript(program, text, argv, active, context) {
   if (script === null) return checkHidden(text, program, active) ?? checkCode(text, active, context);
   if (active.has('GC1') && script.starts.length > 0 && GIT_ENV.test(text)) return deny('GC1', GIT_ENV_ELSEWHERE);
   // What stands on this script's own input is not there for a command that it starts.
-  const inside = { ...context, pipe: undefined, dirs: [...(context.dirs ?? []), ...script.dirs], dialect: 'bash' };
+  const inside = { ...context, pipe: undefined, dirs: [...(context.dirs ?? []), ...script.dirs], dialect: 'bash', inGitBash: false };
   for (const start of script.starts) {
     const denial = checkStart(start, script.texts, program, active, inside);
     if (denial) return denial;
@@ -498,10 +498,11 @@ function checkLine(text, dialect, active, context) {
   }
   const read = commands.map((command) => readCommand(command, dialect));
   // `dirs` collects the folders that `cd` commands in this line move to, and `variables` holds
-  // what it gives to its variables.
+  // what it gives to its variables. Git Bash reads the line of a Bash call itself. A line
+  // inside it can be for another shell, such as cmd, to which /c/Users is no folder.
   const variables = readVariables(read, parsed, dialect, context.variables);
   const functions = new Set([...(context.functions ?? []), ...runningFunctions(text, read, dialect)]);
-  const scoped = { ...context, dirs: [...(context.dirs ?? [])], dialect, line: text, variables, functions, isSpelledOut: false, depth };
+  const scoped = { ...context, dirs: [...(context.dirs ?? [])], dialect, line: text, variables, functions, isSpelledOut: false, depth, inGitBash: dialect === 'bash' && depth === 1 };
   for (const [i, { words, outputs, sets }] of read.entries()) {
     if (active.has('GC1') && sets.some((name) => GIT_ENV.test(name))) return deny('GC1', GIT_ENV_ELSEWHERE);
     const inPipe = read.filter((_, n) => pipes[n] === pipes[i]);

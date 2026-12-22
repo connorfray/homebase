@@ -14,7 +14,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { parseDiff } from './diff.mjs';
-import { findItems, isKitItem, judge } from './diffguard.mjs';
+import { findItems, judge } from './diffguard.mjs';
 import { gateCommentText, judgeGate } from './gate.mjs';
 import { diffText, git, laneInputs, showFile, treeOf } from './git.mjs';
 import { computeLane, labelLane, maxLane } from './lanes.mjs';
@@ -182,7 +182,9 @@ export function gatherFacts({ root, base, head, pr, labelsEver, comments, config
   const baseContent = (path) => showFile(root, base, path);
   let kitReceipt;
   // The items that count. Once the kit receipt holds, those in the kit's own files do not:
-  // each of these files is then the release's, whatever its lines look like.
+  // each of these files is then the release's, whatever its lines look like. The release
+  // has no digest for a file that it only seeds, and without main's lock it may be an
+  // older one: those are held as in any PR.
   let counted = items;
   if (value !== null && value.kind !== 'change') {
     try {
@@ -194,9 +196,8 @@ export function gatherFacts({ root, base, head, pr, labelsEver, comments, config
         changed: changedPaths.map((path) => ({ path, content: showFile(root, head, path) })),
         baseContent,
       });
-      if (kitReceipt.ok) {
-        const isKits = isKitItem(source.release.files, (path) => baseContent(path) !== null);
-        counted = items.filter((item) => !isKits(item));
+      if (kitReceipt.ok && lock !== null) {
+        counted = items.filter(({ file }) => file === undefined || !Object.hasOwn(source.release.files, file));
       }
     } catch (error) {
       kitReceipt = { ok: false, reason: `the release could not be read (${error.message})` };

@@ -30,7 +30,7 @@ function block(reason) {
 // The branch of the repository a git command names with `cd`, -C, --git-dir or
 // --work-tree. Null means "not a branch" (detached); a throw means "cannot tell".
 function repoAt(cwd, spec) {
-  const { dir, options } = gitPlace(spec, { cwd, home: homedir() });
+  const { dir, options } = gitPlace(spec, { cwd });
   if (tryGit([...options, 'rev-parse', '--git-dir'], { cwd: dir }) === null) {
     throw new Error('not a git repository');
   }

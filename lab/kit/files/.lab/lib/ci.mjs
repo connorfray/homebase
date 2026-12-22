@@ -8,7 +8,6 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { runChecks } from './checks.mjs';
-import { isKitItem } from './diffguard.mjs';
 import { unpinnedActions } from './gate-run.mjs';
 import { changedFiles, importedPaths, listFiles, mergeBase, showFile } from './git.mjs';
 import { labelLane } from './lanes.mjs';
@@ -51,10 +50,12 @@ export function runCiChecks({ root, base, labels = [], prBody = '', evidencePath
   const from = mergeBase(root, base, 'HEAD');
   const started = Date.now();
   // A kit PR (its receipt is a kit receipt) writes the kit's own workflows and scripts,
-  // which diff-guard would hold for Connor's decision on every install and update. The
-  // files its receipt lists are left to lab-gate, which knows the release.
-  const isKit = record.status === 'ok' && record.value.kind !== 'change';
-  const exempt = isKit ? isKitItem(record.value.files, (path) => showFile(root, from, path) !== null) : () => false;
+  // which diff-guard would hold for Connor's decision on every install and update. Those
+  // files are left to lab-gate, which compares each one with the release on homebase.
+  // Only the files the kit receipt lists are left out, and the architecture rules file
+  // an install seeds; anything else in the PR is judged as usual.
+  const kitFiles = record.status === 'ok' && record.value.kind !== 'change' ? new Set(Object.keys(record.value.files)) : null;
+  const exempt = (item) => kitFiles !== null && item.file !== undefined && (kitFiles.has(item.file) || (item.file === '.dependency-cruiser.cjs' && showFile(root, from, item.file) === null));
   const run = runChecks({
     root,
     lanes: lanes.value,

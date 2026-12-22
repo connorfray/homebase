@@ -6,24 +6,21 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import nodePath from 'node:path';
 
-// A path as the shell means it: `~` is the user's home folder, and Git Bash on Windows
-// spells C:\Users as /c/Users.
-function expand(raw, { home, path }) {
-  let p = String(raw);
-  if (p === '~' || p.startsWith('~/') || p.startsWith('~\\')) p = path.join(home, p.slice(1));
-  return path.sep === '\\' ? p.replace(/^\/([A-Za-z])(\/|$)/, '$1:/') : p;
-}
+// Git Bash on Windows spells C:\Users as /c/Users.
+const fromGitBash = (p, path) => (path.sep === '\\' ? p.replace(/^\/([A-Za-z])(\/|$)/, '$1:/') : p);
 
 // Where a git command works: the folder it runs in, and the options that name another
-// repository there.
-//   spec  {dirs, gitDir?, workTree?}: the folders that `cd` and -C move to, in order, and
-//         what --git-dir and --work-tree, or their variables, name
-export function gitPlace({ dirs, gitDir, workTree }, { cwd, home, path = nodePath }) {
-  const at = (...folders) => path.resolve(...folders.map((folder) => expand(folder, { home, path })));
-  const dir = at(cwd, ...dirs);
+// repository there. A `~` stays as it is, so no repository is found there: the guard does
+// not know whether the shell reads it as the home folder, or which one that then is.
+//   spec  {dirs, gitDir?, workTree?, inGitBash?}: the folders that `cd` and -C move to, in
+//         order, and what --git-dir and --work-tree, or their variables, name. inGitBash is
+//         true when Git Bash itself reads all of them
+export function gitPlace({ dirs, gitDir, workTree, inGitBash }, { cwd, path = nodePath }) {
+  const spelled = (folder) => (inGitBash ? fromGitBash(folder, path) : folder);
+  const dir = path.resolve(fromGitBash(cwd, path), ...dirs.map(spelled));
   const options = [];
-  if (gitDir !== undefined) options.push(`--git-dir=${at(dir, gitDir)}`);
-  if (workTree !== undefined) options.push(`--work-tree=${at(dir, workTree)}`);
+  if (gitDir !== undefined) options.push(`--git-dir=${path.resolve(dir, spelled(gitDir))}`);
+  if (workTree !== undefined) options.push(`--work-tree=${path.resolve(dir, spelled(workTree))}`);
   return { dir, options };
 }
 
@@ -107,9 +104,13 @@ export function createPathResolver({ root, cwd, home, path = nodePath, realpath 
   const realRoot = realpathNearest(path.resolve(root), path, realpath).real;
   const realUserClaude = realpathNearest(path.resolve(home, '.claude'), path, realpath).real;
   const checkoutOf = createCheckoutFinder(realRoot, path, realpath);
+  const expand = (raw) => {
+    const p = String(raw);
+    return fromGitBash(p === '~' || p.startsWith('~/') || p.startsWith('~\\') ? path.join(home, p.slice(1)) : p, path);
+  };
   // `dirs` are folders that `cd` commands moved to, in order, before the path is read.
   return function resolve(raw, dirs = []) {
-    const abs = path.resolve(...[cwd, ...dirs, raw].map((one) => expand(one, { home, path })));
+    const abs = path.resolve(...[cwd, ...dirs, raw].map(expand));
     const { start, real } = realpathNearest(abs, path, realpath);
     const from = (folder) => path.relative(folder, real).split(path.sep).join('/');
     const top = start === null ? null : checkoutOf(start);

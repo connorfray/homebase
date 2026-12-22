@@ -234,15 +234,15 @@ const gitWith = (env, timeout) => (cwd, ...args) => execFileSync('git', args, { 
 
 // What is wrong with a homebase clone whose main is GitHub's as far as it knows, or null.
 // It asks GitHub, and leaves the clone as it is.
-const ANSWER_SECONDS = 30;
-function outOfDate(homebase, env) {
+export function outOfDate(homebase, env, seconds = 30) {
   const pull = `Run \`git -C "${homebase}" pull\`, then this command again`;
   try {
-    const answer = gitWith({ ...env, GIT_TERMINAL_PROMPT: '0' }, ANSWER_SECONDS * 1000)(homebase, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main');
-    if (answer.split('\t')[0] === gitWith(env)(homebase, 'rev-parse', 'HEAD')) return null;
+    // The answer also names branches whose own name ends in refs/heads/main.
+    const answer = gitWith({ ...env, GIT_TERMINAL_PROMPT: '0' }, seconds * 1000)(homebase, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main');
+    if (answer.split('\n').includes(`${gitWith(env)(homebase, 'rev-parse', 'HEAD')}\trefs/heads/main`)) return null;
     return `homebase is out of date: GitHub has a newer main. ${pull}`;
   } catch (error) {
-    const why = error.code === 'ETIMEDOUT' ? `no answer in ${ANSWER_SECONDS} seconds` : (error.stderr || error.message).trim().split('\n')[0];
+    const why = error.code === 'ETIMEDOUT' ? `no answer in ${seconds} seconds` : (error.stderr || error.message).trim().split('\n')[0];
     return `homebase may be out of date: GitHub could not be asked (${why}). ${pull}`;
   }
 }
@@ -276,13 +276,15 @@ export function installProblems({ project, homebase, mode, env = process.env, ki
     }
   }
   let hasBranch = false;
+  let isOnMain = false;
   try {
     // Files the lab itself leaves behind (a doctor run's canary record, reports, repro
     // tests) are untracked on a main that does not have the kit's .gitignore lines yet,
     // as after an install that was abandoned. They do not count: the install ignores them.
     const dirty = git(project, 'status', '--porcelain', '--untracked-files=all').split('\n').filter((line) => line !== '' && !isLeftover(line));
     if (dirty.length > 0) problems.push('the project has uncommitted changes');
-    if (git(project, 'branch', '--show-current') !== 'main') problems.push('the project is not on main: run `git switch main; git pull`');
+    isOnMain = git(project, 'branch', '--show-current') === 'main';
+    if (!isOnMain) problems.push('the project is not on main: run `git switch main; git pull`');
     hasBranch = git(project, 'branch', '--list', branch) !== '';
   } catch (error) {
     problems.push(`the project folder is not a git repository with a first commit (${error.message.split('\n')[0]})`);
@@ -304,10 +306,11 @@ export function installProblems({ project, homebase, mode, env = process.env, ki
   const lock = held['.lab/lock.json'] ?? null;
   // A lock that cannot be read is in the list already, and the rest depends on it.
   if (lock === null && existsSync(join(project, '.lab', 'lock.json'))) return problems;
-  // After a `git pull` in homebase the branch has another name.
+  // After a `git pull` in homebase the branch has another name. Only main's lock says that
+  // the update is merged.
   if (hasBranch && outdated === null) {
     problems.push(
-      mode === 'update' && lock?.kitVersion === version
+      mode === 'update' && isOnMain && lock?.kitVersion === version
         ? `the project already holds kit ${version}, the release in homebase. The branch ${branch} is left from that update. To delete it: git branch -D ${branch}`
         : `the branch ${branch} is there from an earlier run. If its pull request is still open, go on with that one. If not, delete the branch: git branch -D ${branch}`,
     );

@@ -44,7 +44,7 @@ function setup(t, { project = projectJson(), lock = null, files = {} } = {}) {
   repo.write('src/cart.ts', 'export const total = () => 0;\n');
   const base = repo.commit('main');
   const posted = [];
-  const run = ({ body = '', title = 'Change the cart', labels = [], comments = [], author = ['connorfray', 'User'], newerHead = null, kitRelease } = {}) => {
+  const run = ({ body = '', title = 'Change the cart', labels = [], comments = [], author = ['connorfray', 'User'], newerHead = null, kitRelease, mainLock = lock } = {}) => {
     const head = repo.git('rev-parse', 'HEAD');
     let reads = 0;
     const api = {
@@ -58,7 +58,7 @@ function setup(t, { project = projectJson(), lock = null, files = {} } = {}) {
       kitRelease: kitRelease ?? (() => { throw new Error('no release in this test'); }),
     };
     const verdictPath = path.join(repo.root, '..', 'verdict', 'verdict.json');
-    const outcome = runGate({ root: repo.root, base, number: 7, eventHeadSha: head, api, config: { lanes, project, lock }, schemas, verdictPath });
+    const outcome = runGate({ root: repo.root, base, number: 7, eventHeadSha: head, api, config: { lanes, project, lock: mainLock }, schemas, verdictPath });
     return { ...outcome, head, verdictPath, comment: outcome.result.comment };
   };
   return { repo, base, run, posted };
@@ -361,14 +361,13 @@ test('a kit PR is judged by its kit receipt, through the release the API returns
 });
 
 test('a kit update may change a workflow, and what else diff-guard sees in the release\'s own files', (t) => {
-  const { repo, run } = setup(t);
+  const { repo, run } = setup(t, { lock: { kitVersion: '0.1.0', files: {} } });
   repo.git('switch', '-q', '-c', 'lab/kit-0.2.0');
   const files = {
     '.github/workflows/lab-checks.yml': 'name: lab-checks\non: pull_request\njobs: {}\n',
     '.lab/lib/extra.mjs': "export const refused = ['--no-verify'];\n",
   };
   for (const [file, text] of Object.entries(files)) repo.write(file, text);
-  repo.write('.dependency-cruiser.cjs', 'module.exports = {};\n');
   repo.commit('Update the kit');
   const release = {
     kitVersion: '0.2.0', minClaudeCode: '2.1.314', files: Object.fromEntries(Object.entries(files).map(([file, text]) => [file, digestText(text)])),
@@ -382,13 +381,21 @@ test('a kit update may change a workflow, and what else diff-guard sees in the r
   assert.deepEqual(good.result.warnings, ['workflow files changed: read them yourself before trusting this comment']);
   assert.equal(good.comment.workflowsChanged, true);
 
+  // Without main's lock nobody knows whether the release is an older one.
+  const lockless = run({ body: bodyWith(release.files), kitRelease, mainLock: null });
+  assert.deepEqual(lockless.result.fails, ["diff-guard items need Connor's `diff-guard ok`: workflow-edit, no-verify"]);
   // A message has no file that the release could answer for.
   assert.deepEqual(run({ body: bodyWith(release.files), kitRelease, title: 'Update the kit [skip ci]' }).result.fails, ["diff-guard items need Connor's `diff-guard ok`: skip-ci"]);
   // A receipt that does not hold answers for nothing.
   const unmerged = run({ body: bodyWith(release.files), kitRelease: () => ({ merged: false, release }) });
   assert.match(unmerged.result.fails.join('\n'), /diff-guard items need Connor's `diff-guard ok`: .*workflow-edit/);
   assert.equal(unmerged.exitCode, 1);
-  // The release says which files are the kit's, not the PR.
+  // The release says which files are the kit's, not the PR. It has no digest for a file that
+  // it only seeds, so nothing holds what such a file says.
+  repo.write('.dependency-cruiser.cjs', "require('node:child_process').execSync('git push --no-verify');\nmodule.exports = {};\n");
+  repo.commit('the seeded rules, and more in them');
+  const seeded = run({ body: bodyWith({ ...release.files, '.dependency-cruiser.cjs': 'c'.repeat(64) }), kitRelease });
+  assert.deepEqual([seeded.result.fails, seeded.exitCode], [["diff-guard items need Connor's `diff-guard ok`: config-edit, no-verify"], 1]);
   const extra = 'name: deploy\non: push\njobs: {}\n';
   repo.write('.github/workflows/deploy.yml', extra);
   repo.commit('and one more thing');
