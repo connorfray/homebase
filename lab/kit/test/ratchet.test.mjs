@@ -1,7 +1,7 @@
 // The test ratchet (PROTOCOL.md section 5).
 
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
@@ -10,7 +10,8 @@ import { RAISE_LIMIT } from '../files/.lab/lib/run.mjs';
 import { makeRepo } from './helpers.mjs';
 
 // The shapes below are cut from real output of Vitest 5.1.2 and Playwright 1.66.1.
-const vitestList = (...names) => JSON.stringify(names.map((name, i) => ({ name, file: 'C:/repo/packages/core/src/total.test.ts', location: { line: 5 + i, column: 1 } })));
+const FILE = 'C:/repo/packages/core/src/total.test.ts';
+const vitestList = (...names) => JSON.stringify(names.map((name, i) => ({ name, file: FILE, location: { line: 5 + i, column: 1 } })));
 const pwTest = (expectedStatus) => ({ timeout: 30000, annotations: expectedStatus === 'skipped' ? [{ type: 'skip' }] : [], expectedStatus, projectId: 'chromium', projectName: 'chromium', results: [], status: 'skipped' });
 const playwrightList = (specs, nested = []) =>
   JSON.stringify({
@@ -21,8 +22,8 @@ const playwrightList = (specs, nested = []) =>
   });
 
 test('a Vitest list is one test per entry; anything else is refused', () => {
-  assert.deepEqual(countVitestList(vitestList('doubles', 'group > each %i')), { tests: 2, skipped: 0 });
-  assert.deepEqual(countVitestList('[]'), { tests: 0, skipped: 0 });
+  assert.deepEqual(countVitestList(vitestList('doubles', 'group > each %i')), { tests: 2, skipped: 0, files: [FILE, FILE] });
+  assert.deepEqual(countVitestList('[]'), { tests: 0, skipped: 0, files: [] });
   for (const bad of ['{"numTotalTests": 5}', '[{"title": "x"}]', '["doubles"]']) assert.throws(() => countVitestList(bad), /not a Vitest list/, bad);
   assert.throws(() => countVitestList('No test files found'), SyntaxError);
 });
@@ -35,6 +36,17 @@ test('a Playwright list counts each test per project, nested suites too, and its
   assert.deepEqual(countPlaywrightList(list), { tests: 4, skipped: 1 });
   assert.deepEqual(countPlaywrightList('{"suites": []}'), { tests: 0, skipped: 0 });
   assert.throws(() => countPlaywrightList('{"stats": {}}'), /not a Playwright list/);
+});
+
+test('a Playwright list with a spec that did not load is no count, and one without tests is none', () => {
+  // Playwright then lists no test of any spec: read as a count, that is a fall to 0, or on
+  // the base nothing to fall below.
+  const withErrors = (...messages) => JSON.stringify({ suites: [], errors: messages.map((message) => ({ message, stack: message })) });
+  assert.throws(() => countPlaywrightList(withErrors('\u001b[31mSyntaxError: /repo/e2e/cart.spec.ts: Unexpected token (1:14)\u001b[39m\n\n> 1 | import')), /^Error: SyntaxError: \/repo\/e2e\/cart\.spec\.ts: Unexpected token \(1:14\)$/);
+  assert.throws(() => countPlaywrightList(withErrors('Error: No tests found', "Error: Cannot find module './nope'")), /Cannot find module/);
+  assert.throws(() => countPlaywrightList('{"suites": [], "errors": [{}]}'), /a spec did not load/);
+  assert.deepEqual(countPlaywrightList(withErrors('Error: No tests found')), { tests: 0, skipped: 0 });
+  assert.deepEqual(countPlaywrightList(withErrors('Error: No tests found.\nMake sure that arguments are regular expressions matching test files.')), { tests: 0, skipped: 0 });
 });
 
 test('the ratchet: fewer tests, more skips, or nothing to run', () => {
@@ -53,11 +65,30 @@ test('the ratchet: fewer tests, more skips, or nothing to run', () => {
   assert.deepEqual(texts({}, { e2e: { tests: 2, skipped: 2 } }), ['no tests would run on this change'], 'all skipped is nothing to run');
 });
 
+test('the decision on a marker covers what the marker does to the count', () => {
+  const unit = (...files) => ({ unit: { tests: files.length, skipped: 0, files: files.map((file) => `C:/repo/${file}`) } });
+  const rules = (base, head, markers) => ratchetProblems(base, head, markers).map((problem) => problem.rule);
+  const base = unit('src/cart.test.ts', 'src/cart.test.ts', 'src/cart.test.ts', 'src/total.test.ts');
+  const skip = { rule: 'skip', file: 'src/cart.test.ts' };
+  // Vitest's list no longer has the skipped test: one of them, or a whole block of them.
+  assert.deepEqual(rules(base, unit('src/cart.test.ts', 'src/cart.test.ts', 'src/total.test.ts'), [skip]), ['skip']);
+  assert.deepEqual(rules(base, unit('src/total.test.ts'), [skip]), ['skip']);
+  assert.deepEqual(rules(base, unit('src/cart.test.ts', 'src/cart.test.ts', 'src/total.test.ts'), [{ ...skip, rule: 'todo' }]), ['todo']);
+  // A test that went from a file without a marker was deleted.
+  assert.deepEqual(rules(base, unit('src/cart.test.ts', 'src/cart.test.ts', 'src/cart.test.ts'), [skip]), ['deleted-test']);
+  assert.deepEqual(rules(base, unit('src/cart.test.ts', 'src/cart.test.ts'), [skip]), ['deleted-test']);
+  assert.deepEqual(rules(base, unit('src/cart.test.ts', 'src/cart.test.ts', 'src/total.test.ts'), [{ rule: 'skip', file: 'cart.test.ts2' }]), ['deleted-test']);
+  // Playwright lists a fixme as a skipped test.
+  const e2e = (skipped) => ({ e2e: { tests: 4, skipped } });
+  assert.deepEqual(rules(e2e(0), e2e(1), [{ rule: 'fixme', file: 'e2e/home.spec.ts' }]), ['fixme']);
+  for (const markers of [[], [{ rule: 'todo', file: 'src/a.test.ts' }], [{ rule: 'fixme', file: 'e2e/a.spec.ts' }, { rule: 'skip', file: 'e2e/b.spec.ts' }]]) assert.deepEqual(rules(e2e(0), e2e(1), markers), ['skip']);
+});
+
 // A stand-in for the runners: it "lists" the tests named in tests.txt of the folder it
 // runs in, so the base worktree and the head give different lists.
 function fakeRunner(calls) {
   return (command, { cwd, env, limitMs }) => {
-    calls.push({ command, dir: path.basename(cwd), limitMs });
+    calls.push({ command, dir: path.basename(cwd), limitMs, leftOver: existsSync(path.join(cwd, '.lab', 'tmp', 'ratchet-base', 'left-over.txt')) });
     const names = existsSync(path.join(cwd, 'tests.txt')) ? readFileSync(path.join(cwd, 'tests.txt'), 'utf8').split('\n').filter(Boolean) : null;
     if (names === null) return { status: 1 };
     const vitest = /--json="([^"]+)"/.exec(command);
@@ -87,12 +118,38 @@ test('runRatchet lists the head and the base, in a worktree it removes again', (
   const { repo, run, calls } = change(t, ['a', 'b'], ['a', 'b', 'c']);
   const result = run();
   assert.deepEqual([result.ok, result.lines], [true, ['- ratchet: pass (unit 3)']]);
-  assert.deepEqual(result.head, { unit: { tests: 3, skipped: 0 } });
+  assert.deepEqual([result.head.unit.tests, result.head.unit.skipped], [3, 0]);
   assert.deepEqual(calls.map((c) => c.dir), [path.basename(repo.root), 'ratchet-base']);
-  assert.match(calls[0].command, /^npx vitest list --json=".*list-head-unit\.json" --exclude "\*\*\/lab-repro\/\*\*" --exclude "\*\*\/\.claude\/worktrees\/\*\*"$/);
+  assert.match(calls[0].command, /^npx vitest list --json=".*list-head-unit\.json" --exclude "\*\*\/lab-repro\/\*\*" --exclude "\*\*\/\.lab\/\*\*" --exclude "\*\*\/\.claude\/worktrees\/\*\*"$/);
   assert.equal(existsSync(path.join(repo.root, '.lab', 'tmp', 'ratchet-base')), false);
   assert.equal(repo.git('worktree', 'list').split('\n').length, 1);
   assert.equal(repo.git('status', '--porcelain'), '');
+});
+
+test("a killed run's checkout of the base is gone before the head is listed", (t) => {
+  const { repo, run, calls } = change(t, ['a'], ['a']);
+  const left = path.join(repo.root, '.lab', 'tmp', 'ratchet-base');
+  mkdirSync(left, { recursive: true });
+  writeFileSync(path.join(left, 'left-over.txt'), 'x');
+  assert.equal(run().ok, true);
+  assert.deepEqual(calls.map((call) => call.leftOver), [false, false]);
+});
+
+test("the list is taken with the mapped command's own arguments", (t) => {
+  const { run, calls } = change(t, ['a'], ['a']);
+  const listed = (commands) => {
+    calls.length = 0;
+    assert.equal(run(commands).ok, true);
+    return calls.map(({ command }) => command.replace(/ --json=.*/, ''));
+  };
+  assert.deepEqual(listed({ unit: 'npx vitest run --config vitest.unit.config.ts', e2e: 'npx playwright test --config=e2e/playwright.config.ts --reporter=line' }), [
+    'npx vitest list --config vitest.unit.config.ts',
+    'npx playwright test --config=e2e/playwright.config.ts --reporter=line --list --reporter=json',
+    'npx vitest list --config vitest.unit.config.ts',
+    'npx playwright test --config=e2e/playwright.config.ts --reporter=line --list --reporter=json',
+  ]);
+  // A second command would run, or take the lab's own arguments.
+  assert.deepEqual(listed({ unit: 'npx vitest run --config a.ts && npx vitest run --config b.ts' }), ['npx vitest list', 'npx vitest list']);
 });
 
 test('Vitest 4.1 is told to read the test files, as Vitest 5 does by itself, and older ones cannot', (t) => {

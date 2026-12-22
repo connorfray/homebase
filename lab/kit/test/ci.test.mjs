@@ -118,6 +118,25 @@ test('fewer tests than the base need Connor\'s `deleted-test` on the PR, and mai
   assert.equal(merged.code, 0, merged.out);
 });
 
+test('a test that is skipped needs one decision, though it also leaves the list', (t) => {
+  const { repo, lab } = installed(t, { commands: { typecheck: 'node tools/ok.mjs', unit: 'npx vitest run', build: 'node tools/ok.mjs' } });
+  fakeVitest(repo, '5.1.2');
+  const tests = (last) => `it('adds', () => { expect(1).toBe(1); });\n${last}\n`;
+  repo.write('tests.txt', 'adds\nclears\n');
+  repo.write('src/a.test.ts', tests("it('clears', () => { expect(1).toBe(1); });"));
+  const base = repo.commit('two tests');
+  repo.write('tests.txt', 'adds\n');
+  repo.write('src/a.test.ts', tests("it.skip('clears', () => { expect(1).toBe(1); });"));
+  repo.commit('Skip one');
+  const check = (env = {}) => lab(['check', '--ci'], { LAB_BASE_SHA: base, LAB_LABELS: '["lab:standard"]', ...env });
+  const plain = check();
+  assert.match(plain.out, /- diff-guard: FAIL \(skip needs Connor's decision\)/);
+  assert.match(plain.out, /- ratchet: FAIL \(unit: 1 tests, down from 2 on the base; skip needs Connor's decision\)/);
+  const allowed = check({ LAB_PR_BODY: bodyWith(repo, 'diff-guard ok skip flaky on CI, tracked in #7') });
+  assert.match(allowed.out, /- ratchet: pass \(unit 1\)\n {2}Connor allowed skip: unit: 1 tests, down from 2 on the base/);
+  assert.equal(allowed.code, 0, allowed.out);
+});
+
 test('on the PR that installs the kit, only the built-in checks run', (t) => {
   const repo = makeRepo(t);
   repo.write('tools/ok.mjs', "console.log('ok');\n");

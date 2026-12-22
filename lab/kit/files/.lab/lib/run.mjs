@@ -13,6 +13,10 @@ const LIMITED = fileURLToPath(new URL('./limited.mjs', import.meta.url));
 // Node stops a command that prints more than its buffer holds, and its default is 1 MB.
 const MAX_OUTPUT = 256 * 1024 * 1024;
 
+// The first line of a message that says something, without colors.
+export const firstLine = (text) =>
+  String(text ?? '').replace(/\u001b\[[0-9;]*m/g, '').split('\n').find((line) => line.trim() !== '')?.trim() ?? '';
+
 // Why the lab ended a run itself, or null. Such a run has no exit code and often leaves no
 // report, so without these words it reads as a crash of the project's own.
 //   result  what spawnSync returned

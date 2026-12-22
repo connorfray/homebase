@@ -241,6 +241,63 @@ test('the installer refuses from a session, from a stale homebase and on a proje
   assert.deepEqual([refused.ok, refused.lines[0]], [false, 'The installer cannot run:']);
 });
 
+test('a file the kit has a part in and cannot read stops the installer before it changes anything', (t) => {
+  const homebase = homebaseClone(t);
+  for (const [file, text, reason] of [
+    ['.claude/settings.json', '{\n  // mine\n  "model": "opus"\n}\n', /^the installer cannot read \.claude\/settings\.json: .+\. JSON has no comments and no comma after the last entry: take them out and commit that first$/],
+    ['.claude/settings.json', '["model"]\n', /^the installer cannot read \.claude\/settings\.json: settings must be objects/],
+    ['package.json', '{"name": "app",}\n', /^the installer cannot read package\.json: .+\. JSON has no comments/],
+    ['CLAUDE.md', '# App\n\n<!-- lab-kit -->\nno end\n', /^the installer cannot read CLAUDE\.md: CLAUDE\.md holds half a lab-kit block: fix it by hand first$/],
+  ]) {
+    const repo = project(t);
+    repo.write(file, text);
+    repo.commit('a file of the project');
+    const options = { project: repo.root, homebase: homebase.root, mode: 'install', env: plainEnv(repo) };
+    const problems = installProblems(options);
+    assert.equal(problems.length, 1, `${file}: ${problems.join('; ')}`);
+    assert.match(problems[0], reason);
+    assert.equal(runInstall(options).ok, false);
+    assert.equal(repo.git('branch', '--show-current'), 'main');
+    assert.equal(repo.git('status', '--porcelain'), '');
+  }
+});
+
+test('a byte order mark, which some Windows editors write, stops nothing', (t) => {
+  const repo = project(t);
+  const homebase = homebaseClone(t);
+  const env = plainEnv(repo);
+  const read = (file) => readFileSync(path.join(repo.root, file), 'utf8');
+  const mark = (file, text) => repo.write(file, `\ufeff${text}`);
+  mark('.claude/settings.json', '{"model": "opus"}\n');
+  mark('package.json', read('package.json'));
+  const base = repo.commit('written by an editor that marks its files');
+  const result = runInstall({ project: repo.root, homebase: homebase.root, mode: 'install', env });
+  assert.equal(result.ok, true, result.lines.join('\n'));
+  assert.equal(JSON.parse(read('.claude/settings.json')).model, 'opus');
+  assert.equal(JSON.parse(read('package.json')).scripts.lab, 'node .lab/bin/lab.mjs');
+  // The gate reads main's marked files the same way.
+  const files = ['.claude/settings.json', 'package.json'];
+  const release = buildRelease();
+  const mergeSources = { '.claude/settings.json': readFileSync(path.join(KIT, 'merge', 'settings.lab.json'), 'utf8') };
+  assert.deepEqual(
+    checkKitReceipt({
+      receipt: { kind: 'kit-install', kitVersion: kitVersion(), kitCommit: 'a'.repeat(40) },
+      source: { merged: true, release, mergeSources },
+      lockVersion: null,
+      changed: files.map((file) => ({ path: file, content: read(file) })),
+      baseContent: (file) => repo.git('show', `${base}:${file}`),
+    }),
+    { ok: true },
+  );
+  // And uninstall reads them too.
+  repo.git('switch', '-q', 'main');
+  repo.git('merge', '-q', '--ff-only', result.branch);
+  mark('.claude/settings.json', read('.claude/settings.json'));
+  repo.commit('marked again');
+  assert.equal(runInstall({ project: repo.root, homebase: homebase.root, mode: 'uninstall', env }).ok, true);
+  assert.deepEqual(JSON.parse(read('.claude/settings.json')), { model: 'opus' });
+});
+
 test('update: same version changes nothing, an older kit is refused, and install twice is refused', (t) => {
   const repo = project(t);
   const homebase = homebaseClone(t);

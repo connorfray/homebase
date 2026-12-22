@@ -69,7 +69,8 @@ if (verb === 'run') {
   const asked = args.includes('--static-parse');
   if (asked && (major < 4 || (major === 4 && minor < 1))) throw new Error('Unknown option \`--staticParse\`');
   if (!asked && major < 5 && basename(process.cwd()) === 'ratchet-base') throw new Error('Denied ID');
-  writeFileSync(valueOf('--json'), JSON.stringify(names.map((name) => ({ name, file: 'src/a.test.ts' }))));
+  const file = process.cwd().replaceAll('\\\\', '/') + '/src/a.test.ts';
+  writeFileSync(valueOf('--json'), JSON.stringify(names.map((name) => ({ name, file }))));
 }
 `;
 export function fakeVitest(repo, version) {

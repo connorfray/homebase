@@ -15,16 +15,24 @@ function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-// True for a hook group of the kit's.
-function isKitGroup(group) {
-  return (group?.hooks ?? []).some((hook) =>
-    [hook?.command, ...(hook?.args ?? [])].some((part) => typeof part === 'string' && KIT_HOOK.test(part)),
-  );
+// Reads a JSON file of the project's. Some Windows editors put a byte order mark in front.
+export const parseJson = (text) => JSON.parse(String(text).replace(/^\uFEFF/, ''));
+
+const isKitHook = (hook) => [hook?.command, ...(hook?.args ?? [])].some((part) => typeof part === 'string' && KIT_HOOK.test(part));
+
+// The project's own part of the hook groups of one event: the kit's hooks are taken out,
+// and a group that held nothing else goes with them.
+function ownGroups(groups) {
+  return (Array.isArray(groups) ? groups : []).flatMap((group) => {
+    if (!Array.isArray(group?.hooks) || !group.hooks.some(isKitHook)) return [group];
+    const hooks = group.hooks.filter((hook) => !isKitHook(hook));
+    return hooks.length > 0 ? [{ ...group, hooks }] : [];
+  });
 }
 
 // .claude/settings.json: the project's settings with the kit's merged in.
-//   hooks             the project's own groups are kept; the kit's groups replace any kit
-//                     groups from an older release
+//   hooks             the project's own hooks are kept; the kit's groups replace the kit's
+//                     hooks from an older release
 //   permissions.deny  the union: the project's rules, then the kit's that are missing
 //   env               the kit's values win, key by key
 //   everything else   the kit's top-level values win; the project's other keys are kept
@@ -37,8 +45,7 @@ export function mergeSettings(existing, lab) {
 
   const hooks = { ...(isPlainObject(existing.hooks) ? existing.hooks : {}) };
   for (const event of new Set([...Object.keys(hooks), ...Object.keys(lab.hooks ?? {})])) {
-    const own = (Array.isArray(hooks[event]) ? hooks[event] : []).filter((group) => !isKitGroup(group));
-    const groups = [...own, ...(lab.hooks?.[event] ?? [])];
+    const groups = [...ownGroups(hooks[event]), ...(lab.hooks?.[event] ?? [])];
     if (groups.length > 0) hooks[event] = groups;
     else delete hooks[event];
   }
@@ -58,13 +65,13 @@ export function mergeSettings(existing, lab) {
 // recomputes them with it for a kit PR.
 //   merge(existing, lab)  existing is the project's text, or null when it has no such file
 export const MERGE_TARGETS = {
-  '.claude/settings.json': { source: 'settings.lab.json', merge: (existing, lab) => `${JSON.stringify(mergeSettings(existing ? JSON.parse(existing) : {}, JSON.parse(lab)), null, 2)}\n` },
+  '.claude/settings.json': { source: 'settings.lab.json', merge: (existing, lab) => `${JSON.stringify(mergeSettings(existing ? parseJson(existing) : {}, JSON.parse(lab)), null, 2)}\n` },
   'CLAUDE.md': { source: 'CLAUDE.lab.md', merge: (existing, lab) => mergeClaudeMd(existing ?? '', lab) },
   '.gitignore': { source: 'gitignore.lab', merge: (existing, lab) => mergeLines(existing ?? '', lab) },
   '.gitattributes': { source: 'gitattributes.lab', merge: (existing, lab) => mergeLines(existing ?? '', lab) },
 };
 
-// The reverse of mergeSettings, for `uninstall`: the kit's hook groups, deny rules, env
+// The reverse of mergeSettings, for `uninstall`: the kit's hooks, deny rules, env
 // values and switches are taken out, and the project's own settings stay.
 export function unmergeSettings(existing, lab) {
   const result = { ...existing };
@@ -73,7 +80,7 @@ export function unmergeSettings(existing, lab) {
   }
   const hooks = {};
   for (const [event, groups] of Object.entries(existing.hooks ?? {})) {
-    const own = (Array.isArray(groups) ? groups : []).filter((group) => !isKitGroup(group));
+    const own = ownGroups(groups);
     if (own.length > 0) hooks[event] = own;
   }
   if (Object.keys(hooks).length > 0) result.hooks = hooks;

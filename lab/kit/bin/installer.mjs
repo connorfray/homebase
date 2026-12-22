@@ -13,7 +13,7 @@ import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
-import { MERGE_TARGETS, unmergeClaudeMd, unmergeLines, unmergeSettings } from '../files/.lab/lib/merge.mjs';
+import { MERGE_TARGETS, parseJson, unmergeClaudeMd, unmergeLines, unmergeSettings } from '../files/.lab/lib/merge.mjs';
 import { digestText } from '../files/.lab/lib/receipt.mjs';
 import { isCountable } from '../files/.lab/lib/redbase.mjs';
 import { assertValid } from '../files/.lab/lib/schema.mjs';
@@ -38,7 +38,7 @@ export const NEW_COMMANDS = {
   e2e: 'npx playwright test',
 };
 
-const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
+const readJson = (path) => parseJson(readFileSync(path, 'utf8'));
 const schemaOf = (name) => readJson(join(KIT, 'files', '.lab', 'schemas', `${name}.schema.json`));
 
 // Every file under a folder, as POSIX paths relative to it, sorted.
@@ -190,7 +190,7 @@ export function writeKit({ project, kit = KIT, kitCommit, now = new Date(), fres
     write(m.target, m.merge(read(m.target), readFileSync(join(kit, 'merge', m.source), 'utf8')));
     result.merged.push(m.target);
   }
-  const packageJson = read('package.json') === null ? null : JSON.parse(read('package.json'));
+  const packageJson = read('package.json') === null ? null : parseJson(read('package.json'));
   for (const path of release.seeded) {
     if (read(path) !== null) {
       result.kept.push(path); // the project's own from the first install on
@@ -258,6 +258,18 @@ export function installProblems({ project, homebase, mode, env = process.env, ki
   } catch (error) {
     problems.push(`the project folder is not a git repository with a first commit (${error.message.split('\n')[0]})`);
   }
+  // The files the kit has a part in are tried now: one it cannot read would stop the
+  // installer halfway.
+  for (const { target, source, merge } of [...MERGES, { target: 'package.json', merge: parseJson }]) {
+    const file = join(project, target);
+    if (!existsSync(file)) continue;
+    try {
+      merge(readFileSync(file, 'utf8'), source && readFileSync(join(KIT, 'merge', source), 'utf8'));
+    } catch (error) {
+      const hint = target.endsWith('.json') ? '. JSON has no comments and no comma after the last entry: take them out and commit that first' : '';
+      problems.push(`the installer cannot read ${target}: ${error.message.split('\n')[0]}${hint}`);
+    }
+  }
   const lockPath = join(project, '.lab', 'lock.json');
   const lock = existsSync(lockPath) ? readJson(lockPath) : null;
   if (mode === 'uninstall' && lock === null) return [...problems.filter((p) => !p.startsWith('homebase')), 'the kit is not installed here'];
@@ -298,12 +310,12 @@ export function removeKit({ project, kit = KIT }) {
     unmerged.push(path);
   };
   const lab = readJson(join(kit, 'merge', 'settings.lab.json'));
-  rewrite('.claude/settings.json', (text) => `${JSON.stringify(unmergeSettings(JSON.parse(text), lab), null, 2)}\n`);
+  rewrite('.claude/settings.json', (text) => `${JSON.stringify(unmergeSettings(parseJson(text), lab), null, 2)}\n`);
   rewrite('CLAUDE.md', unmergeClaudeMd);
   rewrite('.gitignore', unmergeLines);
   rewrite('.gitattributes', unmergeLines);
   rewrite('package.json', (text) => {
-    const pkg = JSON.parse(text);
+    const pkg = parseJson(text);
     if (pkg.scripts?.lab === 'node .lab/bin/lab.mjs') delete pkg.scripts.lab;
     for (const [name, version] of Object.entries(DEV_DEPENDENCIES)) if (pkg.devDependencies?.[name] === version) delete pkg.devDependencies[name];
     // The coverage package is taken out when it is still at the Vitest version the

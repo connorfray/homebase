@@ -19,7 +19,7 @@ import { computeLane, laneRank, maxLane } from './lanes.mjs';
 import { isMigration, migrationProblems } from './migrations.mjs';
 import { NOT_PROJECT_TESTS, runRatchet } from './ratchet.mjs';
 import { isCountable, newProblems, readBaseline, runLint } from './redbase.mjs';
-import { LIMIT_MS, RAISE_LIMIT, runCommand } from './run.mjs';
+import { firstLine, LIMIT_MS, RAISE_LIMIT, runCommand } from './run.mjs';
 import { scanDiff } from './secrets.mjs';
 
 // The mapped commands each lane runs, in order, and which of them the lane needs.
@@ -159,19 +159,18 @@ export function failedTests(path) {
   } catch {
     return [];
   }
-  const plain = (text) => String(text ?? '').replace(/\u001b\[[0-9;]*m/g, '').split('\n').find((line) => line.trim() !== '')?.trim() ?? '';
   const lines = [];
   if (Array.isArray(report?.testResults)) {
     for (const file of report.testResults) {
       for (const result of file.assertionResults ?? []) {
-        if (result.status === 'failed') lines.push(`${result.fullName ?? result.title ?? 'a test'}: ${plain(result.failureMessages?.[0])}`);
+        if (result.status === 'failed') lines.push(`${result.fullName ?? result.title ?? 'a test'}: ${firstLine(result.failureMessages?.[0])}`);
       }
     }
   } else if (Array.isArray(report?.suites)) {
     const walk = (suite) => {
       for (const spec of suite.specs ?? []) {
         for (const test of spec.tests ?? []) {
-          if (test.status === 'unexpected') lines.push(`${spec.title}: ${plain(test.results?.at(-1)?.error?.message)}`);
+          if (test.status === 'unexpected') lines.push(`${spec.title}: ${firstLine(test.results?.at(-1)?.error?.message)}`);
         }
       }
       for (const child of suite.suites ?? []) walk(child);
@@ -336,7 +335,8 @@ export function runChecks({ root, state, lanes, project, builtinsOnly = false, e
   builtin('secrets', 'lab check secrets', scanDiff(files).map((hit) => `${hit.file}:${hit.line} ${hit.what}`));
   const messages = git(['log', '--format=%B%x00', `${state.base}..HEAD`], { cwd: root }).split('\0').map((m) => m.trim()).filter(Boolean);
   const decided = decidedRules(state.approvals);
-  const guard = judge(findItems({ files, messages, lanes }).filter((item) => !exempt(item)), lane, decided);
+  const items = findItems({ files, messages, lanes }).filter((item) => !exempt(item));
+  const guard = judge(items, lane, decided);
   const open = [...guard.open];
   if (guardReportsOnly && guard.open.length > 0) {
     checks.push({ name: 'diff-guard', cmd: 'lab check diff-guard', failKind: 'none', exit: 0, testsRun: 0, skipped: 0, tree, flaky: false });
@@ -423,7 +423,8 @@ export function runChecks({ root, state, lanes, project, builtinsOnly = false, e
   // The test ratchet, from the standard lane up: no fewer tests than the base, no more
   // skips, unless Connor allowed it. It is static, so it runs even when a test above failed.
   if (!builtinsOnly && laneRank(lane) >= laneRank('standard')) {
-    const ratchet = runRatchet({ root, base: state.base, commands: project.commands, decided, reportOnly: guardReportsOnly, limitMs });
+    const markers = items.filter(({ rule }) => ['skip', 'todo', 'fixme'].includes(rule));
+    const ratchet = runRatchet({ root, base: state.base, commands: project.commands, markers, decided, reportOnly: guardReportsOnly, limitMs });
     lines.push(...ratchet.lines);
     open.push(...ratchet.open.filter((rule) => !open.includes(rule)));
     const counted = Object.values(ratchet.head);

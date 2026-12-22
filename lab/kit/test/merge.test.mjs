@@ -189,6 +189,30 @@ test('a project that has the session widget\'s hooks already does not get them t
   assert.deepEqual(unmergeSettings(merged, lab), { model: 'opus', hooks: { Stop: [ownHook] } });
 });
 
+test('a hook of the project\'s own that shares a group with one of the kit\'s stays', () => {
+  const own = { type: 'command', command: 'node', args: ['scripts/on-stop.mjs'] };
+  const widget = widgetHooks.Stop[0].hooks[0];
+  const guard = lab.hooks.PreToolUse[0];
+  const settings = {
+    hooks: {
+      Stop: [{ hooks: [own, widget] }],
+      PreToolUse: [{ matcher: guard.matcher, hooks: [...guard.hooks, own] }],
+      Notification: [{ matcher: '*', hooks: [widget] }],
+    },
+  };
+  const merged = mergeSettings(settings, lab);
+  assert.deepEqual(merged.hooks.Stop, [{ hooks: [own] }, ...lab.hooks.Stop]);
+  assert.deepEqual(merged.hooks.PreToolUse, [{ matcher: guard.matcher, hooks: [own] }, ...lab.hooks.PreToolUse]);
+  assert.deepEqual(merged.hooks.Notification, lab.hooks.Notification);
+  assert.deepEqual(mergeSettings(merged, lab), merged, 'idempotent');
+  assert.deepEqual(unmergeSettings(merged, lab).hooks, { Stop: [{ hooks: [own] }], PreToolUse: [{ matcher: guard.matcher, hooks: [own] }] });
+  // The input is not changed.
+  assert.deepEqual(settings.hooks.Stop, [{ hooks: [own, widget] }]);
+  // A group in a shape the kit does not know is the project's.
+  const odd = [{ matcher: 'Bash' }, { hooks: 'node x.mjs' }, null];
+  assert.deepEqual(mergeSettings({ hooks: { Stop: odd } }, lab).hooks.Stop, [...odd, ...lab.hooks.Stop]);
+});
+
 test('mergeClaudeMd adds the block, replaces it on update and keeps the rest', () => {
   const kit = block.trim();
   assert.equal(mergeClaudeMd('', block), `${kit}\n`);
