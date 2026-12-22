@@ -19,8 +19,11 @@ export function makeRepo(t, { kit = false } = {}) {
   mkdirSync(root);
   const emptyConfig = path.join(base, 'gitconfig');
   writeFileSync(emptyConfig, '');
+  // On GitHub the kit's own run has an event, such as the push after a merge, and the lab
+  // would take it for this repository's.
+  const { GITHUB_EVENT_NAME: _event, ...own } = process.env;
   const env = {
-    ...process.env,
+    ...own,
     GIT_CONFIG_GLOBAL: emptyConfig,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'Kit Test',
@@ -87,7 +90,9 @@ export function fakeVitest(repo, version) {
   repo.write('.git/info/exclude', 'node_modules/\n');
   repo.write('node_modules/vitest/package.json', JSON.stringify({ name: 'vitest', version }));
   repo.write('node_modules/vitest/cli.mjs', VITEST_CLI);
-  repo.write('node_modules/.bin/vitest.cmd', '@node "%~dp0\\..\\vitest\\cli.mjs" %*\r\n');
+  // As npm writes it: npm 11 calls it by its name in quotes, and then `%~dp0` is this file's
+  // folder only in a part that is called.
+  repo.write('node_modules/.bin/vitest.cmd', ['@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', 'node "%dp0%\\..\\vitest\\cli.mjs" %*', ''].join('\r\n'));
   repo.write('node_modules/.bin/vitest', '#!/bin/sh\nexec node "$(dirname "$0")/../vitest/cli.mjs" "$@"\n');
   chmodSync(path.join(repo.root, 'node_modules', '.bin', 'vitest'), 0o755);
 }
