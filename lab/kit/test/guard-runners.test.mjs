@@ -55,7 +55,7 @@ test('the command that a runner starts is judged as if it stood alone', () => {
   deniedBy('G5', ['npx cross-env CI=1 wrangler deploy', 'timeout 60 npx --yes wrangler@4 deploy']);
   deniedBy('G6', ['npx cross-env A=1 claude -p hi', 'npx --yes @anthropic-ai/claude-code@latest -p hi']);
   deniedBy('GC1', ['npx cross-env GIT_CONFIG_COUNT=1 git push origin lab/x', 'timeout 5 env GIT_DIR=/x ls']);
-  deniedBy('GC3', ['npx cross-env A=1 bash -c "git push origin main"', 'T=wrangler; npx $T deploy', 'npx tsx -e "require(\'child_process\').execSync(\'git push\')"']);
+  deniedBy('GC3', ['npx cross-env A=1 bash -c "git push origin main"', 'T=wrangler; npx $T deploy']);
   allowed([
     'npx cross-env A=1 git push origin lab/x',
     'npx cross-env NODE_ENV=test vitest run',
@@ -275,13 +275,13 @@ test('commands on the input of a shell are read as commands', () => {
 });
 
 test('code on the input of an interpreter: starting a program, and writing a protected file', () => {
-  deniedBy('GC3', [
+  deniedBy('G1', [
     doc('python3 -', "import subprocess\nsubprocess.run(['git', 'push', 'origin', 'main'])"),
     doc('python3', "import os\nos.system('git push origin main')"),
     doc('node', "require('child_process').execSync('git push origin main')"),
-    doc('node --input-type=module -', "import { execFileSync } from 'node:child_process';\nexecFileSync('gh', ['pr', 'merge', '3']);"),
     `cat <<'EOF' | node\nrequire('child_process').execSync('git push')\nEOF`,
   ]);
+  deniedBy('G4', doc('node --input-type=module -', "import { execFileSync } from 'node:child_process';\nexecFileSync('gh', ['pr', 'merge', '3']);"));
   deniedBy('G5', doc('node', "require('node:child_process').execSync('npx wrangler deploy')"));
   deniedBy('G7', [
     doc('python3 -', "p = '.github/workflows/ci.yml'\ns = open(p).read()\nopen(p, 'w').write(s)"),

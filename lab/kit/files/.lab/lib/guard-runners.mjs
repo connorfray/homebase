@@ -74,6 +74,13 @@ function packageName(token) {
   return programName(lower.replace(/(?<=.)@[^/]*$/, ''));
 }
 
+// The program that a script in node_modules is: node_modules/wrangler/bin/wrangler.js is
+// wrangler. Null for any other script.
+export function packagedProgram(file = '') {
+  const found = /^.*node_modules[\\/](?:\.bin[\\/])?(@[^\\/]+[\\/][^\\/]+|[^\\/]+)/.exec(file);
+  return found && packageName(found[1]);
+}
+
 // Reads a runner's own words off the front of `args`. Returns the words after them and the
 // command lines among them. An option not listed counts as one without a value: its value
 // is then taken for the command, behind which the guard still looks.
@@ -254,46 +261,49 @@ export function commandText(program, args) {
   return joins ? words.join(' ') : (words.find((word) => !word.startsWith('-')) ?? '');
 }
 
-// True when a shell or an interpreter reads what it runs from its input: no script is
-// named, or `-` stands in its place, or a shell has `-s`.
-export function readsInput(program, args) {
-  if (!Object.hasOwn(SHELLS, program) && !INTERPRETERS.has(program)) return false;
-  const plain = [];
+// Index of the word that names the script a shell or an interpreter runs, or -1 when it
+// reads one from its input: none is named, or `-` stands in its place, or a shell has `-s`.
+export function scriptAt(program, args) {
+  const bash = SHELLS[program] === 'bash';
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    if (LAUNCHER_VALUES.includes(arg) || (SHELLS[program] === 'bash' && /^-[a-z]*o$/.test(arg))) i += 1;
-    else if (SHELLS[program] === 'bash' && /^-[a-z]*s[a-z]*$/.test(arg)) return true;
-    else if (arg === '-' || !arg.startsWith('-')) plain.push(arg);
+    if (LAUNCHER_VALUES.includes(arg) || (bash && /^-[a-z]*o$/.test(arg))) i += 1;
+    else if (/^(-|\/dev\/stdin)$/.test(arg) || (bash && /^-[a-z]*s[a-z]*$/.test(arg))) return -1;
+    else if (!arg.startsWith('-') && !(arg === 'run' && /^(deno|bun)$/.test(program))) return i;
   }
-  if (plain[0] === 'run' && (program === 'deno' || program === 'bun')) plain.shift();
-  return plain.length === 0 || plain[0] === '-' || plain[0] === '/dev/stdin';
+  return -1;
 }
 
-const LITERAL = String.raw`("""|''')([\s\S]*?)\1|"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'`;
-const TEMPLATE = "|`((?:\\\\[\\s\\S]|[^`\\\\])*)`";
-const STARTS_PROGRAMS = /\bchild_process\b|\bexeca\b|\bsubprocess\b|\bos\.(system|popen|exec|spawn|posix_spawn)|\bpty\b|\bDeno\.Command\b|\bBun\.(\$|spawn)|\bsystem(\(|\s+['"])|\bqx\b|%x/;
+// What an interpreter runs: {code} given among its arguments, {file}, or neither when it
+// reads its input. `argv` holds the words the script gets, numbered as its own list
+// (process.argv, sys.argv) numbers them.
+export function scriptOf(program, args) {
+  const python = /^py/.test(program);
+  const at = scriptAt(program, args);
+  const option = python ? /^-[a-zA-Z]*?c([\s\S]*)$/ : /^(?:-[a-zA-Z0-9]*[eEp]|--eval|--print)(?:=([\s\S]*))?$/;
+  const inline = args.findIndex((arg, i) => (at < 0 || i < at) && option.test(arg));
+  const first = python ? [] : [program];
+  if (inline >= 0 || (program === 'deno' && args[at] === 'eval')) {
+    const attached = inline < 0 ? '' : option.exec(args[inline])[1];
+    const from = attached ? inline : inline < 0 ? args.findIndex((arg, i) => i > at && !arg.startsWith('-')) : at;
+    return { code: attached || (args[from] ?? ''), argv: [...first, ...(python ? ['-c'] : []), ...args.slice(from + 1)] };
+  }
+  if (at >= 0) return { file: args[at], argv: [...first, ...args.slice(at)] };
+  const dash = args.findIndex((arg) => arg === '-' || arg === '/dev/stdin');
+  return { argv: [...first, '-', ...(dash < 0 ? [] : args.slice(dash + 1))] };
+}
 
-// Reads a script for an interpreter:
-//   code    the script with the strings that hold a space left out: they are text, which
-//           often is code or prose for another file
-//   words   its other strings, any of which may be a path
-//   starts  true when it starts other programs
-export function readScript(program, text) {
-  const words = [];
-  const strings = new RegExp(LITERAL + (/^(python\d?|py|perl|ruby)$/.test(program) ? '' : TEMPLATE), 'g');
-  const code = text.replace(strings, (whole, _quote, long, double, single, template) => {
-    const value = long ?? double ?? single ?? template ?? '';
-    if (/\s/.test(value)) return '""';
-    if (value !== '') words.push(value);
-    return whole;
-  });
-  return { code, words, starts: STARTS_PROGRAMS.test(code) };
+// The words with which a shell or an interpreter is told what to run: the script's name and
+// the options before it, but neither code nor the script's own words.
+export function scriptWords(program, args) {
+  const isCode = INTERPRETERS.has(program) ? scriptOf(program, args).code !== undefined : commandText(program, args) !== '';
+  return args.slice(0, scriptAt(program, args) + (isCode ? 0 : 1));
 }
 
 // What a pipeline puts on the input of its last command, as far as the line shows it: its
 // here-documents and here-strings, and what `echo` and its like print.
 //   commands  each command in the pipeline, as readCommand() returns it
-export function inputTexts(documents, commands) {
+export function inputTexts({ documents, commands } = { documents: [], commands: [] }) {
   const printed = commands.map(({ words, text }) => {
     if (text !== undefined) return text; // a PowerShell string
     if (!/^(echo|printf|write-output|write)$/.test(programName(words[0] ?? ''))) return '';

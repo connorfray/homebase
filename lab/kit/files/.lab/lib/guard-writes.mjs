@@ -1,6 +1,6 @@
 // G7, G8 and G9 for shell commands (PROTOCOL.md section 12): redirects, programs that
 // write, move or delete files, downloads, archives and patches, git commands that rewrite
-// paths, link creation, inline code that names a protected path, and running a
+// paths, link creation, the files a script for node or python writes, and running a
 // .lab/hooks/ script by hand.
 //
 // A shell can spell a write in more ways than a matcher can list (section 7 says so), so
@@ -8,7 +8,7 @@
 // its source included.
 
 import { classifyPath, denyGateFile, isUnder, placesOf } from './guard-files.mjs';
-import { INTERPRETERS, SHELLS } from './guard-runners.mjs';
+import { INTERPRETERS, scriptWords, SHELLS } from './guard-runners.mjs';
 import { deny, denyUntil, isOption, strictest } from './guard-util.mjs';
 
 // Programs whose arguments are files they create, change, move or delete.
@@ -48,7 +48,7 @@ const GIT_PATH_WRITERS = new Set(['checkout', 'restore', 'mv', 'rm']);
 
 const SPECIAL = /[*?$%[`]/;
 const PROTECTED_NAME =
-  /(^|[\s'"`=(,:/\\])\.(lab|claude|github)(?=[/\\'"\s,)]|$)|\.mcp\.json|(^|[\s'"`=(,/\\])(CLAUDE(\.local)?|AGENTS)\.md/i;
+  /(^|[\s'"`=(,:>/\\])\.(lab|claude|github)(?=[/\\'"\s,)]|$)|\.mcp\.json|(^|[\s'"`=(,>/\\])(CLAUDE(\.local)?|AGENTS)\.md/i;
 const USER_CLAUDE = /(~|HOME\}?|USERPROFILE\}?)[/\\]+\.claude/i;
 const LOCAL_SETTINGS = /settings\.local\.json/i;
 const LAB_WORK = /\.lab[/\\]+work(?![\w-])/i;
@@ -293,9 +293,8 @@ function downloadTargets(program, args) {
   return targets.filter((target) => target !== undefined && !URL_ARG.test(target));
 }
 
-const looksLikeCode = (arg) => /[\s;(){}'"=]/.test(arg);
-
 const HOOKS_BY_HAND = 'lab hooks are run by Claude Code, never by hand';
+const LINK = 'creating a link is not allowed: it can give a protected file another name';
 
 // True when a word names a script in .lab/hooks/.
 function isHook(word, folders, context) {
@@ -313,12 +312,12 @@ export function checkOutputs(files, active, context) {
   return strictest(files.map((file) => classifyTarget(file, shellFolders(context), active, context)));
 }
 
-// command: {program, args, tokens, launcher, gitSpec} for one simple command, where tokens
-// are the words after any env prefix, `launcher` says the program runs text as code, and
-// `gitSpec` holds the folders a git command names ({dirs, workTree}).
+// command: {program, args, tokens, gitSpec} for one simple command, where tokens are the
+// words after any env prefix, and `gitSpec` holds the folders a git command names
+// ({dirs, workTree}).
 export function checkWrites(command, active, context) {
   if (!active.has('G7') && !active.has('G8') && !active.has('G9')) return null;
-  const { program, args, tokens, launcher, gitSpec } = command;
+  const { program, args, tokens, gitSpec } = command;
 
   // Links: a link can make a protected file reachable under an innocent name.
   const itemType = args.findIndex((arg) => /^-(itemtype|type)$/i.test(arg));
@@ -327,7 +326,7 @@ export function checkWrites(command, active, context) {
     args.some((arg, i) => (i === itemType + 1 && itemType >= 0 ? /^(symboliclink|junction|hardlink)$/i.test(arg) : /^-(itemtype|type):(symboliclink|junction|hardlink)$/i.test(arg)));
   const copyLink = program === 'cp' && args.some((arg) => /^-[a-zA-Z]*[sl]/.test(arg) || isOption(arg, '--symbolic-link') || isOption(arg, '--link'));
   if (active.has('G7') && (LINKERS.has(program) || args.includes('mklink') || newItemLink || copyLink)) {
-    return deny('G7', 'creating a link is not allowed: it can give a protected file another name');
+    return deny('G7', LINK);
   }
 
   const folders = shellFolders(context);
@@ -358,54 +357,32 @@ export function checkWrites(command, active, context) {
   const denial = strictest(denials);
   if (denial) return denial;
 
-  // A hook run by hand could record a reply or a review that never happened.
+  // A hook run by hand could record a reply or a review that never happened. The words after
+  // a script's name are only that script's.
   if (active.has('G8')) {
-    const candidates = RUNTIMES.has(program) ? [tokens[0], ...plainArgs(args)] : [tokens[0]];
-    if (candidates.some((candidate) => isHook(candidate, folders, context))) return deny('G8', HOOKS_BY_HAND);
-  }
-
-  // Inline code: the guard cannot read it, so naming a protected path is enough.
-  if (launcher) {
-    for (const text of args.filter(looksLikeCode)) {
-      const denial = checkCode(text, active, context);
-      if (denial) return denial;
-    }
+    const runs = RUNTIMES.has(program) ? plainArgs(scriptWords(program, args)) : [];
+    if ([tokens[0], ...runs].some((word) => isHook(word, folders, context))) return deny('G8', HOOKS_BY_HAND);
   }
   return null;
 }
 
-function checkCode(text, active, context) {
+// Code in a language the guard does not read: naming a protected path is enough.
+export function checkCode(text, active, context) {
   if (active.has('G8') && /\.lab[/\\]+hooks[/\\]/i.test(text)) {
     return deny('G8', HOOKS_BY_HAND);
   }
   return classifyMention(text, 'this inline code', active, context);
 }
 
-// Calls with which a script changes files.
-const WRITES_FILES = new RegExp(
-  [
-    String.raw`(?<!std(?:out|err)\.)\bwrite\w*\s*\(|\bappendFile|\bcreateWriteStream|\.dump\s*\(|\bshutil\.`,
-    String.raw`\bopen\w*\s*\([^)]*['"](?:[wax][bt]?\+?|r[bt]?\+|\+?>{1,2})['"]`,
-    String.raw`\bos\.(?:remove|unlink|rename|replace|rmdir|truncate|chmod|link|symlink|mkdir|makedirs)\b`,
-    String.raw`\b(?:copyFile|unlink|rename|touch|mkdir|symlink|truncate|chmod)\w*\s*\(|\b(?:rm|cp)(?:Sync|dir|dirSync|tree)?\s*\(`,
-  ].join('|'),
-);
-// Code that loads a lab hook, which runs it.
-const LOADS_HOOK = /\b(?:import|from|require)\b\s*\(?\s*['"`][^'"`\n]*\.lab[/\\]+hooks[/\\]/i;
-
-// A script on an interpreter's input, as readScript() returns it. It counts as a write to
-// every path it names when it changes any file: which one, the guard cannot tell.
-export function checkScript(program, { code, words, starts }, active, context) {
+// What a script for node or python does to files, as readScript() in guard-scripts.mjs
+// tells it.
+export function checkScriptFiles({ writes, links, loads }, active, context) {
   const folders = shellFolders(context);
-  // Asked once: a long script has thousands of words.
-  const [loadsHook, writesFiles] = [LOADS_HOOK.test(code), WRITES_FILES.test(code)];
-  const denied = (word) => {
-    if (active.has('G8') && (loadsHook || (starts && isHook(word, folders, context)))) return deny('G8', HOOKS_BY_HAND);
-    if (!writesFiles) return null;
-    // `{root}/.lab` in a Python f-string is as unreadable as `$ROOT/.lab`.
-    return word.includes('{') ? classifyMention(word, `this script for ${program}`, active, context) : classifyTarget(word, folders, active, context);
-  };
-  return strictest([...new Set(words)].map(denied));
+  if (active.has('G8') && loads.some((name) => /hooks/i.test(name) && isHook(name, folders, context))) return deny('G8', HOOKS_BY_HAND);
+  if (active.has('G7') && links) return deny('G7', LINK);
+  const denied = (file) =>
+    LOCAL_SETTINGS.test(file) ? classifyMention(file, `${file}, which this script writes,`, active, context) : classifyTarget(file, folders, active, context);
+  return strictest([...new Set(writes)].map(denied));
 }
 
 // A PowerShell command line that calls .NET directly, such as
