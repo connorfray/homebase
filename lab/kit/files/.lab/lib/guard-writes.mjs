@@ -82,11 +82,15 @@ function classifyMention(text, shown, active, context) {
 // a path is checked both ways.
 const shellFolders = (context) => (context.dirs?.length > 0 ? [[], context.dirs] : [[]]);
 
+// For a command that is denied only over a whole checkout, the folder it most likely runs
+// in: `cd vendor && tar xf k.tar` is everyday work, and checking the start too would stop it.
+const likelyFolder = (context) => [context.dirs ?? []];
+
 // Git reads its paths from the folder its -C options name, or from its --work-tree. A
 // name the guard cannot read counts as no move, as it does for `cd`.
-function gitFolders(spec, context) {
+function gitFolders(spec, context, starts = shellFolders(context)) {
   const readable = (dir) => dir !== undefined && !SPECIAL.test(dir);
-  const folders = shellFolders(context).map((dirs) => [...dirs, ...(spec?.dirs ?? []).filter(readable)]);
+  const folders = starts.map((dirs) => [...dirs, ...(spec?.dirs ?? []).filter(readable)]);
   return readable(spec?.workTree) ? [...folders, ...folders.map((dirs) => [...dirs, spec.workTree])] : folders;
 }
 
@@ -133,7 +137,24 @@ function classifyOne(target, folders, active, context) {
   const mention = classifyMention(target, target, active, context);
   // From inside .claude/worktrees/<name>, `../../settings.*` names nothing protected.
   const start = knownStart(target);
-  return strictest([mention, start === null ? null : classifyPlain(start, target, folders, active, context)]);
+  const known = start === null ? null : classifyPlain(start, target, folders, active, context);
+  return strictest([mention, known, classifyUnplaced(target, start, folders, active, context)]);
+}
+
+// `gate change` holds for the session's own checkout. A protected name that comes after a
+// part the guard cannot read, as in `$DIR/.github/x.yml`, may lie in another one.
+function classifyUnplaced(target, start, folders, active, context) {
+  if (!context.approvals?.gateChange) return null; // classifyMention() has denied it
+  if (classifyMention(target, target, active, { ...context, approvals: undefined })?.rule !== 'G7') return null;
+  if (start !== null) {
+    if (PROTECTED_NAME.test(start)) return null;
+    try {
+      if (resolutions(start, folders, context).some(({ repo }) => repo !== null)) return null;
+    } catch {
+      // classifyPlain() has denied it
+    }
+  }
+  return deny('G7', `the guard cannot see which checkout ${target} is in, and \`gate change\` holds only for this one: write the path without variables or wildcards`);
 }
 
 function classifyPlain(target, shown, folders, active, context) {
@@ -146,20 +167,59 @@ function classifyPlain(target, shown, folders, active, context) {
   return strictest(resolved.map((one) => classifyPath(one, shown, active, context)));
 }
 
-// `patch` and `git apply` name no files the guard could judge, so running one needs
-// Connor's word, and that word does not reach into another checkout.
-function classifyPatch(name, targets, folders, context) {
-  const what = 'the guard cannot see which files a patch changes';
+// Some commands name no files the guard could judge: `patch` and `git apply`, and one that
+// unpacks an archive or another commit over a whole checkout. Running one needs Connor's
+// word, and that word does not reach into another checkout.
+//   what       what the guard cannot see
+//   name       the command, as the denial names it
+//   topOnly    true to judge only a target that is the top folder of a checkout
+function classifyUnseen({ what, name, targets, topOnly = false }, folders, context) {
   let places;
   try {
-    places = targets.flatMap((target) => resolutions(target, folders, context)).flatMap(placesOf);
+    places = targets.filter((target) => !SPECIAL.test(target)).flatMap((target) => resolutions(target, folders, context)).flatMap(placesOf);
   } catch {
     return deny('guard', `cannot resolve the folder \`${name}\` runs in`);
   }
+  if (topOnly) places = places.filter((place) => place.path === '');
+  if (topOnly && places.length === 0) return null;
   if (places.some((place) => place.folder !== null)) return deny('G7', `${what}, so \`${name}\` may not run in another checkout of this repository`);
   if (context.approvals?.gateChange) return null;
-  if (context.changeOpen === false) return deny('G7', `${what}, so \`${name}\` may not run here: make the edits with Edit or Write`);
+  if (context.changeOpen === false) return deny('G7', `${what}, so \`${name}\` may not run here: ${topOnly ? 'name the folders or files it should write' : 'make the edits with Edit or Write'}`);
   return denyUntil('G7', `${what}: \`${name}\` needs \`gate change\``, 'gate change');
+}
+
+const PATCH = 'the guard cannot see which files a patch changes';
+
+// The folder an archive tool unpacks into, or null when the command only lists or packs.
+function unpacksInto(program, args) {
+  const valueOf = (pattern) => {
+    for (const [i, arg] of args.entries()) {
+      const m = pattern.exec(arg);
+      if (m) return m[1] || args[i + 1];
+    }
+    return undefined;
+  };
+  if (program === 'tar' || program === 'bsdtar') {
+    const extracts = /^[A-Za-z]*x/.test(args[0] ?? '') || args.some((arg) => /^-[A-Za-z]*x/.test(arg) || isOption(arg, '--extract') || arg === '--get');
+    return extracts ? (valueOf(/^(?:-[A-Za-z]*C|--directory=?)(.*)$/) ?? '.') : null;
+  }
+  if (program === 'unzip') return args.some((arg) => /^-[A-Za-z]*[lptvzZ]/.test(arg)) ? null : (valueOf(/^-[A-Za-z]*d(.*)$/) ?? '.');
+  if (program === 'expand-archive') return valueOf(/^-d[a-z]*(?::(.*))?$/i) ?? args.filter((arg) => !arg.startsWith('-'))[1] ?? null; // its default is a new folder
+  return /^[xe]$/.test(args.find((arg) => !arg.startsWith('-')) ?? '') ? (valueOf(/^-o(.+)$/) ?? '.') : null;
+}
+
+// The paths of a `git checkout` or `git restore` that brings files in from another commit.
+// Without one, or from HEAD, these only undo what is not committed.
+function fromAnotherCommit(sub, rest) {
+  const dashes = rest.indexOf('--');
+  const before = plainArgs(dashes >= 0 ? rest.slice(0, dashes) : rest);
+  const after = dashes >= 0 ? plainArgs(rest.slice(dashes + 1)) : null;
+  if (sub === 'checkout' && ['HEAD', '@'].includes(before[0])) return [];
+  // Git's own spellings of the whole tree.
+  const whole = (path) => (/^:(\/|\(top\))\.?$|^(\.\/)?\*+$/.test(path) ? '.' : path);
+  if (sub === 'checkout') return (after === null ? before.slice(1) : before.length > 0 ? after : []).map(whole);
+  if (sub === 'restore' && rest.some((arg) => /^-[A-Za-z]*s/.test(arg) || isOption(arg, '--source'))) return [...before, ...(after ?? [])].map(whole);
+  return [];
 }
 
 const CHANGES_DIR = new Set(['cd', 'chdir', 'pushd', 'set-location', 'sl', 'push-location']);
@@ -258,17 +318,22 @@ export function checkWrites(command, active, context) {
   if (WRITERS.has(program)) targets.push(...plainArgs(args));
   if (IN_PLACE[program] && args.some((arg) => IN_PLACE[program].test(arg))) targets.push(...plainArgs(args));
   if (DOWNLOADERS.has(program)) targets.push(...downloadTargets(program, args));
-  if (EXTRACTORS.has(program)) targets.push(...folderTargets(program, args));
-  if (program === 'patch' && active.has('G7')) denials.push(classifyPatch('patch', folderTargets(program, args), folders, context));
+  if (EXTRACTORS.has(program)) {
+    targets.push(...folderTargets(program, args));
+    const into = unpacksInto(program, args);
+    if (into && active.has('G7')) denials.push(classifyUnseen({ what: 'the guard cannot see which files an archive holds', name: `${program} into the top folder`, targets: [into], topOnly: true }, likelyFolder(context), context));
+  }
+  if (program === 'patch' && active.has('G7')) denials.push(classifyUnseen({ what: PATCH, name: 'patch', targets: folderTargets(program, args) }, folders, context));
   if (program === 'git') {
     const gitDirs = gitFolders(gitSpec, context);
     const sub = args.find((arg) => GIT_PATH_WRITERS.has(arg) || arg === 'apply');
-    if (sub === 'apply' && active.has('G7')) denials.push(classifyPatch('git apply', ['.'], gitDirs, context));
+    if (sub === 'apply' && active.has('G7')) denials.push(classifyUnseen({ what: PATCH, name: 'git apply', targets: ['.'] }, gitDirs, context));
     if (sub !== undefined && sub !== 'apply') {
       const rest = args.slice(args.indexOf(sub) + 1);
       const dashes = rest.indexOf('--');
       const paths = plainArgs(dashes >= 0 ? rest.slice(dashes + 1) : rest);
       denials.push(...paths.map((target) => classifyTarget(target, gitDirs, active, context)));
+      if (active.has('G7')) denials.push(classifyUnseen({ what: 'this puts back every file from another commit, the protected ones too', name: `git ${sub} on the top folder`, targets: fromAnotherCommit(sub, rest), topOnly: true }, gitFolders(gitSpec, context, likelyFolder(context)), context));
     }
   }
   denials.push(...targets.map((target) => classifyTarget(target, folders, active, context)));

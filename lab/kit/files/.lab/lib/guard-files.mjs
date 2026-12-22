@@ -68,7 +68,15 @@ export function denyGateFile(what, context) {
   return denyUntil('G7', `${what}. Show Connor the card that offers \`gate change\` and stop`, 'gate change');
 }
 
+// Git's own record of a checkout: the .git at its top, and the folder in the shared .git
+// that a linked one's .git file leads to. The path resolver finds a checkout by them, so
+// moving one away would end the protection of every file in it.
+const isCheckoutRecord = (path) => path.toLowerCase() === '.git' || isUnder(path, '.git/worktrees');
+
 function classifyPlace({ path, folder }, shown, active, context) {
+  if (active.has('G7') && isCheckoutRecord(path)) {
+    return deny('G7', `${shown} is how git and the guard know a checkout, so a session may not change it by hand: \`git worktree\` adds, moves and removes checkouts`);
+  }
   if (active.has('G9') && firstFileMatch(G9_GLOBS, path)) {
     return deny('G9', `${shown} can switch the lab's hooks off, so a session may not change it`);
   }

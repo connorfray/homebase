@@ -9,7 +9,8 @@ import { test } from 'node:test';
 
 import { writeKit } from '../bin/installer.mjs';
 import { GUARD_NAME, installManaged, managedDir, mergeManaged } from '../bin/managed.mjs';
-import { makeRepo } from './helpers.mjs';
+import { writeState } from '../files/.lab/lib/state.mjs';
+import { ISO, makeRepo, newState, SHA256 } from './helpers.mjs';
 
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
 const template = JSON.parse(read('../optional/managed/managed-settings.json'));
@@ -180,4 +181,27 @@ test('the managed guard protects another checkout of the repository too', (t) =>
   assert.equal(denied.code, 2);
   assert.match(denied.err, /^lab managed guard G7: .*in another checkout of this repository/);
   assert.deepEqual(write(path.join(beside, 'src', 'a.ts')), { code: 0, err: '' });
+});
+
+test('the managed guard keeps to the folder the session was started in', (t) => {
+  const { install, guardPath } = managed(t);
+  install();
+  const repo = makeRepo(t);
+  writeKit({ project: repo.root, kitCommit: 'a'.repeat(40) });
+  repo.commit('install the kit');
+  const base = path.dirname(repo.root);
+  const beside = path.join(base, 'repo-session');
+  const clone = path.join(base, 'clone');
+  repo.git('worktree', 'add', '-q', beside, '-b', 'claude/session');
+  repo.git('clone', '-q', repo.root, clone);
+  repo.git('switch', '-q', '-c', 'lab/x');
+  writeState(repo.root, 'lab/x', newState({ approvals: [{ kind: 'reply', value: 'gate change', promptSha256: SHA256, at: ISO }] }));
+  const write = (cwd, top) => runGuard(guardPath, { root: cwd, env: { ...repo.env, CLAUDE_PROJECT_DIR: repo.root } }, { tool_name: 'Write', tool_input: { file_path: path.join(top, '.github', 'workflows', 'ci.yml'), content: 'x' } });
+  // Connor's word for the change in the project folder counts wherever the session's cwd is.
+  for (const cwd of [repo.root, beside]) {
+    assert.deepEqual(write(cwd, repo.root), { code: 0, err: '' }, cwd);
+    assert.match(write(cwd, beside).err, /in another checkout of this repository/, cwd);
+  }
+  // A clone is a repository of its own, with no change in progress.
+  assert.match(write(clone, clone).err, /No lab change is in progress here/);
 });

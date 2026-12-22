@@ -20,27 +20,10 @@ import {
   withLock,
   writeState,
 } from '../files/.lab/lib/state.mjs';
-import { makeRepo } from './helpers.mjs';
+import { ISO, makeRepo, newState, SHA256 } from './helpers.mjs';
 
 const SHA = 'a'.repeat(40);
-const SHA256 = 'b'.repeat(64);
-const ISO = '2026-12-19T17:31:36Z';
-const newState = (overrides = {}) => ({
-  base: SHA,
-  phase: 'build',
-  lane: { predicted: 'quick', computed: null, labeled: null, raised: null, effective: 'quick', reasons: [] },
-  task: { text: 'add a dark mode switch', promptSha256: SHA256 },
-  approvals: [],
-  decisions: [],
-  checks: [],
-  acceptance: [],
-  reviews: [],
-  meter: { reliable: false, contextPeak: 0, transcripts: {} },
-  budget: { ceilingUsd: 3, prSpendUsd: 0, raisesUsd: [] },
-  canaries: {},
-  outsideText: [],
-  ...overrides,
-});
+
 
 // Runs the hook as Claude Code would. Returns {code, err}.
 function hook(repo, toolName, toolInput, extra = {}) {

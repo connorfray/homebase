@@ -24,6 +24,14 @@ test('a run past the limit is stopped, and says that the lab did it', (t) => {
   assert.equal(stoppedBy({ status: 1 }, 20 * 60_000), null);
 });
 
+test('a stopped run that exits 0 on the signal is still no pass', { skip: process.platform === 'win32' }, (t) => {
+  const repo = makeRepo(t);
+  repo.write('polite.mjs', "process.on('SIGTERM', () => process.exit(0)); setTimeout(() => {}, 5000);\n");
+  const run = runCommand('exec node polite.mjs', { cwd: repo.root, limitMs: 1500 });
+  assert.equal(run.exit, 1);
+  assert.match(run.stopped, /time limit stopped it$/);
+});
+
 test('a run that prints more than 1 MB is not cut off', (t) => {
   const repo = makeRepo(t);
   repo.write('loud.mjs', "process.stdout.write('x'.repeat(3_000_000));\n");

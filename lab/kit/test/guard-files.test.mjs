@@ -313,6 +313,15 @@ test('G7 to G9: the protected files of another checkout of the repository', () =
   assert.equal(reply, undefined);
 });
 
+test('G7: the records that git and the guard know a checkout by', () => {
+  for (const file of ['../repo-session/.git', 'wt/inner/.git', '.git', '.git/worktrees', '.git/worktrees/repo-session/commondir', '.claude/worktrees/agent-1/.git']) {
+    deniedBy('G7', file, others);
+    deniedBy('G7', file, { ...others, ...gateChange });
+    assert.equal(write(file, { ...others, changeOpen: true }).reply, undefined, file);
+  }
+  for (const file of ['../another-repo/.git', 'vendor/lib/.git', '.gitignore', '.gitattributes']) allowed(file, others);
+});
+
 test('G7 offers `gate change` only where a change is in progress to record it', () => {
   const during = write('.lab/rules.json', { changeOpen: true });
   assert.equal(during.reply, 'gate change');

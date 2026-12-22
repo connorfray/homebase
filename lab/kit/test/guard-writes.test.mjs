@@ -159,13 +159,54 @@ test('G7: downloads, archives and patches onto protected paths', () => {
     'wget -q -O dist/data.json https://example.com/data.json',
     'unzip -o k.zip -d vendor',
     'tar xzf k.tgz -C /tmp/k',
-    'tar xzf k.tgz',
+    'cd vendor && tar xzf k.tgz',
     'tar tf k.tar',
+    'tar czf k.tgz src',
+    'tar -czf k.tgz --exclude=dist .',
+    'unzip -l k.zip',
+    '7z a k.7z src',
+    '7z x k.7z -ovendor',
   ]) {
     allowed(command);
   }
   allowed('iwr https://example.com/data.json -OutFile data.json', 'PowerShell');
   allowed('Expand-Archive k.zip -DestinationPath vendor', 'PowerShell');
+  allowed('Expand-Archive k.zip', 'PowerShell');
+});
+
+test('G7: an archive or another commit written over a whole checkout', () => {
+  const others = { resolvePath: fakeResolver({ others: ['/repo-session'] }) };
+  const over = [
+    ['tar xzf k.tgz', 'cd ../repo-session && tar xzf k.tgz'],
+    ['tar -xf k.tar -C .', 'tar -xf k.tar -C ../repo-session'],
+    ['tar --extract --file k.tar', 'tar --extract --file k.tar --directory=/repo-session'],
+    ['cd src && tar xf ../k.tar -C ..', 'tar xf k.tar -C/repo-session'],
+    ['unzip -o k.zip', 'unzip -o k.zip -d ../repo-session'],
+    ['7z x k.7z', '7z x k.7z -o../repo-session'],
+    ['git checkout main -- .', 'git -C ../repo-session checkout main -- .'],
+    ['git checkout main .', 'cd ../repo-session && git checkout main .'],
+    ['git checkout main -- :/', "git -C ../repo-session checkout main -- '*'"],
+    ['git restore --source=main .', 'git -C ../repo-session restore -s main .'],
+  ];
+  for (const [here, there] of over) {
+    deniedBy('G7', here, 'Bash', others);
+    assert.equal(run(here, 'Bash', { ...others, changeOpen: true }).reply, 'gate change', here);
+    allowed(here, 'Bash', { ...others, ...gateChange });
+    deniedBy('G7', there, 'Bash', { ...others, ...gateChange });
+  }
+  deniedBy('G7', 'Expand-Archive k.zip -DestinationPath . -Force', 'PowerShell');
+  // These only undo what is not committed, or switch the branch.
+  for (const command of ['git restore .', 'git checkout -- .', 'git checkout .', 'git checkout HEAD -- .', 'git restore --staged .', 'git checkout -b lab/y main', 'git checkout main -- src', 'cd src && git checkout main -- .']) allowed(command, 'Bash', others);
+});
+
+test('G7: after `gate change`, a path the guard cannot place may be in another checkout', () => {
+  const others = { ...gateChange, resolvePath: fakeResolver({ others: ['/repo-session'] }) };
+  for (const command of ['echo x > $W/.github/workflows/ci.yml', 'rm "$W"/.lab/rules.json', 'rm ../*/.github/workflows/ci.yml', 'cp x ../$W/CLAUDE.md']) {
+    const result = run(command, 'Bash', others);
+    assert.deepEqual([result.rule, result.reply], ['G7', undefined], command);
+    assert.match(result.reason, /holds only for this one/, command);
+  }
+  for (const command of ['rm .github/workflows/*.yml', 'rm /repo/.lab/ru*', 'rm .lab/$NAME.json', 'rm "$TMPDIR/x"']) allowed(command, 'Bash', others);
 });
 
 test('G7: creating a link is denied, with or without `gate change`', () => {

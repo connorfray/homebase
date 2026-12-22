@@ -69,3 +69,24 @@ export function fakeResolver({ root = '/repo', cwd = '/repo', home = '/home/u', 
     };
   };
 }
+
+export const SHA256 = 'b'.repeat(64);
+export const ISO = '2026-12-19T17:31:36Z';
+// The state file of a lab change in progress on lab/x.
+const SHA = 'a'.repeat(40);
+export const newState = (overrides = {}) => ({
+  base: SHA,
+  phase: 'build',
+  lane: { predicted: 'quick', computed: null, labeled: null, raised: null, effective: 'quick', reasons: [] },
+  task: { text: 'add a dark mode switch', promptSha256: SHA256 },
+  approvals: [],
+  decisions: [],
+  checks: [],
+  acceptance: [],
+  reviews: [],
+  meter: { reliable: false, contextPeak: 0, transcripts: {} },
+  budget: { ceilingUsd: 3, prSpendUsd: 0, raisesUsd: [] },
+  canaries: {},
+  outsideText: [],
+  ...overrides,
+});

@@ -12,6 +12,12 @@
   own. A path in any checkout is now judged by the path inside it, for the file tools and
   for shell writes, git's `-C` and `--work-tree` included. A reviewer may not read there
   either (GC5). A second clone is still another repository to the guard.
+- A checkout's `.git` and the records in `.git/worktrees/` may not be changed by hand: the
+  guard knows a checkout by them, so moving one away would have switched it off there.
+- Unpacking an archive over a whole checkout, or bringing a whole other commit into it
+  (`git checkout main -- .`), needs `gate change`, as a patch does.
+- The managed guard takes its folder from where the session was started, as the project's
+  guard does, so an approval still counts after the session moved to another checkout.
 - `gate change` is offered only where it works. The reply is recorded on the lab change
   in the session's folder, so in another checkout, or with no lab change in progress, the
   denial now says that it lifts nothing and what to do instead. The guard used to send a
