@@ -7,7 +7,7 @@
   make one. In the pilot app that took minutes for each side and hit a fixed limit of 10,
   which failed a good change. The base's list never came there at all, since a file it
   loaded was refused, so removed tests went unnoticed. The lab now has Vitest only read the
-  files (`--static-parse`): 25 seconds for both lists of the pilot app's 9,852 tests. The
+  files (`--static-parse`): 25 seconds for both lists of the pilot app's 9,850 tests. The
   count keeps to `checkTimeoutMinutes` too. Two limits of such a list: a row taken out of a
   `test.each` table goes unnoticed, and a file in which a function makes all the tests
   cannot be read, so the lab leaves it out and names it.
