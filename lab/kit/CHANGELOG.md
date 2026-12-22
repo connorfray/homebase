@@ -55,8 +55,9 @@
   src`, `which claude`, `mkdir -p src/claude`, `npx vitest run claude`), a push with `2>&1`
   behind it, a question for help or a version (`npx wrangler deploy --help`, `npm exec
   wrangler --version`), an install that names a program (`pnpm add -D wrangler`), and a copy
-  of a protected file to another place. Over 6,663 commands from real sessions, it refuses 4
-  more than 0.1.4 did, each rightly, and 119 fewer.
+  of a protected file to another place. Over 7,115 commands from real sessions, it refuses 6
+  more than 0.1.4 did, each a write to a protected path that 0.1.4 overlooked, and 133
+  fewer.
 - No reply is offered where it would lift nothing: for `cp CLAUDE.md $DIR/`, whose target
   may be another checkout, the denial asks for the path written out.
 - What the guard still cannot see, and the checks on the PR are for: what an npm script or a

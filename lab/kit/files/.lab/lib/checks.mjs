@@ -118,7 +118,7 @@ export function readResults(reportFile, root) {
   }
   for (const { name, assertionResults = [] } of report?.testResults ?? []) {
     const path = pathIn(root, name);
-    const tests = assertionResults.map(({ ancestorTitles = [], title, status }) => ({ titles: [...ancestorTitles, title], ran: status === 'passed' || status === 'failed' }));
+    const tests = assertionResults.map(({ ancestorTitles = [], title, status: end }) => ({ titles: [...ancestorTitles, title], ran: end === 'passed' || end === 'failed' }));
     // Two projects of one Vitest config can each run the file.
     if (path !== null) results.set(path, [...(results.get(path) ?? []), ...tests]);
   }

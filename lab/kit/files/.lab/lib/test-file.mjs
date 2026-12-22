@@ -307,19 +307,19 @@ function readTests(text) {
   function inFull(texts, i, end) {
     const blocks = new Set([-1]);
     for (let o = up[i]; o >= 0; o = up[o]) blocks.add(o);
-    const all = [...texts];
+    const whole = [...texts];
     const seen = new Set();
-    for (const said of all) {
+    for (const said of whole) {
       for (const [name] of said.matchAll(/(?<!\. |[\w$])[A-Za-z_$][\w$]*/g)) {
         if (seen.has(name)) continue;
         seen.add(name);
         for (const known of definitions.get(name) ?? []) {
           const isSeen = blocks.has(up[known.place]) || (known.place > i && known.place < end);
-          if (isSeen && !all.includes(known.said)) all.push(known.said);
+          if (isSeen && !whole.includes(known.said)) whole.push(known.said);
         }
       }
     }
-    return all.join('\n');
+    return whole.join('\n');
   }
 
   // Where this file calls or passes on the functions of these names, each with the
