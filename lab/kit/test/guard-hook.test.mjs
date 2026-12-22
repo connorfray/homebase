@@ -101,6 +101,24 @@ test('G3 reads the real branch: a commit is denied on main and allowed on a lab 
   assert.match(bash(repo, 'git -C .. commit -m x').err, /^lab guard G3: cannot tell/);
 });
 
+test('G1 and G3 find the branch of a folder in Git Bash\'s spelling and under `~`', (t) => {
+  const repo = labRepo(t);
+  const above = path.dirname(repo.root);
+  repo.git('worktree', 'add', '-q', path.join(above, 'session'), '-b', 'claude/session');
+  repo.git('switch', '-q', 'main');
+  const atHome = { ...repo, env: { ...repo.env, HOME: above, USERPROFILE: above } };
+  // On Windows Git Bash writes C:\x as /c/x. Elsewhere a path has one spelling.
+  const inBash = (folder) => (process.platform === 'win32' ? `/${folder[0].toLowerCase()}${folder.slice(2).replaceAll('\\', '/')}` : folder);
+  for (const folders of [inBash(above), '~']) {
+    for (const command of [`git -C ${folders}/session commit -m x`, `cd ${folders}/session && git push origin HEAD`, `git --git-dir=${folders}/session/.git commit -m x`]) {
+      assert.deepEqual(bash(atHome, command), { code: 0, err: '', out: '' }, command);
+    }
+    assert.match(bash(atHome, `git -C ${folders}/repo commit -m x`).err, /^lab guard G3: no commits on main/);
+    assert.match(bash(atHome, `cd ${folders}/repo && git push origin HEAD`).err, /^lab guard G1: /);
+    assert.match(bash(atHome, `git -C ${folders}/gone commit -m x`).err, /^lab guard G3: cannot tell/);
+  }
+});
+
 test('paths are resolved from the folder the session is in', (t) => {
   const repo = labRepo(t);
   repo.write('apps/web/index.ts', 'x');

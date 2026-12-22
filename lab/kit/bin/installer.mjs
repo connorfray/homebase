@@ -230,7 +230,22 @@ export function writeKit({ project, kit = KIT, kitCommit, now = new Date(), fres
 }
 
 // git with a given environment (kit-test passes one without the machine's own config).
-const gitWith = (env) => (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const gitWith = (env, timeout) => (cwd, ...args) => execFileSync('git', args, { cwd, env, timeout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+// What is wrong with a homebase clone whose main is GitHub's as far as it knows, or null.
+// It asks GitHub, and leaves the clone as it is.
+const ANSWER_SECONDS = 30;
+function outOfDate(homebase, env) {
+  const pull = `Run \`git -C "${homebase}" pull\`, then this command again`;
+  try {
+    const answer = gitWith({ ...env, GIT_TERMINAL_PROMPT: '0' }, ANSWER_SECONDS * 1000)(homebase, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main');
+    if (answer.split('\t')[0] === gitWith(env)(homebase, 'rev-parse', 'HEAD')) return null;
+    return `homebase is out of date: GitHub has a newer main. ${pull}`;
+  } catch (error) {
+    const why = error.code === 'ETIMEDOUT' ? `no answer in ${ANSWER_SECONDS} seconds` : (error.stderr || error.message).trim().split('\n')[0];
+    return `homebase may be out of date: GitHub could not be asked (${why}). ${pull}`;
+  }
+}
 
 // The branch that each mode puts its commit on.
 const branchOf = (mode, version) => ({ install: `lab/install-kit-${version}`, update: `lab/kit-${version}`, repair: 'lab/repair', uninstall: 'lab/uninstall-kit' })[mode];
@@ -239,21 +254,28 @@ const branchOf = (mode, version) => ({ install: `lab/install-kit-${version}`, up
 //   mode  "install", "update", "repair" or "uninstall"
 export function installProblems({ project, homebase, mode, env = process.env, kit = KIT, fresh = false }) {
   const git = gitWith(env);
+  const version = kitVersion(kit);
+  const branch = branchOf(mode, version);
   const problems = [];
   // Second layer of G5 and G7: never from inside a session.
   if (env.CLAUDECODE === '1') {
     problems.push('this is a Claude Code shell (or an IDE terminal that sets CLAUDECODE): close every session and use a plain PowerShell window');
   }
+  let outdated = null;
   // Taking the kit out writes no release, so homebase may then be in any state.
   if (mode !== 'uninstall') {
     try {
       if (git(homebase, 'branch', '--show-current') !== 'main') problems.push('homebase is not on main: run `git switch main; git pull` there');
       else if (git(homebase, 'rev-parse', 'HEAD') !== git(homebase, 'rev-parse', 'origin/main')) problems.push('homebase main is not at origin/main: run `git pull` there');
+      // Repair puts back the release that is installed: a newer one on GitHub is no news to it.
+      else if (mode !== 'repair') outdated = outOfDate(homebase, env);
+      if (outdated !== null) problems.push(outdated);
       if (git(homebase, 'status', '--porcelain', '--', 'lab/kit') !== '') problems.push('homebase has local changes under lab/kit');
     } catch (error) {
       problems.push(`homebase cannot be read as a git clone (${error.message.split('\n')[0]})`);
     }
   }
+  let hasBranch = false;
   try {
     // Files the lab itself leaves behind (a doctor run's canary record, reports, repro
     // tests) are untracked on a main that does not have the kit's .gitignore lines yet,
@@ -261,8 +283,7 @@ export function installProblems({ project, homebase, mode, env = process.env, ki
     const dirty = git(project, 'status', '--porcelain', '--untracked-files=all').split('\n').filter((line) => line !== '' && !isLeftover(line));
     if (dirty.length > 0) problems.push('the project has uncommitted changes');
     if (git(project, 'branch', '--show-current') !== 'main') problems.push('the project is not on main: run `git switch main; git pull`');
-    const branch = branchOf(mode, kitVersion(kit));
-    if (git(project, 'branch', '--list', branch) !== '') problems.push(`the branch ${branch} is there from an earlier run. If its pull request is still open, go on with that one. If not, delete the branch: git branch -D ${branch}`);
+    hasBranch = git(project, 'branch', '--list', branch) !== '';
   } catch (error) {
     problems.push(`the project folder is not a git repository with a first commit (${error.message.split('\n')[0]})`);
   }
@@ -283,16 +304,24 @@ export function installProblems({ project, homebase, mode, env = process.env, ki
   const lock = held['.lab/lock.json'] ?? null;
   // A lock that cannot be read is in the list already, and the rest depends on it.
   if (lock === null && existsSync(join(project, '.lab', 'lock.json'))) return problems;
+  // After a `git pull` in homebase the branch has another name.
+  if (hasBranch && outdated === null) {
+    problems.push(
+      mode === 'update' && lock?.kitVersion === version
+        ? `the project already holds kit ${version}, the release in homebase. The branch ${branch} is left from that update. To delete it: git branch -D ${branch}`
+        : `the branch ${branch} is there from an earlier run. If its pull request is still open, go on with that one. If not, delete the branch: git branch -D ${branch}`,
+    );
+  }
   if (mode === 'uninstall') return lock === null ? [...problems, 'the kit is not installed here'] : problems;
   if (fresh && mode !== 'install') problems.push('`--new` goes with `install` only');
   if (fresh && existsSync(join(project, 'package.json'))) problems.push('this repo already has a package.json: `--new` is for a new repo. Use `install`');
   if (mode === 'install' && lock !== null) problems.push(`the kit is already installed (${lock.kitVersion}): use \`update\``);
   if (mode !== 'install' && lock === null) problems.push('the kit is not installed here: use `install`');
-  if (mode === 'update' && lock !== null && compareVersions(kitVersion(kit), lock.kitVersion) < 0) {
-    problems.push(`kit ${kitVersion(kit)} is older than the installed ${lock.kitVersion}: downgrades are refused`);
+  if (mode === 'update' && lock !== null && compareVersions(version, lock.kitVersion) < 0) {
+    problems.push(`kit ${version} is older than the installed ${lock.kitVersion}: downgrades are refused`);
   }
-  if (mode === 'repair' && lock !== null && kitVersion(kit) !== lock.kitVersion) {
-    problems.push(`repair restores the locked release (${lock.kitVersion}), and this homebase clone holds ${kitVersion(kit)}`);
+  if (mode === 'repair' && lock !== null && version !== lock.kitVersion) {
+    problems.push(`repair restores the locked release (${lock.kitVersion}), and this homebase clone holds ${version}`);
   }
   return problems;
 }

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { KIT, kitVersion, runInstall, saveLocalEdits } from '../bin/installer.mjs';
-import { makeRepo } from './helpers.mjs';
+import { homebaseClone, makeRepo } from './helpers.mjs';
 
 const GUARD = '.lab/hooks/guard.mjs';
 const RULES = '.lab/rules.json';
@@ -16,12 +16,7 @@ const kitFile = (file) => readFileSync(path.join(KIT, 'files', file), 'utf8');
 // A project with the kit installed and merged, and a homebase clone whose history holds
 // the release's own copies of two kit files, as the real clone does.
 function installed(t, { withHistory = true } = {}) {
-  const homebase = makeRepo(t);
-  if (withHistory) {
-    for (const file of [GUARD, RULES]) homebase.write(`lab/kit/files/${file}`, kitFile(file));
-    homebase.commit('the kit');
-  }
-  homebase.git('update-ref', 'refs/remotes/origin/main', 'main');
+  const homebase = homebaseClone(t, withHistory ? Object.fromEntries([GUARD, RULES].map((file) => [`lab/kit/files/${file}`, kitFile(file)])) : {});
   const repo = makeRepo(t);
   repo.write('package.json', '{"name": "pilot", "private": true}\n');
   repo.commit('the app');

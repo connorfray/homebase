@@ -91,7 +91,7 @@
     {
       "id": "G12",
       "tools": ["WebFetch", "WebSearch", "mcp__*"],
-      "pattern": "outside text. WebFetch, WebSearch, and MCP tools on the read-only allowlist or under extraMcpTools in .lab/project.json: logged in every lane, and denied in critical unless Connor typed `allow web`. Any other MCP tool, except homebase-lab's lab_* tools and G14's GitHub write tools: denied in every lane, and `allow web` does not lift it",
+      "pattern": "outside text. WebFetch, WebSearch, and MCP tools on the read-only allowlist or under extraMcpTools in .lab/project.json: logged in every lane, and denied in critical unless Connor typed `allow web`. Any other MCP tool, except homebase-lab's lab_* tools, the desktop app's mcp__ccd_turn__update_plan and mcp__ccd_turn__wrap_up, and G14's GitHub write tools: denied in every lane, and `allow web` does not lift it",
       "lanes": "all",
       "decision": "log-or-deny",
       "fail": "closed"

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { decide } from '../files/.lab/lib/guard.mjs';
-import { createPathResolver } from '../files/.lab/lib/paths.mjs';
+import { createPathResolver, gitPlace } from '../files/.lab/lib/paths.mjs';
 import { fakeResolver, makeRepo } from './helpers.mjs';
 
 const rules = JSON.parse(readFileSync(new URL('../files/.lab/rules.json', import.meta.url), 'utf8'));
@@ -210,6 +210,27 @@ test('resolver: Windows spellings', { skip: process.platform !== 'win32' && 'Win
   // Git Bash spells C:\x as /c/x.
   const gitBash = `/${root[0].toLowerCase()}${root.slice(2).replace(/\\/g, '/')}/.lab/rules.json`;
   assert.equal(resolve(gitBash).repo, '.lab/rules.json');
+});
+
+test('Git Bash on Windows spells C:\\x as /c/x: the same path, for files and for git\'s folders', () => {
+  const windows = { cwd: 'C:\\Users\\u\\app', home: 'C:\\Users\\u', path: path.win32 };
+  const notOnThisDisk = () => {
+    throw new Error('no such file');
+  };
+  for (const cwd of [windows.cwd, '/c/Users/u/app']) {
+    const resolve = createPathResolver({ ...windows, cwd, root: windows.cwd, realpath: notOnThisDisk });
+    for (const file of ['/c/Users/u/app/.lab/rules.json', '/C/Users/u/app/.lab/rules.json', '~/app/.lab/rules.json', '.lab\\rules.json']) assert.equal(resolve(file).repo, '.lab/rules.json', file);
+    assert.equal(resolve('rules.json', ['/c/Users/u/app/.lab']).repo, '.lab/rules.json');
+    // The case of a drive's letter, which stays as it was typed, does not matter to Windows.
+    const place = (spec) => JSON.parse(JSON.stringify(gitPlace({ dirs: [], ...spec }, { ...windows, cwd })).replaceAll('c:', 'C:'));
+    assert.deepEqual(place({}), { dir: 'C:\\Users\\u\\app', options: [] });
+    for (const dirs of [['/c/Users/u/app-session'], ['C:/Users/u/app-session'], ['~/app-session'], ['../app-session'], ['/c/Users/u', 'app-session']]) {
+      assert.deepEqual(place({ dirs }), { dir: 'C:\\Users\\u\\app-session', options: [] }, dirs.join(' '));
+    }
+    assert.deepEqual(place({ dirs: ['/c/Users/u'], gitDir: '/c/repos/app.git', workTree: 'app' }), { dir: 'C:\\Users\\u', options: ['--git-dir=C:\\repos\\app.git', '--work-tree=C:\\Users\\u\\app'] });
+  }
+  // Elsewhere /c is a folder like any other.
+  assert.equal(gitPlace({ dirs: ['/c/app'] }, { cwd: '/repo', home: '/home/u', path: path.posix }).dir, '/c/app');
 });
 
 test('G7 to G9: a file in an agent\'s own checkout is judged by its path inside it', () => {

@@ -9,7 +9,7 @@ import { buildRelease, installProblems, KIT, kitVersion, listTree, NEW_COMMANDS,
 import { isEslint } from '../files/.lab/lib/redbase.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
 import { loadSchema } from '../files/.lab/lib/state.mjs';
-import { makeRepo } from './helpers.mjs';
+import { homebaseClone, makeRepo } from './helpers.mjs';
 
 const seedNew = (file) => readFileSync(path.join(KIT, 'seed', 'new', file), 'utf8');
 const pkg = JSON.parse(seedNew('package.json'));
@@ -18,8 +18,7 @@ function setup(t) {
   const repo = makeRepo(t);
   repo.write('README.md', '# New\n');
   repo.commit('first commit');
-  const homebase = makeRepo(t);
-  homebase.git('update-ref', 'refs/remotes/origin/main', 'main');
+  const homebase = homebaseClone(t);
   const { CLAUDECODE: _c, ...env } = repo.env;
   return { repo, homebase, env };
 }

@@ -14,7 +14,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { parseDiff } from './diff.mjs';
-import { findItems, judge } from './diffguard.mjs';
+import { findItems, isKitItem, judge } from './diffguard.mjs';
 import { gateCommentText, judgeGate } from './gate.mjs';
 import { diffText, git, laneInputs, showFile, treeOf } from './git.mjs';
 import { computeLane, labelLane, maxLane } from './lanes.mjs';
@@ -179,16 +179,25 @@ export function gatherFacts({ root, base, head, pr, labelsEver, comments, config
   const kitFiles = lock === null ? [] : Object.keys(lock.files);
   const value = receipt.status === 'ok' ? receipt.value : null;
 
+  const baseContent = (path) => showFile(root, base, path);
   let kitReceipt;
+  // The items that count. Once the kit receipt holds, those in the kit's own files do not:
+  // each of these files is then the release's, whatever its lines look like.
+  let counted = items;
   if (value !== null && value.kind !== 'change') {
     try {
+      const source = kitRelease(value.kitCommit);
       kitReceipt = checkKitReceipt({
         receipt: value,
-        source: kitRelease(value.kitCommit),
+        source,
         lockVersion: lock?.kitVersion ?? null,
         changed: changedPaths.map((path) => ({ path, content: showFile(root, head, path) })),
-        baseContent: (path) => showFile(root, base, path),
+        baseContent,
       });
+      if (kitReceipt.ok) {
+        const isKits = isKitItem(source.release.files, (path) => baseContent(path) !== null);
+        counted = items.filter((item) => !isKits(item));
+      }
     } catch (error) {
       kitReceipt = { ok: false, reason: `the release could not be read (${error.message})` };
     }
@@ -202,7 +211,7 @@ export function gatherFacts({ root, base, head, pr, labelsEver, comments, config
     botAuthor: pr.authorType === 'Bot' && BOTS.has(pr.authorLogin),
     receipt,
     reviewRecord,
-    diffGuard: (decided) => judge(items, ciLane, decided),
+    diffGuard: (decided) => judge(counted, ciLane, decided),
     // The receipt's own scope figures; the gate shows them, it does not rely on them.
     scope: value?.kind === 'change' ? value.scope : { unpredicted: [], growth: 0 },
     riskPaths: computed.riskPaths,

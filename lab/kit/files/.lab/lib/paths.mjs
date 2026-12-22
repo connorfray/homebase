@@ -6,6 +6,27 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import nodePath from 'node:path';
 
+// A path as the shell means it: `~` is the user's home folder, and Git Bash on Windows
+// spells C:\Users as /c/Users.
+function expand(raw, { home, path }) {
+  let p = String(raw);
+  if (p === '~' || p.startsWith('~/') || p.startsWith('~\\')) p = path.join(home, p.slice(1));
+  return path.sep === '\\' ? p.replace(/^\/([A-Za-z])(\/|$)/, '$1:/') : p;
+}
+
+// Where a git command works: the folder it runs in, and the options that name another
+// repository there.
+//   spec  {dirs, gitDir?, workTree?}: the folders that `cd` and -C move to, in order, and
+//         what --git-dir and --work-tree, or their variables, name
+export function gitPlace({ dirs, gitDir, workTree }, { cwd, home, path = nodePath }) {
+  const at = (...folders) => path.resolve(...folders.map((folder) => expand(folder, { home, path })));
+  const dir = at(cwd, ...dirs);
+  const options = [];
+  if (gitDir !== undefined) options.push(`--git-dir=${at(dir, gitDir)}`);
+  if (workTree !== undefined) options.push(`--work-tree=${at(dir, workTree)}`);
+  return { dir, options };
+}
+
 // Resolves symbolic links and junctions in the part of `abs` that exists. Returns
 // {start, real}: the real path of that part, and the whole path with the rest put back.
 // A file that is about to be created has no real path of its own yet. `start` is null
@@ -86,16 +107,10 @@ export function createPathResolver({ root, cwd, home, path = nodePath, realpath 
   const realRoot = realpathNearest(path.resolve(root), path, realpath).real;
   const realUserClaude = realpathNearest(path.resolve(home, '.claude'), path, realpath).real;
   const checkoutOf = createCheckoutFinder(realRoot, path, realpath);
-  const windows = path.sep === '\\';
-  const expand = (raw) => {
-    let p = String(raw);
-    if (p === '~' || p.startsWith('~/') || p.startsWith('~\\')) p = path.join(home, p.slice(1));
-    // Git Bash spells C:\Users as /c/Users.
-    return windows ? p.replace(/^\/([A-Za-z])(\/|$)/, '$1:/') : p;
-  };
   // `dirs` are folders that `cd` commands moved to, in order, before the path is read.
   return function resolve(raw, dirs = []) {
-    const { start, real } = realpathNearest(path.resolve(cwd, ...dirs.map(expand), expand(raw)), path, realpath);
+    const abs = path.resolve(...[cwd, ...dirs, raw].map((one) => expand(one, { home, path })));
+    const { start, real } = realpathNearest(abs, path, realpath);
     const from = (folder) => path.relative(folder, real).split(path.sep).join('/');
     const top = start === null ? null : checkoutOf(start);
     return {

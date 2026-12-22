@@ -8,14 +8,14 @@
 
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { agentTranscript, captureInputs, meterTranscript } from '../lib/capture.mjs';
 import { currentBranch, isIgnored, tryGit } from '../lib/git.mjs';
 import { decide } from '../lib/guard.mjs';
 import { fireCanary } from '../lib/hook-util.mjs';
-import { createPathResolver } from '../lib/paths.mjs';
+import { createPathResolver, gitPlace } from '../lib/paths.mjs';
 import { assertValid } from '../lib/schema.mjs';
 import { approvalsOf, loadSchema, projectExtras, readState, updateState } from '../lib/state.mjs';
 
@@ -30,14 +30,11 @@ function block(reason) {
 // The branch of the repository a git command names with `cd`, -C, --git-dir or
 // --work-tree. Null means "not a branch" (detached); a throw means "cannot tell".
 function repoAt(cwd, spec) {
-  const dir = resolve(cwd, ...spec.dirs);
-  const args = [];
-  if (spec.gitDir !== undefined) args.push(`--git-dir=${resolve(dir, spec.gitDir)}`);
-  if (spec.workTree !== undefined) args.push(`--work-tree=${resolve(dir, spec.workTree)}`);
-  if (tryGit([...args, 'rev-parse', '--git-dir'], { cwd: dir }) === null) {
+  const { dir, options } = gitPlace(spec, { cwd, home: homedir() });
+  if (tryGit([...options, 'rev-parse', '--git-dir'], { cwd: dir }) === null) {
     throw new Error('not a git repository');
   }
-  const branch = tryGit([...args, 'symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd: dir });
+  const branch = tryGit([...options, 'symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd: dir });
   return { branch: branch === null ? null : branch.trim() };
 }
 

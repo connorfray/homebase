@@ -359,3 +359,41 @@ test('a kit PR is judged by its kit receipt, through the release the API returns
   const offline = run({ body });
   assert.match(offline.result.fails.join('\n'), /the release could not be read \(no release in this test\)/);
 });
+
+test('a kit update may change a workflow, and what else diff-guard sees in the release\'s own files', (t) => {
+  const { repo, run } = setup(t);
+  repo.git('switch', '-q', '-c', 'lab/kit-0.2.0');
+  const files = {
+    '.github/workflows/lab-checks.yml': 'name: lab-checks\non: pull_request\njobs: {}\n',
+    '.lab/lib/extra.mjs': "export const refused = ['--no-verify'];\n",
+  };
+  for (const [file, text] of Object.entries(files)) repo.write(file, text);
+  repo.write('.dependency-cruiser.cjs', 'module.exports = {};\n');
+  repo.commit('Update the kit');
+  const release = {
+    kitVersion: '0.2.0', minClaudeCode: '2.1.314', files: Object.fromEntries(Object.entries(files).map(([file, text]) => [file, digestText(text)])),
+    merged: {}, seeded: ['.dependency-cruiser.cjs'], workflows: [], devDependencies: {},
+  };
+  const bodyWith = (claimed) => renderRecord('receipt', { kind: 'kit-update', kitVersion: '0.2.0', kitCommit: 'a'.repeat(40), files: claimed });
+  const kitRelease = () => ({ merged: true, release });
+  const good = run({ body: bodyWith(release.files), kitRelease });
+  assert.deepEqual([good.result.fails, good.comment.verdict, good.exitCode], [[], 'PASS-WITH-WARNINGS', 0]);
+  // Connor is still told that a workflow is among the files.
+  assert.deepEqual(good.result.warnings, ['workflow files changed: read them yourself before trusting this comment']);
+  assert.equal(good.comment.workflowsChanged, true);
+
+  // A message has no file that the release could answer for.
+  assert.deepEqual(run({ body: bodyWith(release.files), kitRelease, title: 'Update the kit [skip ci]' }).result.fails, ["diff-guard items need Connor's `diff-guard ok`: skip-ci"]);
+  // A receipt that does not hold answers for nothing.
+  const unmerged = run({ body: bodyWith(release.files), kitRelease: () => ({ merged: false, release }) });
+  assert.match(unmerged.result.fails.join('\n'), /diff-guard items need Connor's `diff-guard ok`: .*workflow-edit/);
+  assert.equal(unmerged.exitCode, 1);
+  // The release says which files are the kit's, not the PR.
+  const extra = 'name: deploy\non: push\njobs: {}\n';
+  repo.write('.github/workflows/deploy.yml', extra);
+  repo.commit('and one more thing');
+  const slipped = run({ body: bodyWith({ ...release.files, '.github/workflows/deploy.yml': digestText(extra) }), kitRelease });
+  assert.match(slipped.result.fails.join('\n'), /diff-guard items need Connor's `diff-guard ok`: .*workflow-edit/);
+  assert.match(slipped.result.fails.join('\n'), /kit receipt does not hold: \.github\/workflows\/deploy\.yml is not part of the kit release/);
+  assert.equal(slipped.exitCode, 1);
+});

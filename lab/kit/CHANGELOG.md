@@ -1,5 +1,25 @@
 # Lab kit changelog
 
+## 0.1.7
+
+- A kit update may change a workflow. The gate compared every file of an update with the
+  release, and then still asked for a `diff-guard ok` for each workflow among them, and for
+  a kit script with `--no-verify` in its text. Nobody can give one on a kit PR, so with an
+  enforcing gate such an update could not be merged. Now items in the release's own files
+  need no decision once the kit receipt holds, as in `lab-checks`. The comment still warns
+  that a workflow changed, and anything that is not the release's is held as before.
+- `install` and `update` notice that the homebase clone is out of date. They compared it
+  with what it last heard from GitHub, so with an old clone `update` pointed at the branch
+  of the last update, or wrote an old release. Now they ask GitHub, which takes under a
+  second, and name the command that brings the clone up to date. When the project already
+  holds the release in homebase, `update` says that instead of asking about the old branch.
+- The guard finds the branch of a folder that Git Bash on Windows spells `/c/Users/...`,
+  and of one under `~`. It refused commits and pushes with `git -C` or `cd` and such a path,
+  since it could not tell the branch.
+- The Claude desktop app's tools for the plan pane and for the box under a closing message
+  (`mcp__ccd_turn__update_plan` and `mcp__ccd_turn__wrap_up`) are allowed in every project.
+  They no longer have to stand under `extraMcpTools`, and are not logged as outside text.
+
 ## 0.1.6
 
 - `lab-checks` compares a PR with main as it is now. It took the main the PR was opened on,

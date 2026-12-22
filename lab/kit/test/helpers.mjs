@@ -50,6 +50,26 @@ export function makeRepo(t, { kit = false } = {}) {
   return { root, env, git, write, commit };
 }
 
+// A stand-in for the homebase clone the installer runs from: on main, with nothing changed,
+// and with a repository in GitHub's place that has the same main.
+//   files  what the clone holds, as {path: text}
+// `publish` puts a commit on GitHub's main that the clone does not have yet.
+export function homebaseClone(t, files = {}) {
+  const repo = makeRepo(t);
+  for (const [file, text] of Object.entries(files)) repo.write(file, text);
+  repo.commit('the kit');
+  const github = path.join(path.dirname(repo.root), 'github.git');
+  repo.git('clone', '--quiet', '--bare', repo.root, github);
+  repo.git('remote', 'add', 'origin', github);
+  repo.git('fetch', '--quiet', 'origin');
+  repo.git('branch', '--quiet', '--set-upstream-to', 'origin/main');
+  const publish = (message) => {
+    const commit = repo.git('-C', github, 'commit-tree', 'main^{tree}', '-p', 'main', '-m', message);
+    repo.git('-C', github, 'update-ref', 'refs/heads/main', commit);
+  };
+  return { ...repo, github, publish };
+}
+
 // True for a hook group of code-widget, Connor's monitor of running sessions. The kit's
 // settings hold its block next to the lab's own hooks.
 export const isWidgetGroup = (group) => JSON.stringify(group).includes('CODE_WIDGET_');

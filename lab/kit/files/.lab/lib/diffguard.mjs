@@ -174,6 +174,16 @@ export function findItems({ files, messages = [], lanes }) {
   return items;
 }
 
+// Which items of a kit PR wait for no decision, as a test for one item: those in the kit's own
+// files, each of which lab-gate compares with the release on homebase, and in the
+// architecture rules that the kit seeds where main has none. Anything else in the PR is
+// judged as usual.
+//   kitFiles  the files of the release, as {path: sha256}
+//   isOnMain  (path) => true when main has the file
+export function isKitItem(kitFiles, isOnMain) {
+  return ({ file }) => file !== undefined && (Object.hasOwn(kitFiles, file) || (file === '.dependency-cruiser.cjs' && !isOnMain(file)));
+}
+
 // ---- The tests that ran
 
 // True when `title` is these fixed parts, in their order, with anything in between.
