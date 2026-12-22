@@ -18,7 +18,7 @@ import { findItems, judge } from './diffguard.mjs';
 import { gateCommentText, judgeGate } from './gate.mjs';
 import { diffText, git, laneInputs, showFile, treeOf } from './git.mjs';
 import { computeLane, labelLane, maxLane } from './lanes.mjs';
-import { MERGE_TARGETS } from './merge.mjs';
+import { MERGE_TARGETS, parseJson } from './merge.mjs';
 import { digestText, MARKERS, readRecord, renderRecord } from './receipt.mjs';
 import { assertValid } from './schema.mjs';
 
@@ -128,7 +128,7 @@ function packageJsonProblem(before, after, release) {
   let was;
   let now;
   try {
-    [was, now] = [JSON.parse(before), JSON.parse(after)];
+    [was, now] = [parseJson(before), parseJson(after)];
   } catch {
     return 'is not JSON';
   }

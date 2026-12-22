@@ -9,7 +9,7 @@ import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 
-import { askCommands, buildRelease, installProblems, KIT, proposalsFor, runInstall } from './installer.mjs';
+import { askCommands, buildRelease, installProblems, KIT, proposalsFor, runInstall, widgetHooksDiffer } from './installer.mjs';
 import { installManaged } from './managed.mjs';
 import { setupApi, setupRepo } from './setup.mjs';
 
@@ -56,6 +56,10 @@ async function main(argv) {
     return result.ok ? 0 : 1;
   }
   if (command === 'release') {
+    if (widgetHooksDiffer(HOMEBASE)) {
+      console.error("lab: homebase's .claude/settings.json has other hooks for the session widget than the kit. Copy them, unedited, into merge/settings.lab.json and files/.lab/settings.lab.json, and run this again.");
+      return 1;
+    }
     const release = buildRelease();
     writeFileSync(join(KIT, 'release.json'), `${JSON.stringify(release, null, 2)}\n`);
     console.log(`release.json written for kit ${release.kitVersion}: ${Object.keys(release.files).length} kit files.`);

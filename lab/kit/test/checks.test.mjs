@@ -7,10 +7,10 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { KIT } from '../bin/installer.mjs';
-import { failedTests, readReport, runChecks } from '../files/.lab/lib/checks.mjs';
+import { failedTests, readReport, readResults, runChecks } from '../files/.lab/lib/checks.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
 import { loadSchema, readState, updateState, writeState } from '../files/.lab/lib/state.mjs';
-import { makeRepo, STOP_AFTER_MS } from './helpers.mjs';
+import { fakeVitest, makeRepo, STOP_AFTER_MS } from './helpers.mjs';
 
 const SHA256 = 'b'.repeat(64);
 const ISO = '2026-12-19T17:31:36Z';
@@ -265,6 +265,155 @@ test('diff-guard items become a card, and Connor\'s `diff-guard ok` clears them'
   assert.equal(again.code, 0, again.out);
   assert.match(again.out, /- diff-guard: pass/);
   assert.equal(state().phase, 'receipt');
+});
+
+test('a fall in the test count becomes the same card, and the same reply clears it', (t) => {
+  const { repo, lab, state } = change(t, { project: projectWith({ ...COMMANDS, unit: 'npx vitest run' }) });
+  fakeVitest(repo, '5.1.2');
+  repo.write('tests.txt', 'adds\nremoves\nclears\n');
+  const base = repo.commit('three tests');
+  updateState(repo.root, 'lab/x', (s) => {
+    s.base = base;
+    s.lane.effective = 'standard';
+  });
+  repo.write('tests.txt', 'adds\nremoves\n');
+  repo.commit('Drop a test');
+  const run = lab('check');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /- ratchet: FAIL \(unit: 2 tests, down from 3 on the base; deleted-test needs Connor's decision\)/);
+  assert.match(run.out, /NEEDS CONNOR: the change has diff-guard items only he can allow\./);
+  assert.match(run.out, /listed under diff-guard or ratchet/);
+  assert.deepEqual(state().pendingCard, { id: 'diff-guard', replies: ['diff-guard ok <rule>[,<rule>] <reason>', 'stop'] });
+  updateState(repo.root, 'lab/x', (s) => {
+    s.approvals.push({ kind: 'diff-guard ok', value: 'diff-guard ok deleted-test the button is gone', promptSha256: SHA256, at: ISO });
+    delete s.pendingCard;
+  });
+  const again = lab('check');
+  assert.equal(again.code, 0, again.out);
+  assert.match(again.out, /- ratchet: pass \(unit 2\)/);
+  assert.equal(state().phase, 'receipt');
+});
+
+// A change in the standard lane, whose tests are those of the stand-in Vitest.
+function counted(t, before, after) {
+  const made = change(t, { project: projectWith({ ...COMMANDS, unit: 'npx vitest run' }) });
+  fakeVitest(made.repo, '4.1.11');
+  made.repo.write('tests.txt', before);
+  const base = made.repo.commit('tests');
+  updateState(made.repo.root, 'lab/x', (s) => {
+    s.base = base;
+    s.lane.effective = 'standard';
+  });
+  made.repo.write('tests.txt', after);
+  made.repo.write('src/a.ts', 'x\n');
+  made.repo.commit('change');
+  return made;
+}
+
+test('an app whose tests a function makes passes the count: they ran', (t) => {
+  const { lab } = counted(t, 'made one\nmade two\n', 'made one\nmade two\n');
+  const run = lab('check');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /- unit: pass \(2 tests, 0 skipped\)/);
+  assert.match(run.out, /- ratchet: pass \(unit 0\)\n {2}Not counted, since a function makes their tests: src\/a\.test\.ts/);
+});
+
+test("the project's own time limit holds for the count too", (t) => {
+  const { repo, state } = counted(t, 'adds\n', 'adds\n');
+  repo.write('slow.txt', 'x\n');
+  repo.commit('listing takes long');
+  const lanes = JSON.parse(readFileSync(path.join(KIT, 'files', '.lab', 'lanes.json'), 'utf8'));
+  const run = runChecks({ root: repo.root, state: state(), lanes, project: projectWith({ ...COMMANDS, unit: 'npx vitest run' }), limitMs: STOP_AFTER_MS });
+  const stopped = `- ratchet: FAIL (unit: the tests could not be listed (the lab's ${STOP_AFTER_MS / 60_000}-minute time limit stopped it; \`checkTimeoutMinutes\` in .lab/project.json raises it, up to 60)`;
+  assert.ok(run.lines.some((line) => line.startsWith(stopped)), run.lines.join('\n'));
+});
+
+// A change to src/a.test.ts, whose tests are "adds" and "reads" on the base. `ran` names those
+// that run on the change.
+const TESTS = "it('adds', () => { expect(1).toBe(1); });\nit('reads', () => { expect(2).toBe(2); });\n";
+function retested(t, after, ran, { unit = 'npx vitest run' } = {}) {
+  const project = projectWith({ typecheck: COMMANDS.typecheck, unit });
+  const made = change(t, { project });
+  fakeVitest(made.repo, '5.1.2');
+  made.repo.write('tests.txt', 'adds\nreads\n');
+  made.repo.write('src/a.test.ts', TESTS);
+  const base = made.repo.commit('two tests');
+  updateState(made.repo.root, 'lab/x', (s) => {
+    s.base = base;
+  });
+  made.repo.write('src/a.test.ts', after);
+  made.repo.write('ran.txt', ran.join('\n'));
+  made.repo.commit('change the tests');
+  const lanes = JSON.parse(readFileSync(path.join(KIT, 'files', '.lab', 'lanes.json'), 'utf8'));
+  const run = (options) => runChecks({ root: made.repo.root, state: made.state(), lanes, project, ...options });
+  return { ...made, run };
+}
+const OFF = `if (process.env.DB) {\n  beforeAll(seed);\n  ${TESTS.replace('\n', '\n}\n')}`;
+
+test('a test that a change keeps from running becomes the same card, by what the run says', (t) => {
+  const { repo, lab, state } = retested(t, OFF, ['reads']);
+  const run = lab('check');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /- diff-guard: pass\n/, 'no line of the diff shows it');
+  assert.match(run.out, /- unit: pass \(1 tests, 1 skipped\)\n- diff-guard, by what ran: FAIL \(skip needs Connor's decision\)\n {4}skip: src\/a\.test\.ts:3 adds: did not run\n/);
+  assert.match(run.out, /NEEDS CONNOR: the change has diff-guard items only he can allow\./);
+  assert.deepEqual(state().pendingCard, { id: 'diff-guard', replies: ['diff-guard ok <rule>[,<rule>] <reason>', 'stop'] });
+  // One entry holds what both looked for, and it is not green.
+  assert.deepEqual(state().checks.filter(({ name }) => name === 'diff-guard').map(({ exit, failKind }) => [exit, failKind]), [[1, 'found']]);
+  updateState(repo.root, 'lab/x', (s) => {
+    s.approvals.push({ kind: 'diff-guard ok', value: 'diff-guard ok skip needs the database', promptSha256: SHA256, at: ISO });
+    delete s.pendingCard;
+  });
+  const again = lab('check');
+  assert.equal(again.code, 0, again.out);
+  assert.match(again.out, /- diff-guard, by what ran: pass \(Connor allowed skip\)\n {4}skip: src\/a\.test\.ts:3 adds: did not run\n/);
+  assert.equal(state().phase, 'receipt');
+});
+
+test('what ran is held against the base only where the run can tell', (t) => {
+  const { run } = retested(t, OFF, ['reads']);
+  const said = (result) => result.lines.filter((line, i) => /by what ran|did not run/.test(line) || /by what ran/.test(result.lines[i - 1]));
+  assert.deepEqual([run().ok, run().open], [false, ['skip']]);
+  // After a merge it only reports, and files the kit's own PR may change are not judged.
+  const merged = run({ guardReportsOnly: true });
+  assert.deepEqual([merged.ok, merged.open, said(merged)], [true, [], ['- diff-guard, by what ran: not judged after a merge (decided on the PR: skip)', '    skip: src/a.test.ts:3 adds: did not run']]);
+  assert.deepEqual([run({ exempt: ({ file }) => file === 'src/a.test.ts' }).ok, said(run({ exempt: () => true }))], [true, []]);
+  assert.deepEqual(said(run({ builtinsOnly: true })), []);
+  // A run of some tests by name says nothing of the others.
+  for (const unit of ['npx vitest run -t reads', 'npx vitest run --testNamePattern=reads']) {
+    const some = retested(t, OFF, ['reads'], { unit }).run();
+    assert.deepEqual([some.ok, said(some)], [true, []], unit);
+  }
+  assert.deepEqual(said(retested(t, OFF, ['reads'], { unit: 'npx vitest run --testTimeout=9' }).run()).length, 2);
+});
+
+test('an item of the diff is not named twice, and a new test that did not run is only named', (t) => {
+  const skipped = retested(t, TESTS.replace("it('adds'", "it.skip('adds'"), ['reads']).run();
+  assert.deepEqual(skipped.lines.filter((line) => /guard|skip:/.test(line)), ["- diff-guard: FAIL (skip needs Connor's decision)", "    skip: src/a.test.ts:1 it.skip('adds', () => { expect(1).toBe(1); });"]);
+  const fresh = retested(t, `${TESTS}it.skipIf(!process.env.DB)('writes', () => {});\n`, ['adds', 'reads']).run();
+  assert.deepEqual([fresh.ok, fresh.lines.slice(-2)], [true, ['- new tests that did not run:', '    skip: src/a.test.ts:3 writes: did not run']]);
+  // The first few of each rule are shown.
+  const many = retested(t, `if (process.env.DB) {\n${TESTS}}\n${['a', 'b', 'c', 'd', 'e'].map((name) => `it.todo('${name}');`).join('\n')}\n`, ['none']).run();
+  assert.deepEqual(many.lines.filter((line) => line.startsWith('    ')), ["    todo: src/a.test.ts:5 it.todo('a');", "    todo: src/a.test.ts:6 it.todo('b');", "    todo: src/a.test.ts:7 it.todo('c');", '    todo: and 2 more', '    skip: src/a.test.ts:2 adds: did not run', '    skip: src/a.test.ts:3 reads: did not run']);
+});
+
+test('readResults: what the tests of each file did, by the full titles', (t) => {
+  const repo = makeRepo(t);
+  const file = path.join(repo.root, 'report.json');
+  const read = (testResults, root = repo.root) => {
+    writeFileSync(file, typeof testResults === 'string' ? testResults : JSON.stringify({ numTotalTests: 1, testResults }));
+    return Object.fromEntries(readResults(file, root));
+  };
+  const tests = [{ ancestorTitles: ['cart', 'totals'], title: 'adds', status: 'passed' }, { ancestorTitles: [], title: 'reads', status: 'failed' }, ...['skipped', 'pending', 'todo'].map((status) => ({ ancestorTitles: [], title: status, status }))];
+  const ran = [{ titles: ['cart', 'totals', 'adds'], ran: true }, { titles: ['reads'], ran: true }, ...['skipped', 'pending', 'todo'].map((status) => ({ titles: [status], ran: false }))];
+  assert.deepEqual(read([{ name: `${repo.root}/src/a.test.ts`, assertionResults: tests }]), { 'src/a.test.ts': ran });
+  // Vitest writes slashes on Windows, and the drive letter in either case.
+  assert.deepEqual(read([{ name: 'c:/Repo/src/A.test.ts', assertionResults: tests }], 'C:\\Repo\\'), { 'src/A.test.ts': ran });
+  assert.deepEqual(read([{ name: '/elsewhere/a.test.ts', assertionResults: tests }, { name: `${repo.root}-two/a.test.ts`, assertionResults: tests }]), {});
+  // Two projects of one config that each run the file, and a file without tests.
+  assert.deepEqual(read([{ name: `${repo.root}/a.test.ts`, assertionResults: tests.slice(0, 1) }, { name: `${repo.root}/a.test.ts`, assertionResults: tests.slice(1, 2) }, { name: `${repo.root}/b.test.ts` }]), { 'a.test.ts': ran.slice(0, 2), 'b.test.ts': [] });
+  for (const other of ['not json', '{"stats": {}}', 'null']) assert.deepEqual(read(other), {}, other);
+  assert.equal(readResults(path.join(repo.root, 'missing.json'), repo.root).size, 0);
 });
 
 test('a re-run on a new tree replaces the older results of the same checks', (t) => {

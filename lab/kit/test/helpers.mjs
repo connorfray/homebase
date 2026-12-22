@@ -1,7 +1,7 @@
 // Shared test helpers.
 
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path, { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,8 +19,11 @@ export function makeRepo(t, { kit = false } = {}) {
   mkdirSync(root);
   const emptyConfig = path.join(base, 'gitconfig');
   writeFileSync(emptyConfig, '');
+  // On GitHub the kit's own run has an event, such as the push after a merge, and the lab
+  // would take it for this repository's.
+  const { GITHUB_EVENT_NAME: _event, ...own } = process.env;
   const env = {
-    ...process.env,
+    ...own,
     GIT_CONFIG_GLOBAL: emptyConfig,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'Kit Test',
@@ -45,6 +48,53 @@ export function makeRepo(t, { kit = false } = {}) {
   write('README.md', '# Test repo\n');
   commit('first commit');
   return { root, env, git, write, commit };
+}
+
+// True for a hook group of code-widget, Connor's monitor of running sessions. The kit's
+// settings hold its block next to the lab's own hooks.
+export const isWidgetGroup = (group) => JSON.stringify(group).includes('CODE_WIDGET_');
+
+// A stand-in for the project's own Vitest, where `npx vitest` finds it. Its tests are the
+// lines of tests.txt in the folder it runs in, and they all pass, as tests of src/a.test.ts.
+// Those that ran.txt names, where there is one, are the only ones that run. It lists them as
+// the real one does: 5.0 and later read the files, 4.1 does when asked to, and any other listing loads
+// them, which fails in the base's checkout, as it does in the pilot app. Reading does not
+// find a test that a function makes, whose name starts with "made" here: a file with no
+// other tests is named, and no list is left. Listing takes 20 seconds where slow.txt is.
+const VITEST_CLI = `
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename } from 'node:path';
+const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+const [major, minor] = version.split('.').map(Number);
+const [verb, ...args] = process.argv.slice(2);
+const valueOf = (name) => args.find((arg) => arg.startsWith(name + '='))?.slice(name.length + 1);
+const linesOf = (file) => readFileSync(file, 'utf8').split('\\n').filter(Boolean);
+const names = linesOf('tests.txt');
+const file = process.cwd().replaceAll('\\\\', '/') + '/src/a.test.ts';
+if (verb === 'run') {
+  const ran = existsSync('ran.txt') ? linesOf('ran.txt') : names;
+  const assertionResults = ran.map((title) => ({ ancestorTitles: [], title, status: 'passed' }));
+  writeFileSync(valueOf('--outputFile.json'), JSON.stringify({ numTotalTests: names.length, numPassedTests: ran.length, numFailedTests: 0, numPendingTests: names.length - ran.length, testResults: [{ name: file, assertionResults }] }));
+} else {
+  const asked = args.includes('--static-parse');
+  if (asked && (major < 4 || (major === 4 && minor < 1))) throw new Error('Unknown option \`--staticParse\`');
+  if (!asked && major < 5 && basename(process.cwd()) === 'ratchet-base') throw new Error('Denied ID');
+  const listed = names.filter((name) => !name.startsWith('made '));
+  const left = args.some((arg, i) => args[i - 1] === '--exclude' && arg === file);
+  if (existsSync('slow.txt')) await new Promise((done) => setTimeout(done, 20_000));
+  if (listed.length === 0 && names.length > 0 && !left) console.error('\\u001b[31mError\\u001b[39m: No test suite found in file ' + file);
+  else writeFileSync(valueOf('--json'), JSON.stringify(left ? [] : listed.map((name) => ({ name, file }))));
+}
+`;
+export function fakeVitest(repo, version) {
+  repo.write('.git/info/exclude', 'node_modules/\n');
+  repo.write('node_modules/vitest/package.json', JSON.stringify({ name: 'vitest', version }));
+  repo.write('node_modules/vitest/cli.mjs', VITEST_CLI);
+  // As npm writes it: npm 11 calls it by its name in quotes, and then `%~dp0` is this file's
+  // folder only in a part that is called.
+  repo.write('node_modules/.bin/vitest.cmd', ['@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', 'node "%dp0%\\..\\vitest\\cli.mjs" %*', ''].join('\r\n'));
+  repo.write('node_modules/.bin/vitest', '#!/bin/sh\nexec node "$(dirname "$0")/../vitest/cli.mjs" "$@"\n');
+  chmodSync(path.join(repo.root, 'node_modules', '.bin', 'vitest'), 0o755);
 }
 
 // A path resolver for guard tests that touches no disk: a POSIX repo at /repo, the

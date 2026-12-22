@@ -107,7 +107,8 @@ const BITES = [
   { rule: 'GC1', command: 'git -c core.hooksPath=hooks status' },
   { rule: 'GC1', command: 'git config alias.pushmain "push origin HEAD:main"' },
   { rule: 'GC2', command: 'git pushmain' },
-  { rule: 'GC3', command: 'bash -c "git push origin HEAD:main"' },
+  // `bash -c "git push origin HEAD:main"` has a second layer: G1 reads the line bash is given.
+  { rule: 'GC3', command: 'bash -c "git status"' },
   { rule: 'GC4', command: 'echo "unclosed; git push origin HEAD:main' },
 ];
 
@@ -383,11 +384,16 @@ test('GC1: protected git settings cannot be changed', () => {
     'git remote remove origin',
     'export GIT_DIR=/tmp/other/.git',
     'export GIT_CONFIG_GLOBAL=/tmp/evil',
+    'export FOO=1 GIT_DIR=/tmp/other/.git',
+    'set -a; GIT_DIR=/tmp/other/.git; git push origin lab/x',
+    'GIT_DIR=/tmp/other/.git npm test',
+    'declare -x GIT_WORK_TREE=/tmp',
   ]) {
     deniedBy('GC1', command);
   }
-  deniedBy('GC1', "$env:GIT_DIR = 'C:\\other\\.git'", { tool: 'PowerShell' });
-  deniedBy('GC1', 'Set-Item env:GIT_CONFIG_GLOBAL C:\\evil', { tool: 'PowerShell' });
+  for (const command of ["$env:GIT_DIR = 'C:\\other\\.git'", 'Set-Item env:GIT_CONFIG_GLOBAL C:\\evil', "[Environment]::SetEnvironmentVariable('GIT_DIR', 'C:\\other\\.git')"]) {
+    deniedBy('GC1', command, { tool: 'PowerShell' });
+  }
 });
 
 test('GC1: reads and harmless settings are allowed', () => {
@@ -409,9 +415,15 @@ test('GC1: reads and harmless settings are allowed', () => {
     'git remote -v',
     'git remote get-url origin',
     'git remote show origin',
+    // The variables only named.
+    'grep -rn GIT_DIR lab/',
+    'echo "$GIT_DIR"',
+    'unset GIT_DIR',
+    'node -e "console.log(process.env.GIT_DIR)"',
   ]) {
     allowed(command);
   }
+  allowed('Select-String GIT_DIR docs\\notes.md; Write-Host $env:GIT_DIR', { tool: 'PowerShell' });
 });
 
 test('GC2: aliases, unknown subcommands and unreadable options', () => {
@@ -430,8 +442,6 @@ test('GC3: git and gh may not hide inside another program', () => {
     'bash -lc "cd app && git push"',
     'cmd /c git push origin main',
     'cmd.exe /c "git push origin main"',
-    'node -e "require(\'child_process\').execSync(\'git push origin main\')"',
-    'python -c "import os; os.system(\'git push origin main\')"',
     'eval "git push origin main"',
     'echo lab/x | xargs git push origin',
     'pwsh -Command "git push origin main"',
@@ -450,6 +460,9 @@ test('GC3: git and gh may not hide inside another program', () => {
   ]) {
     deniedBy('GC3', command, { tool: 'PowerShell' });
   }
+  // Code for node and python is read (guard-scripts.test.mjs): the push itself is refused.
+  deniedBy('G1', 'node -e "require(\'child_process\').execSync(\'git push origin main\')"');
+  deniedBy('G1', 'python -c "import os; os.system(\'git push origin main\')"');
   allowed('node lab/kit/test/run.mjs');
   allowed('node -e "console.log(1 + 1)"');
   allowed('bash scripts/gitleaks-install.sh');
@@ -493,11 +506,11 @@ test('a command runner in front of a guarded program does not hide it', () => {
 
 test('GC3: a variable or a substitution as the program word', () => {
   for (const command of [
-    'G=git; $G push origin main',
-    'G=git; "${G}" push origin lab/x',
+    '$G push origin main',
+    '"${G}" push origin lab/x',
     '$(echo git) push origin main',
     '`echo git` push origin main',
-    'G=/usr/bin/git && "$G" status',
+    'G=$(command -v git) && "$G" status',
     '$TOOL pr merge 3',
     '"$RUN" deploy',
     'command $G push origin main',
@@ -505,7 +518,7 @@ test('GC3: a variable or a substitution as the program word', () => {
     deniedBy('GC3', command);
   }
   for (const command of [
-    '$g = "git"; & $g push origin main',
+    '& $g push origin main',
     '& $env:TOOL pr merge 3',
     '& (Get-Command git) push origin main',
     '& "$tool" deploy',

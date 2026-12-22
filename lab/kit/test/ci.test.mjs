@@ -8,7 +8,7 @@ import { test } from 'node:test';
 
 import { writeKit } from '../bin/installer.mjs';
 import { renderRecord } from '../files/.lab/lib/receipt.mjs';
-import { makeRepo } from './helpers.mjs';
+import { fakeVitest, makeRepo } from './helpers.mjs';
 
 const SHA256 = 'b'.repeat(64);
 const ISO = '2026-12-19T17:31:36Z';
@@ -34,6 +34,19 @@ function installed(t, { commands = { typecheck: 'node tools/ok.mjs', unit: 'node
     return { code: result.status, out: result.stdout, err: result.stderr };
   };
   return { repo, main, lab };
+}
+
+// The body of the lab's PR for the current commit, with one reply of Connor's in its receipt.
+function bodyWith(repo, reply) {
+  const receipt = {
+    kind: 'change', kitVersion: '0.1.0', lane: 'quick', head: repo.git('rev-parse', 'HEAD'), tree: repo.git('rev-parse', 'HEAD^{tree}'), reviewMode: 'off', checks: [], flaky: [], acceptance: [],
+    scope: { unpredicted: [], growth: 1 }, reviews: [],
+    findings: { open: 0, confirmed: 0, fixed: 0, refuted: 0, inconclusive: 0, deferred: 0, accepted: 0, ids: [] },
+    redTests: [], approvals: [{ kind: 'diff-guard ok', value: reply, promptSha256: SHA256, at: ISO }],
+    decisions: [], hotfix: false, outsideReview: { status: 'none' },
+    usage: { tokens: {}, byRole: {}, session: 0, pr: 0, outside: 0, reliable: true }, notVerified: [],
+  };
+  return `Brief\n\n${renderRecord('receipt', receipt)}`;
 }
 
 test('check --ci runs the base branch\'s commands for the computed lane and writes the evidence', (t) => {
@@ -77,21 +90,51 @@ test('a lab: label raises the lane, and the receipt\'s `diff-guard ok` is read f
   assert.match(labeled.out, /^Checks for lane standard, /);
   assert.match(labeled.out, /- diff-guard: FAIL \(skip needs Connor's decision\)/);
   assert.equal(labeled.code, 1);
-  const head = repo.git('rev-parse', 'HEAD');
-  const tree = repo.git('rev-parse', 'HEAD^{tree}');
-  const receipt = {
-    kind: 'change', kitVersion: '0.1.0', lane: 'quick', head, tree, reviewMode: 'off', checks: [], flaky: [], acceptance: [],
-    scope: { unpredicted: [], growth: 1 }, reviews: [],
-    findings: { open: 0, confirmed: 0, fixed: 0, refuted: 0, inconclusive: 0, deferred: 0, accepted: 0, ids: [] },
-    redTests: [], approvals: [{ kind: 'diff-guard ok', value: 'diff-guard ok skip flaky on CI, tracked in #7', promptSha256: SHA256, at: ISO }],
-    decisions: [], hotfix: false, outsideReview: { status: 'none' },
-    usage: { tokens: {}, byRole: {}, session: 0, pr: 0, outside: 0, reliable: true }, notVerified: [],
-  };
-  const decided = lab(['check', '--ci'], { LAB_BASE_SHA: main, LAB_PR_BODY: `Brief\n\n${renderRecord('receipt', receipt)}` });
+  const decided = lab(['check', '--ci'], { LAB_BASE_SHA: main, LAB_PR_BODY: bodyWith(repo, 'diff-guard ok skip flaky on CI, tracked in #7') });
   assert.match(decided.out, /- diff-guard: pass/);
   assert.equal(decided.code, 0, decided.out);
   // Labels that are not valid JSON are ignored, not fatal.
   assert.match(lab(['check', '--ci'], { LAB_BASE_SHA: main, LAB_LABELS: 'null' }).out, /^Checks for lane quick, /);
+});
+
+test('fewer tests than the base need Connor\'s `deleted-test` on the PR, and main stays green after the merge', (t) => {
+  const { repo, lab } = installed(t, { commands: { typecheck: 'node tools/ok.mjs', unit: 'npx vitest run', build: 'node tools/ok.mjs' } });
+  fakeVitest(repo, '4.1.11');
+  repo.write('tests.txt', 'adds\nremoves\nclears\n');
+  const base = repo.commit('three tests');
+  repo.write('tests.txt', 'adds\nremoves\n');
+  repo.commit('Drop a test');
+  const check = (env = {}) => lab(['check', '--ci'], { LAB_BASE_SHA: base, LAB_LABELS: '["lab:standard"]', ...env });
+  const plain = check();
+  assert.match(plain.out, /- diff-guard: pass\n/, 'the diff alone does not show it');
+  assert.match(plain.out, /- ratchet: FAIL \(unit: 2 tests, down from 3 on the base; deleted-test needs Connor's decision\)/);
+  assert.equal(plain.code, 1);
+  const allowed = check({ LAB_PR_BODY: bodyWith(repo, 'diff-guard ok deleted-test the cart lost that button') });
+  assert.match(allowed.out, /- ratchet: pass \(unit 2\)\n {2}Connor allowed deleted-test: unit: 2 tests, down from 3 on the base/);
+  assert.equal(allowed.code, 0, allowed.out);
+  // The run on main has no PR body to read his decision from.
+  const merged = check({ GITHUB_EVENT_NAME: 'push' });
+  assert.match(merged.out, /- ratchet: pass \(unit 2\)\n {2}Not judged after a merge \(decided on the PR\): unit: 2 tests, down from 3 on the base/);
+  assert.equal(merged.code, 0, merged.out);
+});
+
+test('a test that is skipped needs one decision, though it also leaves the list', (t) => {
+  const { repo, lab } = installed(t, { commands: { typecheck: 'node tools/ok.mjs', unit: 'npx vitest run', build: 'node tools/ok.mjs' } });
+  fakeVitest(repo, '5.1.2');
+  const tests = (last) => `it('adds', () => { expect(1).toBe(1); });\n${last}\n`;
+  repo.write('tests.txt', 'adds\nclears\n');
+  repo.write('src/a.test.ts', tests("it('clears', () => { expect(1).toBe(1); });"));
+  const base = repo.commit('two tests');
+  repo.write('tests.txt', 'adds\n');
+  repo.write('src/a.test.ts', tests("it.skip('clears', () => { expect(1).toBe(1); });"));
+  repo.commit('Skip one');
+  const check = (env = {}) => lab(['check', '--ci'], { LAB_BASE_SHA: base, LAB_LABELS: '["lab:standard"]', ...env });
+  const plain = check();
+  assert.match(plain.out, /- diff-guard: FAIL \(skip needs Connor's decision\)/);
+  assert.match(plain.out, /- ratchet: FAIL \(unit: 1 tests, down from 2 on the base; skip needs Connor's decision\)/);
+  const allowed = check({ LAB_PR_BODY: bodyWith(repo, 'diff-guard ok skip flaky on CI, tracked in #7') });
+  assert.match(allowed.out, /- ratchet: pass \(unit 1\)\n {2}Connor allowed skip: unit: 1 tests, down from 2 on the base/);
+  assert.equal(allowed.code, 0, allowed.out);
 });
 
 test('on the PR that installs the kit, only the built-in checks run', (t) => {

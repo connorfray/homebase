@@ -20,7 +20,7 @@ import { armProblems, buildCaseProblems, buildSummaryLines, caseProblems, compar
 import { canaryReport, doctorLines, githubChecks, githubDoctorApi, runDoctor } from '../lib/doctor.mjs';
 import { readReviewGuide, reviewGuide } from '../lib/docx.mjs';
 import { applyDecisions, checkFinding, confirmFinding, describe, loadFindings } from '../lib/findings.mjs';
-import { addNote, clip, hasHandoff, nextStep, readNotes, runBriefCheck } from '../lib/flow.mjs';
+import { addNote, clip, clipChecks, hasHandoff, nextStep, readNotes, runBriefCheck } from '../lib/flow.mjs';
 import { resumeChange, statusLines } from '../lib/resume.mjs';
 import { headline } from '../lib/gate.mjs';
 import { adopt, guestPr, guestStart } from '../lib/guest.mjs';
@@ -655,7 +655,7 @@ function check(args = []) {
     }
     return s;
   });
-  for (const line of clip([...run.lines, ...(accepted?.lines ?? [])])) console.log(line);
+  for (const line of clipChecks([...run.lines, ...(accepted?.lines ?? [])])) console.log(line);
   if (run.ok || run.open.length > 0) printStep(nextStep({ ...change, state }));
   return run.ok ? 0 : 1;
 }

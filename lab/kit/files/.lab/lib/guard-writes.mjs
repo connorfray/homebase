@@ -1,26 +1,35 @@
 // G7, G8 and G9 for shell commands (PROTOCOL.md section 12): redirects, programs that
 // write, move or delete files, downloads, archives and patches, git commands that rewrite
-// paths, link creation, inline code that names a protected path, and running a
+// paths, link creation, the files a script for node or python writes, and running a
 // .lab/hooks/ script by hand.
 //
 // A shell can spell a write in more ways than a matcher can list (section 7 says so), so
-// this errs toward denying: every plain argument of a writing program counts as a target,
-// its source included.
+// this errs toward denying: every plain argument of a writing program counts as a target.
+// Only a program that copies is known to leave its sources alone.
 
 import { classifyPath, denyGateFile, isUnder, placesOf } from './guard-files.mjs';
-import { deny, denyUntil, isOption, strictest } from './guard-util.mjs';
+import { INTERPRETERS, scriptWords, SHELLS } from './guard-launchers.mjs';
+import { deny, denyUntil, isOption, own, strictest } from './guard-util.mjs';
 
 // Programs whose arguments are files they create, change, move or delete.
 const WRITERS = new Set([
   // POSIX
-  'cp', 'mv', 'rm', 'rmdir', 'mkdir', 'touch', 'tee', 'truncate', 'chmod', 'chown', 'install',
-  'rsync', 'dd', 'patch', 'unlink', 'shred',
+  'rm', 'rmdir', 'mkdir', 'touch', 'tee', 'sponge', 'truncate', 'chmod', 'chown', 'install', 'dd',
+  'patch', 'unlink', 'shred',
+  // npm packages that delete
+  'rimraf', 'del-cli',
   // PowerShell cmdlets and their aliases, and cmd.exe commands
-  'set-content', 'add-content', 'clear-content', 'out-file', 'tee-object', 'copy-item',
-  'move-item', 'remove-item', 'rename-item', 'new-item', 'set-item', 'set-itemproperty',
-  'export-csv', 'export-clixml', 'sc', 'ac', 'clc', 'copy', 'cpi', 'move', 'mi', 'del', 'erase',
-  'rd', 'ri', 'ren', 'rni', 'ni', 'md', 'xcopy', 'robocopy',
+  'set-content', 'add-content', 'clear-content', 'out-file', 'tee-object', 'remove-item',
+  'rename-item', 'new-item', 'set-item', 'set-itemproperty', 'export-csv', 'export-clixml', 'sc',
+  'ac', 'clc', 'del', 'erase', 'rd', 'ri', 'ren', 'rni', 'ni', 'md',
 ]);
+// Programs that copy or move the paths they name into the last of them, or into the folder
+// that an option names. A move changes its sources too.
+const COPIERS = new Set(['cp', 'rsync', 'copy-item', 'cpi', 'copy', 'xcopy', 'robocopy']);
+const MOVERS = new Set(['mv', 'move-item', 'mi', 'move']);
+// Their options whose value is no path that they write.
+const COPY_VALUES = /^(-S|-[a-zA-Z]*e|--(suffix|(ex|in)clude(-from)?|filter|files-from|rsh|rsync-path|bwlimit|timeout|port|chmod|chown|(max|min)-size|out-format|(compare|copy|link)-dest))$/;
+const CMDLET_VALUES = /^-((exc|inc|fil|cred|fromsession|tosession|errora|errorv|warninga|warningv|informationa|informationv|progressa|outv|outb|pipelinev)[a-z]*|ea|ev|wa|wv|infa|iv|proga|ov|ob|pv)$/i;
 // Download tools: they write the file an output option names, or a file named after the
 // URL in the current folder.
 const DOWNLOADERS = new Set(['curl', 'wget', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod', 'start-bitstransfer']);
@@ -38,14 +47,16 @@ const CMDLET_OUTPUTS = ['outfile', 'destination'];
 const ATTACHED_VALUE = { tar: 'C', bsdtar: 'C', unzip: 'd', '7z': 'o', '7za': 'o', '7zr': 'o', patch: 'd' };
 const URL_ARG = /^[a-z][a-z0-9+.-]*:\/\//i;
 // Editors that write only with an in-place flag.
-const IN_PLACE = { sed: /^(-[a-zA-Z]*i|--in-place)/, perl: /^-[a-zA-Z]*i/, awk: /^-i$/, gawk: /^-i$/, ruby: /^-[a-zA-Z]*i/ };
+const IN_PLACE = { sed: /^(-[a-zA-Z]*i|--in-place)/, yq: /^(-[a-zA-Z]*i|--inplace)/, perl: /^-[a-zA-Z]*i/, awk: /^-i$/, gawk: /^-i$/, ruby: /^-[a-zA-Z]*i/ };
 const LINKERS = new Set(['ln', 'mklink']);
-const RUNTIMES = new Set(['node', 'bun', 'deno', 'bash', 'sh', 'zsh', 'powershell', 'pwsh', 'python', 'python3']);
+const RUNTIMES = new Set([...INTERPRETERS, ...Object.keys(SHELLS)]);
 const GIT_PATH_WRITERS = new Set(['checkout', 'restore', 'mv', 'rm']);
 
 const SPECIAL = /[*?$%[`]/;
+// The variables that hold the folder for temporary files.
+const TEMP_FOLDER = /^(?:\$\{?(?:env:)?(?:TMPDIR|TEMP|TMP|RUNNER_TEMP)\}?|%(?:TEMP|TMP)%)(?=[\\/]|$)/i;
 const PROTECTED_NAME =
-  /(^|[\s'"`=(,:/\\])\.(lab|claude|github)(?=[/\\'"\s,)]|$)|\.mcp\.json|(^|[\s'"`=(,/\\])(CLAUDE(\.local)?|AGENTS)\.md/i;
+  /(^|[\s'"`=(,:>/\\])\.(lab|claude|github)(?=[/\\'"\s,)]|$)|\.mcp\.json|(^|[\s'"`=(,>/\\])(CLAUDE(\.local)?|AGENTS)\.md/i;
 const USER_CLAUDE = /(~|HOME\}?|USERPROFILE\}?)[/\\]+\.claude/i;
 const LOCAL_SETTINGS = /settings\.local\.json/i;
 const LAB_WORK = /\.lab[/\\]+work(?![\w-])/i;
@@ -131,20 +142,20 @@ function classifyTarget(target, folders, active, context) {
   return strictest(choices.map((choice) => classifyOne(choice, folders, active, context)));
 }
 
-function classifyOne(target, folders, active, context) {
+function classifyOne(shown, folders, active, context) {
+  const target = shown.replace(TEMP_FOLDER, '/tmp');
   if (target === '') return null;
-  if (!SPECIAL.test(target)) return classifyPlain(target, target, folders, active, context);
-  const mention = classifyMention(target, target, active, context);
+  if (!SPECIAL.test(target)) return classifyPlain(target, shown, folders, active, context);
   // From inside .claude/worktrees/<name>, `../../settings.*` names nothing protected.
   const start = knownStart(target);
   const known = start === null ? null : classifyPlain(start, target, folders, active, context);
-  return strictest([mention, known, classifyUnplaced(target, start, folders, active, context)]);
+  return strictest([classifyUnplaced(target, start, folders, active, context), classifyMention(target, target, active, context), known]);
 }
 
 // `gate change` holds for the session's own checkout. A protected name that comes after a
-// part the guard cannot read, as in `$DIR/.github/x.yml`, may lie in another one.
+// part the guard cannot read, as in `$DIR/.github/x.yml`, may lie in another one, or outside
+// of any: the reply would change nothing, so it is not offered.
 function classifyUnplaced(target, start, folders, active, context) {
-  if (!context.approvals?.gateChange) return null; // classifyMention() has denied it
   if (classifyMention(target, target, active, { ...context, approvals: undefined })?.rule !== 'G7') return null;
   if (start !== null) {
     if (PROTECTED_NAME.test(start)) return null;
@@ -154,7 +165,7 @@ function classifyUnplaced(target, start, folders, active, context) {
       // classifyPlain() has denied it
     }
   }
-  return deny('G7', `the guard cannot see which checkout ${target} is in, and \`gate change\` holds only for this one: write the path without variables or wildcards`);
+  return deny('G7', `the guard cannot see where ${target} is, and it may be a kit, workflow or Claude settings file: write the path without variables or wildcards`);
 }
 
 function classifyPlain(target, shown, folders, active, context) {
@@ -231,6 +242,56 @@ export function changedDir(program, args) {
   return dir === undefined || SPECIAL.test(dir) ? null : dir;
 }
 
+// PowerShell reads `a, b` as one list, whatever spaces stand in it.
+function joinLists(args) {
+  const joined = [];
+  for (const arg of args) {
+    if (joined.at(-1)?.endsWith(',') || (arg.startsWith(',') && joined.length > 0)) joined.push(joined.pop() + arg);
+    else joined.push(arg);
+  }
+  return joined;
+}
+
+// Where a program that copies writes. In a folder, that is the place its sources get there:
+// `cp ../other/CLAUDE.md .` writes ./CLAUDE.md. A program that moves changes its sources too.
+function copyTargets(program, args, dialect) {
+  const windows = dialect === 'cmd' || program === 'xcopy' || program === 'robocopy';
+  let sources = [];
+  let into;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    const folder =
+      dialect === 'powershell' ? /^-des[a-z]*(?::(.*))?$/i.exec(arg) : program === 'rsync' ? null : /^(?:--target[a-z-]*(?:=(.*))?|-[a-zA-Z]*?t(.*))$/s.exec(arg);
+    if (folder) into = folder[1] || folder[2] || args[(i += 1)];
+    else if ((dialect === 'powershell' ? CMDLET_VALUES : COPY_VALUES).test(arg)) i += 1;
+    else if (!windows || !/^\/{1,2}[a-z][\w:+-]*$/i.test(arg)) sources.push(...plainArgs([arg]));
+  }
+  into ??= sources.length < 2 ? '.' : program === 'robocopy' ? sources.splice(1, 1)[0] : sources.pop();
+  if (dialect === 'powershell') sources = sources.flatMap((source) => source.split(','));
+  const moves = MOVERS.has(program) || args.some((arg) => /^(\/{1,2}move?|--remove-source-files)$/i.test(arg));
+  // With an ending, the target is a file, which takes one source under its own name.
+  const isFile = sources.length === 1 && /[^\\/.][^\\/]*\.\w+$/.test(into);
+  const names = sources
+    .filter((source) => program !== 'rsync' || !source.endsWith('/')) // rsync copies what is in `src/`
+    .map((source) => source.replace(/[\\/]+$/, '').split(/[\\/]/).pop())
+    .filter((name) => !/^\.{0,2}$/.test(name));
+  return [into, ...(isFile ? [] : names.map((name) => `${into.replace(/[\\/]+$/, '')}/${name}`)), ...(moves ? sources : [])];
+}
+
+// The files among the words of `sed`: its script is none.
+function sedFiles(args) {
+  const files = [];
+  let given = false; // the script, by an option
+  for (let i = 0; i < args.length; i += 1) {
+    if (/^(-[a-zA-Z]*[ef]|--expression|--file)$/.test(args[i])) {
+      given = true;
+      i += 1;
+    } else if (/^--(expression|file)=/.test(args[i])) given = true;
+    else if (args[i] !== '' && !args[i].startsWith('-')) files.push(args[i]);
+  }
+  return given ? files : files.slice(1);
+}
+
 // The plain arguments of a command: not options, and the value of a PowerShell
 // `-Name:value` or a dd `of=value` argument.
 function plainArgs(args) {
@@ -250,7 +311,7 @@ function plainArgs(args) {
 // everything unpacked into it.
 function folderTargets(program, args) {
   const targets = [...plainArgs(args), '.'];
-  const letters = ATTACHED_VALUE[program];
+  const letters = own(ATTACHED_VALUE, program);
   const attached = letters ? new RegExp(`^-[A-Za-z]*[${letters}](.+)$`) : null;
   for (const arg of args) {
     const value = /^--[A-Za-z-]+=(.+)$/.exec(arg) ?? (arg.startsWith('--') ? null : attached?.exec(arg));
@@ -263,7 +324,7 @@ function folderTargets(program, args) {
 // named after the URL, that name in the current folder.
 function downloadTargets(program, args) {
   const targets = [];
-  const spec = DOWNLOAD_OUTPUTS[program];
+  const spec = own(DOWNLOAD_OUTPUTS, program);
   const short = spec ? new RegExp(`^-[A-Za-z#]*?[${spec.short}](.*)$`) : null;
   args.forEach((arg, i) => {
     const long = /^--([A-Za-z-]+)(?:=(.*))?$/.exec(arg);
@@ -277,6 +338,7 @@ function downloadTargets(program, args) {
       targets.push(cluster[1] === '' ? args[i + 1] : cluster[1]);
     }
   });
+  if (program === 'start-bitstransfer') targets.push(...plainArgs(args)); // <from> <to>, by their place
   const remoteName =
     program === 'wget'
       ? !args.some((arg) => /^(-[A-Za-z]*O|--output-document)/.test(arg))
@@ -290,33 +352,50 @@ function downloadTargets(program, args) {
   return targets.filter((target) => target !== undefined && !URL_ARG.test(target));
 }
 
-const looksLikeCode = (arg) => /[\s;(){}'"=]/.test(arg);
+const HOOKS_BY_HAND = 'lab hooks are run by Claude Code, never by hand';
+const LINK = 'creating a link is not allowed: it can give a protected file another name';
 
-// command: {program, args, tokens, launcher, gitSpec} for one simple command, where tokens
-// are the words after any env prefix, `launcher` says the program runs text as code, and
-// `gitSpec` holds the folders a git command names ({dirs, workTree}).
+// True when a word names a script in .lab/hooks/.
+function isHook(word, folders, context) {
+  if (SPECIAL.test(word)) return /\.lab[/\\]+hooks[/\\]/i.test(word);
+  try {
+    return resolutions(word, folders, context).flatMap(placesOf).some((place) => isUnder(place.path, '.lab/hooks'));
+  } catch {
+    return false; // not a path
+  }
+}
+
+// The files that the redirects of one simple command write.
+export function checkOutputs(files, active, context) {
+  if (!active.has('G7') && !active.has('G8') && !active.has('G9')) return null;
+  return strictest(files.map((file) => classifyTarget(file, shellFolders(context), active, context)));
+}
+
+// command: {program, args, tokens, gitSpec} for one simple command, where tokens are the
+// words after any env prefix, and `gitSpec` holds the folders a git command names
+// ({dirs, workTree}).
 export function checkWrites(command, active, context) {
   if (!active.has('G7') && !active.has('G8') && !active.has('G9')) return null;
-  const { program, args, tokens, launcher, gitSpec } = command;
+  const { program, tokens, gitSpec } = command;
+  const powershell = context.dialect === 'powershell';
+  const args = powershell ? joinLists(command.args) : command.args;
 
   // Links: a link can make a protected file reachable under an innocent name.
   const itemType = args.findIndex((arg) => /^-(itemtype|type)$/i.test(arg));
   const newItemLink =
     (program === 'new-item' || program === 'ni') &&
     args.some((arg, i) => (i === itemType + 1 && itemType >= 0 ? /^(symboliclink|junction|hardlink)$/i.test(arg) : /^-(itemtype|type):(symboliclink|junction|hardlink)$/i.test(arg)));
-  const copyLink = program === 'cp' && args.some((arg) => /^-[a-zA-Z]*[sl]/.test(arg) || isOption(arg, '--symbolic-link') || isOption(arg, '--link'));
+  const copyLink = program === 'cp' && !powershell && args.some((arg) => /^-[a-zA-Z]*[sl]/.test(arg) || isOption(arg, '--symbolic-link') || isOption(arg, '--link'));
   if (active.has('G7') && (LINKERS.has(program) || args.includes('mklink') || newItemLink || copyLink)) {
-    return deny('G7', 'creating a link is not allowed: it can give a protected file another name');
+    return deny('G7', LINK);
   }
 
   const folders = shellFolders(context);
   const targets = [];
   const denials = [];
-  tokens.forEach((token, i) => {
-    if (token === '>' || token === '>>') targets.push(tokens[i + 1]);
-  });
-  if (WRITERS.has(program)) targets.push(...plainArgs(args));
-  if (IN_PLACE[program] && args.some((arg) => IN_PLACE[program].test(arg))) targets.push(...plainArgs(args));
+  if (WRITERS.has(program)) targets.push(...plainArgs(args).flatMap((arg) => (powershell ? arg.split(',') : [arg])));
+  if (COPIERS.has(program) || MOVERS.has(program)) targets.push(...copyTargets(program, args, context.dialect));
+  if (args.some((arg) => own(IN_PLACE, program)?.test(arg))) targets.push(...(program === 'sed' ? sedFiles(args) : plainArgs(args)));
   if (DOWNLOADERS.has(program)) targets.push(...downloadTargets(program, args));
   if (EXTRACTORS.has(program)) {
     targets.push(...folderTargets(program, args));
@@ -340,41 +419,38 @@ export function checkWrites(command, active, context) {
   const denial = strictest(denials);
   if (denial) return denial;
 
-  // A hook run by hand could record a reply or a review that never happened.
+  // A hook run by hand could record a reply or a review that never happened. The words after
+  // a script's name are only that script's.
   if (active.has('G8')) {
-    const candidates = RUNTIMES.has(program) ? [tokens[0], ...plainArgs(args)] : [tokens[0]];
-    for (const candidate of candidates) {
-      if (SPECIAL.test(candidate)) {
-        if (/\.lab[/\\]+hooks[/\\]/i.test(candidate)) return deny('G8', 'lab hooks are run by Claude Code, never by hand');
-        continue;
-      }
-      let resolved = [];
-      try {
-        resolved = resolutions(candidate, folders, context);
-      } catch {
-        // not a path
-      }
-      if (resolved.flatMap(placesOf).some((place) => isUnder(place.path, '.lab/hooks'))) {
-        return deny('G8', 'lab hooks are run by Claude Code, never by hand');
-      }
-    }
-  }
-
-  // Inline code: the guard cannot read it, so naming a protected path is enough.
-  if (launcher) {
-    for (const text of args.filter(looksLikeCode)) {
-      const denial = checkCode(text, active, context);
-      if (denial) return denial;
-    }
+    const runs = RUNTIMES.has(program) ? plainArgs(scriptWords(program, args)) : [];
+    if ([tokens[0], ...runs].some((word) => isHook(word, folders, context))) return deny('G8', HOOKS_BY_HAND);
   }
   return null;
 }
 
-function checkCode(text, active, context) {
+// Code in a language the guard does not read: naming a protected path is enough.
+export function checkCode(text, active, context) {
   if (active.has('G8') && /\.lab[/\\]+hooks[/\\]/i.test(text)) {
-    return deny('G8', 'lab hooks are run by Claude Code, never by hand');
+    return deny('G8', HOOKS_BY_HAND);
   }
   return classifyMention(text, 'this inline code', active, context);
+}
+
+// What a script for node or python does to files, as readScript() in guard-scripts.mjs
+// tells it.
+export function checkScriptFiles({ writes, unread, named: names, links, loads }, active, context) {
+  const folders = shellFolders(context);
+  if (active.has('G8') && loads.some((name) => /hooks/i.test(name) && isHook(name, folders, context))) return deny('G8', HOOKS_BY_HAND);
+  if (active.has('G7') && links) return deny('G7', LINK);
+  const denied = (file) =>
+    LOCAL_SETTINGS.test(file) ? classifyMention(file, `${file}, which this script writes,`, active, context) : classifyTarget(file, folders, active, context);
+  const denial = strictest([...new Set(writes)].map(denied));
+  if (denial || !unread) return denial;
+  // It writes a file whose name cannot be told: each path that it names may be that one, if it
+  // does more than look at it. A folder's bare name is not counted.
+  const named = new Set(names.filter((text) => /^[^\s]*[./\\][^\s]*$/.test(text) && !/^(\.[/\\])?\.(git|lab|claude|github)[/\\]?$/.test(text)));
+  const possible = strictest([...named].map(denied));
+  return possible && { ...possible, reason: `${possible.reason} (this script writes a file whose name the guard cannot tell, so every path in it counts)` };
 }
 
 // A PowerShell command line that calls .NET directly, such as

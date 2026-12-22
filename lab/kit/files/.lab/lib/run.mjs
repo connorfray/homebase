@@ -5,11 +5,18 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 export const LIMIT_MS = 20 * 60 * 1000;
+// What to do about a command of the project's that ran into its limit.
+export const RAISE_LIMIT = '`checkTimeoutMinutes` in .lab/project.json raises it, up to 60';
 // limited.mjs keeps to the limit. This much later it is ended too, should it hang.
 const SPARE_MS = 60 * 1000;
 const LIMITED = fileURLToPath(new URL('./limited.mjs', import.meta.url));
 // Node stops a command that prints more than its buffer holds, and its default is 1 MB.
 const MAX_OUTPUT = 256 * 1024 * 1024;
+
+// A program's output without its colors.
+export const plain = (text) => String(text ?? '').replace(/\u001b\[[0-9;]*m/g, '');
+// The first line of a message that says something, without colors.
+export const firstLine = (text) => plain(text).split('\n').find((line) => line.trim() !== '')?.trim() ?? '';
 
 // Why the lab ended a run itself, or null. Such a run has no exit code and often leaves no
 // report, so without these words it reads as a crash of the project's own.

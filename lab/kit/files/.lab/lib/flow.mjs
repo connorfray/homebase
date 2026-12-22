@@ -64,7 +64,7 @@ export function nextStep({ root, branch, state, lanes, project }) {
   const run = (command) => `\`npm run lab -- ${command}\``;
   if (state.pendingCard?.id === 'diff-guard') {
     return card('the change has diff-guard items only he can allow.', [
-      `Show him each item ${run('check')} listed under diff-guard, with its file and line.`,
+      `Show him each item ${run('check')} listed under diff-guard or ratchet, with its file and line.`,
       'Recommendation: remove the item (un-skip the test, drop the suppression) unless he asked for it.',
       'Reply with one of these, as your whole message: `diff-guard ok <rule>[,<rule>] <reason>`, `stop`',
     ]);
@@ -234,4 +234,20 @@ export function nextStep({ root, branch, state, lanes, project }) {
 export function clip(lines) {
   if (lines.length <= MAX_LINES) return lines;
   return [...lines.slice(0, MAX_LINES - 1), `(and ${lines.length - MAX_LINES + 1} more lines)`];
+}
+
+// Keeps the lines of a check run to it: what failed comes first, and the checks that passed
+// share one line.
+export function clipChecks(lines) {
+  if (lines.length <= MAX_LINES) return lines;
+  const [first, ...rest] = lines;
+  const checks = []; // each with the lines that belong to it
+  for (const line of rest) {
+    if (line.startsWith('- ') || checks.length === 0) checks.push([line]);
+    else checks.at(-1).push(line);
+  }
+  const isFailed = ([line]) => /: (FAIL|UNMAPPED|NOT VERIFIED|INCONCLUSIVE)\b/.test(line);
+  const isPlain = ([line, ...more]) => more.length === 0 && /^- [^:(]+: pass( \(.*\))?$/.test(line);
+  const others = checks.filter((check) => !isFailed(check) && !isPlain(check));
+  return clip([first, ...checks.filter(isFailed).flat(), `- ${checks.filter(isPlain).length} checks: pass`, ...others.flat()]);
 }

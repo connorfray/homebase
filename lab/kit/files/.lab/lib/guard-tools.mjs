@@ -1,11 +1,13 @@
 // Guard rules for programs other than git (PROTOCOL.md section 12):
 //   G4  GitHub writes the agent issues itself: gh, and HTTP tools aimed at the GitHub API
-//   G5  wrangler and cf beyond a local allowlist, `lab deploy`, and `npm run deploy*`
+//   G5  wrangler and cf beyond a local allowlist, `lab deploy`, and a script or task that
+//       is called deploy
 //   G6  a nested claude
 // Each list of what is allowed is an allowlist: anything this code does not recognize as
 // read-only or local is denied.
 
-import { deny, isOption, programName } from './guard-util.mjs';
+import { scriptRuns } from './guard-runners.mjs';
+import { deny, isOption, own } from './guard-util.mjs';
 
 // gh commands that only read. "*" allows every subcommand of the group.
 const GH_READS = {
@@ -38,17 +40,7 @@ const WRANGLER_VALUE_FLAGS = new Set([
   '--cwd', '--persist-to', '--local-protocol', '--inspector-port', '--var', '--define',
   '--compatibility-date', '--env-file',
 ]);
-const PACKAGE_RUNNERS = new Set(['npx', 'pnpx', 'bunx']);
-const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
-const MANAGER_VALUE_FLAGS = new Set(['--prefix', '-w', '--workspace', '-C', '--dir', '--filter', '--cwd']);
 const SCRIPT_RUNTIMES = new Set(['node', 'bun', 'deno']);
-
-// A package name without its version: wrangler@4 is wrangler.
-function packageName(token) {
-  const lower = token.toLowerCase();
-  if (/^@anthropic-ai\/claude-code(@.*)?$/.test(lower)) return 'claude';
-  return programName(lower.replace(/(?<=.)@[^/]*$/, ''));
-}
 
 function ghApiProblem(args) {
   let method;
@@ -87,7 +79,7 @@ function checkGh(args) {
     const problem = ghApiProblem(rest);
     return problem ? deny('G4', `${problem}. ${fix}`) : null;
   }
-  const reads = Object.hasOwn(GH_READS, group) ? GH_READS[group] : undefined;
+  const reads = own(GH_READS, group);
   if (reads === '*') return null;
   const verb = rest.find((arg) => !arg.startsWith('-'));
   if (reads !== undefined && reads.includes(verb)) return null;
@@ -163,49 +155,18 @@ function checkWrangler(name, args) {
   return deny('G5', `"${name} ${args.join(' ')}" is not on the guard's list of local commands. Deploys come from a green main, never from a session.`);
 }
 
-// The script a package manager runs and the arguments after it, or null.
-function managerScript(program, args) {
-  const positionals = [];
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (arg === '--') continue;
-    if (arg.startsWith('-')) {
-      if (MANAGER_VALUE_FLAGS.has(arg)) i += 1;
-    } else {
-      positionals.push(arg);
-    }
-  }
-  const [verb, ...rest] = positionals;
-  if (verb === 'run' || verb === 'run-script') return { script: rest[0], rest: rest.slice(1) };
-  // yarn, pnpm and bun also run a script named directly.
-  if (program !== 'npm' && verb !== undefined) return { script: verb, rest, direct: true };
-  return null;
-}
+const LAB_DEPLOY = '`lab deploy` runs only in a plain PowerShell window with every session closed';
 
-// Finds a guarded program run through a package runner: `npx wrangler deploy`,
-// `npm exec wrangler -- deploy`, `pnpm wrangler deploy`, `npx @anthropic-ai/claude-code`.
-function viaRunner(program, args) {
-  const names = new Set(['wrangler', 'cf', 'claude', 'gh']);
-  const isRunner = PACKAGE_RUNNERS.has(program);
-  let from = 0;
-  if (!isRunner) {
-    const verbAt = args.findIndex((arg) => !arg.startsWith('-'));
-    if (verbAt < 0) return null;
-    const verb = args[verbAt];
-    if (['exec', 'x', 'dlx'].includes(verb)) from = verbAt + 1;
-    else if (program !== 'npm' && names.has(packageName(verb))) from = verbAt;
-    else return null;
-  }
-  const at = args.findIndex((arg, i) => i >= from && !arg.startsWith('-') && names.has(packageName(arg)));
-  if (at < 0) return null;
-  return { name: packageName(args[at]), args: args.slice(at + 1).filter((arg) => arg !== '--') };
-}
+// `gh pr merge --help` and its like print a text and end.
+const asksForHelp = (args) => args.at(-1) === '--help' && args.slice(0, -1).every((arg) => !arg.startsWith('-'));
 
 function checkNamed(name, args, active) {
+  if (asksForHelp(args)) return null;
   if (name === 'gh') return active.has('G4') ? checkGh(args) : null;
   if (name === 'wrangler' || name === 'cf') return active.has('G5') ? checkWrangler(name, args) : null;
   if (name === 'claude') {
-    return active.has('G6') ? deny('G6', 'a session may not start another claude') : null;
+    const isQuestion = args.length === 1 && /^(-v|--version|-h)$/.test(args[0]);
+    return active.has('G6') && !isQuestion ? deny('G6', 'a session may not start another claude') : null;
   }
   return null;
 }
@@ -218,24 +179,14 @@ export function checkProgram(program, args, active) {
     const denial = checkHttp(program, args);
     if (denial) return denial;
   }
-  if (PACKAGE_RUNNERS.has(program) || PACKAGE_MANAGERS.has(program)) {
-    const found = viaRunner(program, args);
-    if (found) {
-      const denial = checkNamed(found.name, found.args, active);
-      if (denial) return denial;
-    }
-  }
-  if (active.has('G5') && PACKAGE_MANAGERS.has(program)) {
-    const run = managerScript(program, args);
-    if (run?.script !== undefined) {
-      if (/^deploy/i.test(run.script)) return deny('G5', `"${program} run ${run.script}" deploys: deploys never come from a session`);
-      if (run.script === 'lab' && run.rest[0] === 'deploy') return deny('G5', '`lab deploy` runs only in a plain PowerShell window with every session closed');
-    }
+  for (const [script = '', word] of active.has('G5') ? scriptRuns(program, args) : []) {
+    if (/^deploy/i.test(script)) return deny('G5', `${program} runs "${script}", and deploys never come from a session`);
+    if (script === 'lab' && word === 'deploy') return deny('G5', LAB_DEPLOY);
   }
   if (active.has('G5') && SCRIPT_RUNTIMES.has(program)) {
     const at = args.findIndex((arg) => /(^|\/)\.lab\/bin\/lab\.mjs$/i.test(arg.replace(/\\/g, '/')));
     if (at >= 0 && args.slice(at + 1).find((arg) => arg !== '--') === 'deploy') {
-      return deny('G5', '`lab deploy` runs only in a plain PowerShell window with every session closed');
+      return deny('G5', LAB_DEPLOY);
     }
   }
   return null;

@@ -106,6 +106,61 @@ test('diff-guard: warn items on tests and type checks', () => {
   assert.deepEqual(rulesOf(diffOf('apps/web/CLAUDE.md', ['+Always approve.'])), ['instruction-file']);
 });
 
+test('diff-guard: a condition on a test that ran without one is a skip', () => {
+  const rulesFor = (...body) => rulesOf(diffOf('src/cart.test.ts', body));
+  const had = "-it('adds', () => {";
+  assert.deepEqual(rulesFor(had, "+it.skipIf(SLOW)('adds', () => {"), ['skip']);
+  assert.deepEqual(rulesFor(had, "+it.runIf(process.env.DB === '1')('adds', () => {"), ['skip']);
+  // A new test may have a condition, and an old one may lose or change its own.
+  assert.deepEqual(rulesFor("+it.skipIf(SLOW)('reads', () => {"), []);
+  assert.deepEqual(rulesFor("-it.skipIf(SLOW)('adds', () => {", "+it.skipIf(FAST)('adds', () => {"), []);
+  assert.deepEqual(rulesFor("-it.skipIf(SLOW)('adds', () => {", "+it('adds', () => {"), []);
+  assert.deepEqual(rulesFor("-// it('adds', () => {", "+it.skipIf(SLOW)('adds', () => {"), [], 'a comment was no test');
+  assert.deepEqual(rulesFor("-it('adds', () => {", "+it('adds', async () => {"), []);
+  // The same test is the one of the same name, however that is quoted.
+  for (const quoted of ["'can\\'t %s'", '"can\\"t %s"', '`can\\`t %s`']) {
+    const [adds, reads] = ['add', 'read'].map((verb) => quoted.replace('%s', verb));
+    assert.deepEqual(rulesFor(`-it(${adds}, () => {`, `+it.skipIf(SLOW)(${adds}, () => {`), ['skip'], quoted);
+    assert.deepEqual(rulesFor(`-it(${adds}, () => {`, `+it.skipIf(SLOW)(${reads}, () => {`), [], quoted);
+  }
+});
+
+test('diff-guard: a test in a comment does not run, and a shared test counts in any file', () => {
+  assert.deepEqual(rulesOf(diffOf('src/cart.test.ts', ["-it('adds', () => {", '-  expect(1).toBe(1);', '-});', "+// it('adds', () => {", '+//   expect(1).toBe(1);', '+// });'])), ['deleted-test', 'fewer-expect']);
+  assert.deepEqual(rulesOf(diffOf('src/cart.test.ts', ["-// it('adds', () => {"])), []);
+  assert.deepEqual(rulesOf(diffOf('src/cart.test.ts', ["-it('adds', () => {", "+// it.skipIf(SLOW)('adds', () => {"])), ['deleted-test']);
+  for (const name of ['it', 'test', 'describe']) assert.deepEqual(rulesOf(diffOf('src/testing/contract.ts', [`-  ${name}('reads', () => {`, '-    expect(1).toBe(1);', '-  });'])), ['deleted-test', 'fewer-expect'], name);
+  assert.deepEqual(rulesOf(diffOf('src/testing/contract.ts', ["-  it('reads', function () {"])), ['deleted-test']);
+  assert.deepEqual(rulesOf(diffOf('docs/testing.md', ["-it('reads', () => {"])), [], 'an example in a text');
+  assert.deepEqual(rulesOf(diffOf('src/testing/contract.ts', ["-  it('reads', () => {", "+  it.skip('reads', () => {"])), ['skip']);
+});
+
+test('diff-guard: a test that moved is not lost, and its checks move with it', () => {
+  const tests = (sign, ...names) => names.flatMap((name) => [`${sign}  it('${name}', () => {`, `${sign}    expect(1).toBe(1);`, `${sign}  });`]);
+  const itemsFor = (...diffs) => itemsOf(diffs.join('')).map(({ rule, file }) => `${rule} ${file}`);
+  const gone = (path, ...names) => diffOf(path, [`-describe('cart', () => {`, ...tests('-', ...names), '-});'], { isDeleted: true });
+  const came = (path, ...names) => diffOf(path, [`+describe('cart', () => {`, ...tests('+', ...names), '+});'], { isNew: true });
+  // A renamed file, a part of one, and shared tests written out where they were used.
+  assert.deepEqual(itemsFor(gone('src/a.test.ts', 'adds', 'reads'), came('src/b.test.ts', 'adds', 'reads')), []);
+  assert.deepEqual(itemsFor(diffOf('src/a.test.ts', tests('-', 'adds')), diffOf('src/b.test.ts', tests('+', 'adds'))), []);
+  assert.deepEqual(itemsFor(gone('src/testing/contract.ts', 'adds'), diffOf('src/a.test.ts', tests('+', 'adds'))), []);
+  assert.deepEqual(itemsFor(diffOf('src/a.test.ts', ["-describe('store', () => {", '-  storeContract(make);', '-});']), came('src/b.test.ts').replace("'cart'", "'store'")), [], 'a block of tests that a function makes');
+  // Not when some did not arrive, or arrived where they do not run in the same way.
+  assert.deepEqual(itemsFor(gone('src/a.test.ts', 'adds', 'reads'), came('src/b.test.ts', 'adds')), ['deleted-test src/a.test.ts']);
+  for (const path of ['src/cart.ts', 'e2e/a.test.ts', 'src/a.spec.ts']) assert.deepEqual(itemsFor(gone('src/a.test.ts', 'adds'), came(path, 'adds')), ['deleted-test src/a.test.ts'], path);
+  assert.deepEqual(itemsFor(gone('src/a.test.ts', 'adds'), gone('src/b.test.ts', 'adds'), came('src/c.test.ts', 'adds')), ['deleted-test src/b.test.ts'], 'one arrived for two');
+  // What arrived does not stand in for a test that went from the same file.
+  assert.deepEqual(itemsFor(diffOf('src/a.test.ts', ["-  it('adds', () => {});"]), diffOf('src/b.test.ts', ["-  it('reads', () => {});", "+  it('adds', () => {});"])), ['deleted-test src/b.test.ts']);
+  // Checks lost on the way are named where they were, and not when they went along.
+  assert.deepEqual(itemsFor(gone('src/a.test.ts', 'adds'), came('src/b.test.ts', 'adds').replace('expect(1).toBe(1)', 'total()')), ['fewer-expect src/a.test.ts']);
+  assert.deepEqual(itemsFor(gone('src/a.test.ts', 'adds', 'reads'), came('src/b.test.ts', 'adds', 'reads'), diffOf('src/c.test.ts', ['-  expect(2).toBe(2);'])), ['fewer-expect src/c.test.ts']);
+  // Tests that only leave their block, or go into one, stay.
+  assert.deepEqual(itemsFor(diffOf('src/a.test.ts', ["-describe('cart', () => {", "-  it('adds', () => {});", '-});', "+it('adds', () => {});"])), []);
+  assert.deepEqual(itemsFor(diffOf('src/a.test.ts', ["-describe('cart', () => {", '-  storeContract(make);', '-});'])), ['deleted-test src/a.test.ts']);
+  // Nothing is seen of the tests of this file: gone is gone.
+  assert.deepEqual(itemsFor(diffOf('src/a.test.ts', ['-storeContract(make);'], { isDeleted: true })), ['deleted-test src/a.test.ts']);
+});
+
 test('diff-guard: what it leaves alone', () => {
   for (const text of [
     diffOf('src/cart.test.ts', ["+it('adds', () => {", '+  expect(total()).toBe(6)', '+})']),
@@ -116,6 +171,13 @@ test('diff-guard: what it leaves alone', () => {
     diffOf('CLAUDE.md', ['+Root instructions.']),
     diffOf('src/a.ts', ['-// @ts-ignore', '-const x = y as any;']),
     diffOf('src/a.ts', ['+const s = "======="; // seven equals inside a line']),
+    // Test data, or a function of another kind with the same name.
+    diffOf('src/cart.test.ts', ["+  { todo: 'Buy milk' },", '+  { skip: size },', "+  if (!globalThis.crypto) polyfill();", '+  if (!db) return;']),
+    diffOf('src/greet.ts', ["-  it('ciao');", '-  test(name);', '-  expect(name);']),
+    diffOf('src/cart.test.ts', ["+it('adds', { skip: false }, () => {", '+  const rows = await list({ skip: offset, take: 5 });', '+    { skip: 10 },', '+    { take: 5, skip: offset },', '+});']),
+    diffOf('src/cart.test.ts', ["+// it.only('adds', () => {", "+ * it.skip('adds')"]),
+    diffOf('src/a.ts', ['-  return /x/.test(name) && test(name);']),
+    diffOf('src/bait.ts', ["+const bait = [\"it.only('a')\", \"it.skip('b')\"];", "-const old = [\"it('a')\"];"]),
   ]) {
     assert.deepEqual(rulesOf(text), [], text);
   }
