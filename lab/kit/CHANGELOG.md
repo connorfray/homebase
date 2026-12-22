@@ -22,6 +22,8 @@
   in the session's folder, so in another checkout, or with no lab change in progress, the
   denial now says that it lifts nothing and what to do instead. The guard used to send a
   session to Connor for a reply that did nothing. The CLAUDE.md block says it too.
+- After `gate change`, a shell write whose path hides its checkout behind a variable or a
+  wildcard (`$DIR/.github/ci.yml`) is still refused: it could lie in another checkout.
 - A command that the lab stopped at its time limit says so, and names
   `checkTimeoutMinutes`. It read as a fault of the project before ("the run left no test
   report", "the linter left no JSON to read"). Lint keeps to `checkTimeoutMinutes` now
