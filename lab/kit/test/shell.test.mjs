@@ -91,6 +91,26 @@ test('a commit message here-document with an apostrophe hides nothing after it',
   assert.match(result.commands[1], /^git commit -m "/);
 });
 
+test('the body of a function is a group, with or without a space before it', () => {
+  assert.ok(bash(`f(){ ${PUSH}; }; f`).includes(PUSH));
+  assert.ok(bash(`f() { ls; ${PUSH}; }`).includes(PUSH));
+  assert.ok(bash(`function f { ${PUSH}; }`).includes(PUSH));
+});
+
+test('the texts on the input of each pipeline', () => {
+  // For each command, the here-documents and here-strings of the pipeline it is in.
+  const inputs = (text, dialect = 'bash') => {
+    const { commands, pipes } = parseCommands(text, dialect);
+    return commands.map((command, i) => [command, pipes[i].documents]);
+  };
+  assert.deepEqual(inputs("cat <<'EOF' | sh\nls\nEOF\npwd"), [['cat', ['ls\n']], ['sh', ['ls\n']], ['pwd', []]]);
+  assert.deepEqual(inputs('sh <<A; sh <<B\none\nA\ntwo\nB'), [['sh', ['one\n']], ['sh', ['two\n']]]);
+  assert.deepEqual(inputs('cat <<A |\nbody\nA\nsh'), [['cat', ['body\n']], ['sh', ['body\n']]]);
+  assert.deepEqual(inputs('cat <<A && sh\nbody\nA'), [['cat', ['body\n']], ['sh', []]]);
+  assert.deepEqual(inputs('x $(sh <<A\nbody\nA\n)'), [['sh', ['body\n']], ['x $(...)', []]]);
+  assert.deepEqual(inputs("@'\nls\n'@ | sh; pwd", 'powershell'), [["'here-string'", ['\nls']], ['sh', ['\nls']], ['pwd', []]]);
+});
+
 test('PowerShell here-strings are data', () => {
   const single = `git commit -m @'\ndon't; ${PUSH}\n'@; ${PUSH}`;
   assert.deepEqual(ps(single), ["git commit -m 'here-string'", PUSH]);

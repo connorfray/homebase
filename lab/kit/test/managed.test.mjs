@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { writeKit } from '../bin/installer.mjs';
 import { GUARD_NAME, installManaged, managedDir, mergeManaged } from '../bin/managed.mjs';
 import { writeState } from '../files/.lab/lib/state.mjs';
-import { ISO, makeRepo, newState, SHA256 } from './helpers.mjs';
+import { ISO, isWidgetGroup, makeRepo, newState, SHA256 } from './helpers.mjs';
 
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
 const template = JSON.parse(read('../optional/managed/managed-settings.json'));
@@ -41,7 +41,7 @@ test('the managed file denies only push, merge and deploy, and turns bypass mode
     assert.ok(lab.permissions.deny.includes(rule), `${rule} is also a project deny rule`);
   }
   // The same matchers as the project's guard hook, with a timeout and block on failure.
-  assert.deepEqual(template.hooks.PreToolUse.map((g) => g.matcher), lab.hooks.PreToolUse.map((g) => g.matcher));
+  assert.deepEqual(template.hooks.PreToolUse.map((g) => g.matcher), lab.hooks.PreToolUse.filter((g) => !isWidgetGroup(g)).map((g) => g.matcher));
   for (const group of template.hooks.PreToolUse) assert.deepEqual(group.hooks, [{ type: 'command', command: 'node', args: ['<GUARD>'], timeout: 20, onFailure: 'block' }]);
   assert.deepEqual(Object.keys(template.hooks), ['PreToolUse']);
   assert.equal(managedDir({ ProgramFiles: 'C:\\Program Files' }), path.join('C:\\Program Files', 'ClaudeCode'));

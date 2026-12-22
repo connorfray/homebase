@@ -19,7 +19,7 @@ import { computeLane, laneRank, maxLane } from './lanes.mjs';
 import { isMigration, migrationProblems } from './migrations.mjs';
 import { NOT_PROJECT_TESTS, runRatchet } from './ratchet.mjs';
 import { isCountable, newProblems, readBaseline, runLint } from './redbase.mjs';
-import { LIMIT_MS, runCommand } from './run.mjs';
+import { LIMIT_MS, RAISE_LIMIT, runCommand } from './run.mjs';
 import { scanDiff } from './secrets.mjs';
 
 // The mapped commands each lane runs, in order, and which of them the lane needs.
@@ -35,8 +35,6 @@ const TEST_COMMANDS = new Set(['unit', 'e2e']);
 // How long one mapped command may run: 20 minutes, or `checkTimeoutMinutes` from the
 // project file for a project whose own test run takes longer.
 export const commandTimeoutMs = (project) => (Number.isInteger(project?.checkTimeoutMinutes) ? project.checkTimeoutMinutes * 60 * 1000 : LIMIT_MS);
-// What to do about a mapped command that ran into that limit.
-const RAISE_LIMIT = '`checkTimeoutMinutes` in .lab/project.json raises it, up to 60';
 
 // The Vitest config a reviewer's repro test runs with (findings.mjs names it on the
 // command line). It runs only the tests in lab-repro/, and with `globals` on, since a
@@ -309,7 +307,7 @@ function runMapped(root, name, mapped, tree, limitMs) {
 // Runs the lane's checks. Returns {ok, checks, lines, lane, open}:
 //   checks  the entries for state.checks, all for the current tree
 //   lines   what to print
-//   open    diff-guard rules that need Connor's decision
+//   open    diff-guard rules that need Connor's decision, for the diff or for the ratchet
 //   limitMs  how long one mapped command may run
 export function runChecks({ root, state, lanes, project, builtinsOnly = false, exempt = () => false, guardReportsOnly = false, limitMs = commandTimeoutMs(project) }) {
   if (status(root).length > 0) {
@@ -337,7 +335,9 @@ export function runChecks({ root, state, lanes, project, builtinsOnly = false, e
   const files = parseDiff(diffText(root, state.base, 'HEAD'));
   builtin('secrets', 'lab check secrets', scanDiff(files).map((hit) => `${hit.file}:${hit.line} ${hit.what}`));
   const messages = git(['log', '--format=%B%x00', `${state.base}..HEAD`], { cwd: root }).split('\0').map((m) => m.trim()).filter(Boolean);
-  const guard = judge(findItems({ files, messages, lanes }).filter((item) => !exempt(item)), lane, decidedRules(state.approvals));
+  const decided = decidedRules(state.approvals);
+  const guard = judge(findItems({ files, messages, lanes }).filter((item) => !exempt(item)), lane, decided);
+  const open = [...guard.open];
   if (guardReportsOnly && guard.open.length > 0) {
     checks.push({ name: 'diff-guard', cmd: 'lab check diff-guard', failKind: 'none', exit: 0, testsRun: 0, skipped: 0, tree, flaky: false });
     lines.push(`- diff-guard: not judged after a merge (decided on the PR: ${guard.open.join(', ')})`);
@@ -421,10 +421,11 @@ export function runChecks({ root, state, lanes, project, builtinsOnly = false, e
     }
   }
   // The test ratchet, from the standard lane up: no fewer tests than the base, no more
-  // skips. It is static, so it runs even when a test above failed.
+  // skips, unless Connor allowed it. It is static, so it runs even when a test above failed.
   if (!builtinsOnly && laneRank(lane) >= laneRank('standard')) {
-    const ratchet = runRatchet({ root, base: state.base, commands: project.commands });
+    const ratchet = runRatchet({ root, base: state.base, commands: project.commands, decided, reportOnly: guardReportsOnly, limitMs });
     lines.push(...ratchet.lines);
+    open.push(...ratchet.open.filter((rule) => !open.includes(rule)));
     const counted = Object.values(ratchet.head);
     if (counted.length > 0 || !ratchet.ok) {
       checks.push({
@@ -434,7 +435,7 @@ export function runChecks({ root, state, lanes, project, builtinsOnly = false, e
     }
     if (!ratchet.ok) ok = false;
   }
-  return { ok, checks, lines, lane, computed, open: guard.open };
+  return { ok, checks, lines, lane, computed, open };
 }
 
 // Records a check run in the state: the results for this tree replace older ones of the

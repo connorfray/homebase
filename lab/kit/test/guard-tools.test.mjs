@@ -242,6 +242,9 @@ test('G5: lab deploy and deploy scripts in any spelling', () => {
     'yarn deploy',
     'pnpm run deploy:prod',
     'yarn lab deploy',
+    'node --run deploy',
+    'node --run=deploy:auth',
+    'node --env-file=.env --run lab -- deploy',
   ]) {
     deniedBy('G5', command);
   }
@@ -252,6 +255,8 @@ test('G5: lab deploy and deploy scripts in any spelling', () => {
     'npm run build',
     'npm test',
     'npm run lab -- note "deploy later"',
+    'node --run test',
+    'node --run lab -- check',
   ]) {
     allowed(command);
   }

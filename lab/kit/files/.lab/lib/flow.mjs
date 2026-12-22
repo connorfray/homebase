@@ -64,7 +64,7 @@ export function nextStep({ root, branch, state, lanes, project }) {
   const run = (command) => `\`npm run lab -- ${command}\``;
   if (state.pendingCard?.id === 'diff-guard') {
     return card('the change has diff-guard items only he can allow.', [
-      `Show him each item ${run('check')} listed under diff-guard, with its file and line.`,
+      `Show him each item ${run('check')} listed under diff-guard or ratchet, with its file and line.`,
       'Recommendation: remove the item (un-skip the test, drop the suppression) unless he asked for it.',
       'Reply with one of these, as your whole message: `diff-guard ok <rule>[,<rule>] <reason>`, `stop`',
     ]);

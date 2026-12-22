@@ -5,7 +5,7 @@
 // Each list of what is allowed is an allowlist: anything this code does not recognize as
 // read-only or local is denied.
 
-import { deny, isOption, programName } from './guard-util.mjs';
+import { deny, isOption } from './guard-util.mjs';
 
 // gh commands that only read. "*" allows every subcommand of the group.
 const GH_READS = {
@@ -38,17 +38,9 @@ const WRANGLER_VALUE_FLAGS = new Set([
   '--cwd', '--persist-to', '--local-protocol', '--inspector-port', '--var', '--define',
   '--compatibility-date', '--env-file',
 ]);
-const PACKAGE_RUNNERS = new Set(['npx', 'pnpx', 'bunx']);
 const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 const MANAGER_VALUE_FLAGS = new Set(['--prefix', '-w', '--workspace', '-C', '--dir', '--filter', '--cwd']);
 const SCRIPT_RUNTIMES = new Set(['node', 'bun', 'deno']);
-
-// A package name without its version: wrangler@4 is wrangler.
-function packageName(token) {
-  const lower = token.toLowerCase();
-  if (/^@anthropic-ai\/claude-code(@.*)?$/.test(lower)) return 'claude';
-  return programName(lower.replace(/(?<=.)@[^/]*$/, ''));
-}
 
 function ghApiProblem(args) {
   let method;
@@ -182,23 +174,12 @@ function managerScript(program, args) {
   return null;
 }
 
-// Finds a guarded program run through a package runner: `npx wrangler deploy`,
-// `npm exec wrangler -- deploy`, `pnpm wrangler deploy`, `npx @anthropic-ai/claude-code`.
-function viaRunner(program, args) {
-  const names = new Set(['wrangler', 'cf', 'claude', 'gh']);
-  const isRunner = PACKAGE_RUNNERS.has(program);
-  let from = 0;
-  if (!isRunner) {
-    const verbAt = args.findIndex((arg) => !arg.startsWith('-'));
-    if (verbAt < 0) return null;
-    const verb = args[verbAt];
-    if (['exec', 'x', 'dlx'].includes(verb)) from = verbAt + 1;
-    else if (program !== 'npm' && names.has(packageName(verb))) from = verbAt;
-    else return null;
-  }
-  const at = args.findIndex((arg, i) => i >= from && !arg.startsWith('-') && names.has(packageName(arg)));
+// `node --run <script>` runs a script of package.json too.
+function nodeScript(args) {
+  const at = args.findIndex((arg) => /^--run(=|$)/.test(arg));
   if (at < 0) return null;
-  return { name: packageName(args[at]), args: args.slice(at + 1).filter((arg) => arg !== '--') };
+  const [script, ...rest] = [args[at].split('=')[1], ...args.slice(at + 1)].filter((arg) => arg !== undefined && arg !== '--');
+  return { script, rest };
 }
 
 function checkNamed(name, args, active) {
@@ -218,15 +199,8 @@ export function checkProgram(program, args, active) {
     const denial = checkHttp(program, args);
     if (denial) return denial;
   }
-  if (PACKAGE_RUNNERS.has(program) || PACKAGE_MANAGERS.has(program)) {
-    const found = viaRunner(program, args);
-    if (found) {
-      const denial = checkNamed(found.name, found.args, active);
-      if (denial) return denial;
-    }
-  }
-  if (active.has('G5') && PACKAGE_MANAGERS.has(program)) {
-    const run = managerScript(program, args);
+  if (active.has('G5') && (PACKAGE_MANAGERS.has(program) || program === 'node')) {
+    const run = program === 'node' ? nodeScript(args) : managerScript(program, args);
     if (run?.script !== undefined) {
       if (/^deploy/i.test(run.script)) return deny('G5', `"${program} run ${run.script}" deploys: deploys never come from a session`);
       if (run.script === 'lab' && run.rest[0] === 'deploy') return deny('G5', '`lab deploy` runs only in a plain PowerShell window with every session closed');

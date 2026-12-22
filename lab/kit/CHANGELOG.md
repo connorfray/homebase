@@ -1,5 +1,37 @@
 # Lab kit changelog
 
+## 0.1.5
+
+- Counting the tests takes seconds. The ratchet asks Vitest for a list of the tests, on the
+  base and on the change, and Vitest 4.1 runs every test file to make one. In the pilot app
+  that took as long as two more test runs and hit a fixed limit of 10 minutes, which failed
+  a good change. The lab now has Vitest read the files instead (`--static-parse`): 20
+  seconds for both lists of the pilot app's 9,866 tests. The count keeps to
+  `checkTimeoutMinutes` too. What such a list does not show: a row taken out of a
+  `test.each` table goes unnoticed, and a test made conditional (`test.skipIf`) counts as
+  one test fewer.
+- `diff-guard ok deleted-test` and `diff-guard ok skip` cover the count as well. They let
+  the removal through, but the count went on failing for the same tests, so a removal that
+  Connor allowed could not pass, and would have failed main's own run after the merge. That
+  run now only reports the count, as it does for diff-guard.
+- The guard judges a command inside another one as if it stood alone. It saw a push behind
+  `timeout`, but not `npx cross-env CI=1 npm run deploy`, `timeout 5 rm -rf .lab`, `find
+  .lab -delete`, `npx rimraf .lab`, a command line given as text (`npx concurrently "git
+  push origin main"`), one that `echo` or a here-document feeds to a shell, or a script fed
+  to node or python. `npm exec wrangler deploy --dry-run` was allowed as a dry run, though
+  npm keeps the option for itself there and the deploy is real.
+- The guard no longer refuses a command for a word that is not one: `grep -rn git src`, `rg
+  claude docs`, `which claude`, `mkdir -p src/claude`, `npx vitest run claude`, `node
+  src/claude/client.mjs`. Over 5,750 commands from real sessions, it refuses 6 more than
+  0.1.4 did, each rightly, and 24 fewer.
+- What the guard still cannot see, and the checks on the PR are for: what an npm script or a
+  script file does, a path held in a variable, and what `xargs` reads.
+- Every lab app shows in Connor's session widget. The merged settings bring the hooks of
+  code-widget, which report a session to his own relay, in the background, and only in a
+  cloud session whose environment sets the widget's two variables. An app that has them
+  already does not get them twice. `lab.mjs release` asks for a renewed block, and
+  uninstalling the kit takes the hooks out and says so.
+
 ## 0.1.4
 
 - The reviewer runs on Opus 5.6 (`claude-opus-5-6`, still at effort high), at Opus 5.5's

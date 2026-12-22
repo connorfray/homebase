@@ -3,7 +3,9 @@
 // is kept. Each function is pure and idempotent: merging twice gives the same text, which
 // lets the gate recompute what an install or update should have written.
 
-const LAB_HOOK = /\.lab\/hooks\//;
+// What the kit's hooks name: a script of the lab, or the variables of code-widget, Connor's
+// monitor of running sessions, whose hooks the kit brings along.
+const KIT_HOOK = /\.lab\/hooks\/|\bCODE_WIDGET_/;
 const BLOCK_OPEN = '<!-- lab-kit -->';
 const BLOCK_CLOSE = '<!-- /lab-kit -->';
 const LINES_OPEN = '# lab-kit: begin';
@@ -13,10 +15,10 @@ function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-// True for a hook group that runs a kit hook script.
-function isLabGroup(group) {
+// True for a hook group of the kit's.
+function isKitGroup(group) {
   return (group?.hooks ?? []).some((hook) =>
-    [hook?.command, ...(hook?.args ?? [])].some((part) => typeof part === 'string' && LAB_HOOK.test(part)),
+    [hook?.command, ...(hook?.args ?? [])].some((part) => typeof part === 'string' && KIT_HOOK.test(part)),
   );
 }
 
@@ -35,7 +37,7 @@ export function mergeSettings(existing, lab) {
 
   const hooks = { ...(isPlainObject(existing.hooks) ? existing.hooks : {}) };
   for (const event of new Set([...Object.keys(hooks), ...Object.keys(lab.hooks ?? {})])) {
-    const own = (Array.isArray(hooks[event]) ? hooks[event] : []).filter((group) => !isLabGroup(group));
+    const own = (Array.isArray(hooks[event]) ? hooks[event] : []).filter((group) => !isKitGroup(group));
     const groups = [...own, ...(lab.hooks?.[event] ?? [])];
     if (groups.length > 0) hooks[event] = groups;
     else delete hooks[event];
@@ -71,7 +73,7 @@ export function unmergeSettings(existing, lab) {
   }
   const hooks = {};
   for (const [event, groups] of Object.entries(existing.hooks ?? {})) {
-    const own = (Array.isArray(groups) ? groups : []).filter((group) => !isLabGroup(group));
+    const own = (Array.isArray(groups) ? groups : []).filter((group) => !isKitGroup(group));
     if (own.length > 0) hooks[event] = own;
   }
   if (Object.keys(hooks).length > 0) result.hooks = hooks;

@@ -158,15 +158,23 @@ function endOfGroup(text, start, dialect) {
   return text.length + 1;
 }
 
+// `out` is {commands, pipes}, as parseCommands() returns them.
 function scan(text, dialect, out) {
   const esc = escapeChar(dialect);
   let cur = '';
   let wordStart = true;
   let heredocs = [];
+  let pipe = { documents: [] };
   let i = 0;
-  const flush = () => {
+  const flush = (piped = false) => {
+    const command = cur.trim();
     // A call operator whose script block was reported on its own leaves nothing to run.
-    if (cur.trim() !== '' && !(dialect === 'powershell' && cur.trim() === '&')) out.push(cur.trim());
+    if (command !== '' && !(dialect === 'powershell' && command === '&')) {
+      out.commands.push(command);
+      out.pipes.push(pipe);
+      // A line that ends in `|` goes on in the next one.
+      if (!piped) pipe = { documents: [] };
+    }
     cur = '';
     wordStart = true;
   };
@@ -193,6 +201,7 @@ function scan(text, dialect, out) {
       if (close < 0) unterminated = true;
       const end = close < 0 ? text.length : close + 3;
       if (next === '"') substitutionsIn(text.slice(i + 2, end), dialect).forEach(nest);
+      pipe.documents.push(text.slice(i + 2, close < 0 ? text.length : close));
       cur += "'here-string'";
       wordStart = false;
       i = end;
@@ -237,8 +246,9 @@ function scan(text, dialect, out) {
       const calledBlock = c === '{' && dialect === 'powershell' && (before === '&' || before === '.');
       i = group(i);
       cur += before === '' || calledBlock ? '' : ` ${PLACEHOLDER} `;
+      wordStart = true; // so the body of `f(){ ls; }` is a group too
     } else if (doc) {
-      heredocs.push(doc);
+      heredocs.push({ ...doc, pipe });
       cur += ' ';
       i += doc.length;
     } else if (c === '\n') {
@@ -247,6 +257,7 @@ function scan(text, dialect, out) {
       if (heredocs.length > 0) {
         const { at, bodies } = heredocBodies(text, i, heredocs);
         heredocs.forEach((d, n) => {
+          d.pipe.documents.push(bodies[n]);
           // The body of an unquoted here-document still expands substitutions.
           if (!d.quoted) substitutionsIn(bodies[n], dialect).forEach(nest);
         });
@@ -265,7 +276,7 @@ function scan(text, dialect, out) {
         cur += c; // the call operator: the word after it is the program
         i += 1;
       } else {
-        flush();
+        flush(c === '|' && next !== '|');
         i += next === c || (c === '|' && next === '&') ? 2 : 1;
       }
     } else {
@@ -279,13 +290,15 @@ function scan(text, dialect, out) {
 }
 
 // Every simple command in a command line, nested ones included, and whether a quote,
-// bracket or here-document never closed.
+// bracket or here-document never closed. `pipes` holds the pipeline of each command, the
+// same object for commands joined by `|`: {documents}, the texts of its here-documents and
+// here-strings.
 export function parseCommands(text, dialect) {
   if (!DIALECTS.includes(dialect)) throw new Error(`unknown shell dialect: ${dialect}`);
-  const commands = [];
+  const out = { commands: [], pipes: [] };
   unterminated = false;
-  scan(String(text).replace(/\r\n/g, '\n'), dialect, commands);
-  return { commands, unbalanced: unterminated };
+  scan(String(text).replace(/\r\n/g, '\n'), dialect, out);
+  return { ...out, unbalanced: unterminated };
 }
 
 export function splitCommands(text, dialect) {

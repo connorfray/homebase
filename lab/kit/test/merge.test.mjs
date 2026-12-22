@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { mergeClaudeMd, mergeLines, mergeSettings } from '../files/.lab/lib/merge.mjs';
+import { mergeClaudeMd, mergeLines, mergeSettings, unmergeSettings } from '../files/.lab/lib/merge.mjs';
+import { isWidgetGroup } from './helpers.mjs';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const lab = JSON.parse(read('../merge/settings.lab.json'));
+// The hook groups that `keep` is true for, by event. An event with none is left out.
+const hooksWhere = (hooks, keep) =>
+  Object.fromEntries(Object.entries(hooks).map(([event, groups]) => [event, groups.filter(keep)]).filter(([, groups]) => groups.length > 0));
+const labHooks = hooksWhere(lab.hooks, (group) => !isWidgetGroup(group));
+const widgetHooks = hooksWhere(lab.hooks, isWidgetGroup);
 const block = read('../merge/CLAUDE.lab.md');
 const ignore = read('../merge/gitignore.lab');
 const attributes = read('../merge/gitattributes.lab');
@@ -14,7 +21,38 @@ const protocol = read('../../PROTOCOL.md');
 test('the kit settings are the ones PROTOCOL.md section 12 prints', () => {
   const start = protocol.indexOf('{"hooks": {');
   const end = protocol.indexOf('\n```', start);
-  assert.deepEqual(lab, JSON.parse(protocol.slice(start, end)));
+  assert.deepEqual({ ...lab, hooks: labHooks }, JSON.parse(protocol.slice(start, end)));
+});
+
+test('the session widget\'s hooks act only in a cloud session that is set up for it', (t) => {
+  const groups = Object.values(widgetHooks).flat();
+  assert.deepEqual([Object.keys(widgetHooks).length, groups.length], [12, 12]);
+  // For every tool, and in the background, so that no session waits for them.
+  for (const { matcher = '*' } of groups) assert.equal(matcher, '*');
+  const hooks = groups.flatMap((group) => group.hooks);
+  for (const hook of hooks) assert.deepEqual([hook.type, hook.async], ['command', true]);
+  const [command, ...others] = new Set(hooks.map((hook) => hook.command));
+  assert.deepEqual(others, []);
+  // The kit is public: the address and the token come from the cloud environment.
+  assert.doesNotMatch(command, /https?:|\.dev\b/);
+
+  // Claude Code runs them in Git Bash on Windows. `curl` here prints what it was asked.
+  const shell = process.platform === 'win32' ? 'C:\\Program Files\\Git\\bin\\sh.exe' : '/bin/sh';
+  if (!existsSync(shell)) return t.skip(`no ${shell} here`);
+  const run = (env) => {
+    const result = spawnSync(shell, ['-c', `curl() { printf '%s\\n' "$@"; return 7; }\n${command}`], {
+      env: { PATH: process.env.PATH, ...env },
+      input: '{"hook_event_name":"Stop"}',
+      encoding: 'utf8',
+    });
+    assert.deepEqual([result.status, result.stderr], [0, ''], 'it never fails, whatever curl does');
+    return result.stdout.split('\n');
+  };
+  const relay = { CODE_WIDGET_RELAY_URL: 'https://relay.invalid', CODE_WIDGET_HOOK_TOKEN: 'test-token' };
+  const cloud = { CLAUDE_CODE_REMOTE: 'true', CLAUDE_CODE_REMOTE_SESSION_ID: 'cse_test' };
+  for (const env of [{}, relay, cloud, { ...cloud, ...relay, CLAUDE_CODE_REMOTE: 'false' }]) assert.deepEqual(run(env), [''], JSON.stringify(env));
+  const sent = run({ ...cloud, ...relay });
+  for (const part of ['https://relay.invalid/v1/hooks', 'Authorization: Bearer test-token', 'X-Code-Widget-Session: cse_test', '@-']) assert.ok(sent.includes(part), part);
 });
 
 test('the CLAUDE.md block is the one PROTOCOL.md section 12 prints, and stays small', () => {
@@ -55,7 +93,7 @@ test('every Bash deny rule has a PowerShell twin of the same shape', () => {
 });
 
 test('the guard hook covers every guarded tool, blocks on failure and has a timeout', () => {
-  const pre = lab.hooks.PreToolUse;
+  const pre = labHooks.PreToolUse;
   const matchers = pre.map((group) => group.matcher).join('|');
   for (const tool of ['Bash', 'PowerShell', 'Monitor', 'Edit', 'Write', 'NotebookEdit', 'Agent', 'WebFetch', 'WebSearch', 'SubagentHandback', 'Read', 'Grep', 'Glob', '^mcp__']) {
     assert.ok(matchers.split('|').includes(tool), tool);
@@ -72,7 +110,7 @@ test('every hook script the settings name exists in the kit, or is on the short 
   // Hooks not built yet. This list only shrinks: a script that exists may not stay on it.
   const pending = [];
   const named = new Set();
-  for (const groups of Object.values(lab.hooks)) {
+  for (const groups of Object.values(labHooks)) {
     for (const group of groups) {
       for (const hook of group.hooks) {
         assert.equal(hook.command, 'node', 'hooks use the exec form: a command and its args');
@@ -117,7 +155,7 @@ test('mergeSettings keeps the project\'s own settings and adds the kit\'s', () =
   assert.equal(merged.includeGitInstructions, false);
   assert.deepEqual(merged.env, { MY_FLAG: '1', ...lab.env });
   // The project's hooks stay, and the kit's are added after them.
-  assert.deepEqual(merged.hooks.Notification, [ownHook]);
+  assert.deepEqual(merged.hooks.Notification, [ownHook, ...lab.hooks.Notification]);
   assert.deepEqual(merged.hooks.PreToolUse, [ownHook, ...lab.hooks.PreToolUse]);
   assert.deepEqual(merged.hooks.Stop, lab.hooks.Stop);
   // The input is not changed.
@@ -136,6 +174,18 @@ test('mergeSettings is idempotent, and an update replaces the old kit hooks', ()
   assert.equal('OldEvent' in updated.hooks, false);
   assert.throws(() => mergeSettings([], lab));
   assert.throws(() => mergeSettings({}, null));
+});
+
+test('a project that has the session widget\'s hooks already does not get them twice', () => {
+  const ownHook = { hooks: [{ type: 'command', command: 'node', args: ['x.mjs'] }] };
+  const byHand = { model: 'opus', hooks: { ...widgetHooks, Stop: [ownHook, ...widgetHooks.Stop] } };
+  const merged = mergeSettings(byHand, lab);
+  assert.deepEqual(merged.hooks, { ...lab.hooks, Stop: [ownHook, ...lab.hooks.Stop] });
+  // An older or newer block than the kit's is replaced as well.
+  const other = JSON.parse(JSON.stringify(byHand).replaceAll('-m 5', '-m 4'));
+  assert.deepEqual(mergeSettings(other, lab), merged);
+  // They go with the kit.
+  assert.deepEqual(unmergeSettings(merged, lab), { model: 'opus', hooks: { Stop: [ownHook] } });
 });
 
 test('mergeClaudeMd adds the block, replaces it on update and keeps the rest', () => {

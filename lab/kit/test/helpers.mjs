@@ -1,7 +1,7 @@
 // Shared test helpers.
 
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path, { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,6 +45,40 @@ export function makeRepo(t, { kit = false } = {}) {
   write('README.md', '# Test repo\n');
   commit('first commit');
   return { root, env, git, write, commit };
+}
+
+// True for a hook group of code-widget, Connor's monitor of running sessions. The kit's
+// settings hold its block next to the lab's own hooks.
+export const isWidgetGroup = (group) => JSON.stringify(group).includes('CODE_WIDGET_');
+
+// A stand-in for the project's own Vitest, where `npx vitest` finds it. Its tests are the
+// lines of tests.txt in the folder it runs in, and they all pass. It lists them as the real
+// one does: 5.0 and later read the files, 4.1 does when asked to, and any other listing runs
+// them, which fails in the base's checkout, as it does in the pilot app.
+const VITEST_CLI = `
+import { readFileSync, writeFileSync } from 'node:fs';
+import { basename } from 'node:path';
+const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+const [major, minor] = version.split('.').map(Number);
+const [verb, ...args] = process.argv.slice(2);
+const valueOf = (name) => args.find((arg) => arg.startsWith(name + '='))?.slice(name.length + 1);
+const names = readFileSync('tests.txt', 'utf8').split('\\n').filter(Boolean);
+if (verb === 'run') {
+  writeFileSync(valueOf('--outputFile.json'), JSON.stringify({ numTotalTests: names.length, numPassedTests: names.length, numFailedTests: 0, numPendingTests: 0, testResults: [] }));
+} else {
+  const asked = args.includes('--static-parse');
+  if (asked && (major < 4 || (major === 4 && minor < 1))) throw new Error('Unknown option \`--staticParse\`');
+  if (!asked && major < 5 && basename(process.cwd()) === 'ratchet-base') throw new Error('Denied ID');
+  writeFileSync(valueOf('--json'), JSON.stringify(names.map((name) => ({ name, file: 'src/a.test.ts' }))));
+}
+`;
+export function fakeVitest(repo, version) {
+  repo.write('.git/info/exclude', 'node_modules/\n');
+  repo.write('node_modules/vitest/package.json', JSON.stringify({ name: 'vitest', version }));
+  repo.write('node_modules/vitest/cli.mjs', VITEST_CLI);
+  repo.write('node_modules/.bin/vitest.cmd', '@node "%~dp0\\..\\vitest\\cli.mjs" %*\r\n');
+  repo.write('node_modules/.bin/vitest', '#!/bin/sh\nexec node "$(dirname "$0")/../vitest/cli.mjs" "$@"\n');
+  chmodSync(path.join(repo.root, 'node_modules', '.bin', 'vitest'), 0o755);
 }
 
 // A path resolver for guard tests that touches no disk: a POSIX repo at /repo, the

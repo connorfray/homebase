@@ -5,6 +5,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 export const LIMIT_MS = 20 * 60 * 1000;
+// What to do about a command of the project's that ran into its limit.
+export const RAISE_LIMIT = '`checkTimeoutMinutes` in .lab/project.json raises it, up to 60';
 // limited.mjs keeps to the limit. This much later it is ended too, should it hang.
 const SPARE_MS = 60 * 1000;
 const LIMITED = fileURLToPath(new URL('./limited.mjs', import.meta.url));

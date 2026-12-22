@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { buildRelease, installProblems, KIT, kitVersion, listTree, proposeCommands, runInstall, writeKit } from '../bin/installer.mjs';
+import { buildRelease, installProblems, KIT, kitVersion, listTree, proposeCommands, runInstall, widgetHooksDiffer, writeKit } from '../bin/installer.mjs';
 import { checkKitReceipt } from '../files/.lab/lib/gate-run.mjs';
 import { MERGE_TARGETS } from '../files/.lab/lib/merge.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
@@ -67,6 +67,20 @@ test('a committed release.json is never stale', () => {
   // later change to a kit file without a new release fails here.
   const file = path.join(KIT, 'release.json');
   if (existsSync(file)) assert.deepEqual(readJson(file), buildRelease());
+});
+
+test('a release asks for the session widget\'s hooks as homebase has them', (t) => {
+  const homebase = makeRepo(t);
+  assert.equal(widgetHooksDiffer(homebase.root), false, 'homebase does not carry them');
+  const own = { hooks: [{ type: 'command', command: 'node', args: ['x.mjs'] }] };
+  const settings = { model: 'opus', hooks: { ...lab.hooks, Stop: [own, ...lab.hooks.Stop] } };
+  homebase.write('.claude/settings.json', JSON.stringify(settings));
+  assert.equal(widgetHooksDiffer(homebase.root), false, 'the same block, beside other hooks');
+  homebase.write('.claude/settings.json', JSON.stringify(settings).replaceAll('/v1/hooks', '/v2/hooks'));
+  assert.equal(widgetHooksDiffer(homebase.root), true, 'a renewed block');
+  const { Interrupt: _i, ...fewer } = settings.hooks;
+  homebase.write('.claude/settings.json', JSON.stringify({ hooks: fewer }));
+  assert.equal(widgetHooksDiffer(homebase.root), true, 'an event less');
 });
 
 test('proposeCommands maps what the project has, and tests straight to their runners', () => {

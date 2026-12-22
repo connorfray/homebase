@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { countPlaywrightList, countVitestList, ratchetProblems, runRatchet } from '../files/.lab/lib/ratchet.mjs';
+import { RAISE_LIMIT } from '../files/.lab/lib/run.mjs';
 import { makeRepo } from './helpers.mjs';
 
 // The shapes below are cut from real output of Vitest 5.1.2 and Playwright 1.66.1.
@@ -38,22 +39,25 @@ test('a Playwright list counts each test per project, nested suites too, and its
 
 test('the ratchet: fewer tests, more skips, or nothing to run', () => {
   const base = { unit: { tests: 10, skipped: 0 }, e2e: { tests: 4, skipped: 1 } };
+  const texts = (...counts) => ratchetProblems(...counts).map((problem) => problem.text);
   assert.deepEqual(ratchetProblems(base, base), []);
-  assert.deepEqual(ratchetProblems(base, { unit: { tests: 12, skipped: 0 }, e2e: { tests: 4, skipped: 0 } }), [], 'more tests and fewer skips pass');
-  assert.deepEqual(ratchetProblems(base, { unit: { tests: 9, skipped: 0 }, e2e: { tests: 4, skipped: 1 } }), ['unit: 9 tests, down from 10 on the base']);
-  assert.deepEqual(ratchetProblems(base, { unit: { tests: 10, skipped: 0 }, e2e: { tests: 5, skipped: 2 } }), ['e2e: 2 skipped tests, up from 1 on the base']);
-  assert.deepEqual(ratchetProblems(base, { unit: { tests: 10, skipped: 0 } }), ['e2e: 4 tests on the base, and none listed on this change']);
+  assert.deepEqual(texts(base, { unit: { tests: 12, skipped: 0 }, e2e: { tests: 4, skipped: 0 } }), [], 'more tests and fewer skips pass');
+  // The decision that lets each one through is the diff-guard's own.
+  assert.deepEqual(ratchetProblems(base, { unit: { tests: 9, skipped: 0 }, e2e: { tests: 4, skipped: 1 } }), [{ rule: 'deleted-test', text: 'unit: 9 tests, down from 10 on the base' }]);
+  assert.deepEqual(ratchetProblems(base, { unit: { tests: 10, skipped: 0 }, e2e: { tests: 5, skipped: 2 } }), [{ rule: 'skip', text: 'e2e: 2 skipped tests, up from 1 on the base' }]);
+  // Nothing Connor types makes up for tests that could not be counted, or for none at all.
+  assert.deepEqual(ratchetProblems(base, { unit: { tests: 10, skipped: 0 } }), [{ rule: null, text: 'e2e: 4 tests on the base, and none listed on this change' }]);
   // A kind of test that is new on the change has nothing to fall below.
   assert.deepEqual(ratchetProblems({}, { unit: { tests: 1, skipped: 0 } }), []);
-  assert.deepEqual(ratchetProblems({}, { unit: { tests: 0, skipped: 0 } }), ['no tests would run on this change']);
-  assert.deepEqual(ratchetProblems({}, { e2e: { tests: 2, skipped: 2 } }), ['no tests would run on this change'], 'all skipped is nothing to run');
+  assert.deepEqual(ratchetProblems({}, { unit: { tests: 0, skipped: 0 } }), [{ rule: null, text: 'no tests would run on this change' }]);
+  assert.deepEqual(texts({}, { e2e: { tests: 2, skipped: 2 } }), ['no tests would run on this change'], 'all skipped is nothing to run');
 });
 
 // A stand-in for the runners: it "lists" the tests named in tests.txt of the folder it
 // runs in, so the base worktree and the head give different lists.
 function fakeRunner(calls) {
-  return (command, { cwd, env }) => {
-    calls.push({ command, dir: path.basename(cwd) });
+  return (command, { cwd, env, limitMs }) => {
+    calls.push({ command, dir: path.basename(cwd), limitMs });
     const names = existsSync(path.join(cwd, 'tests.txt')) ? readFileSync(path.join(cwd, 'tests.txt'), 'utf8').split('\n').filter(Boolean) : null;
     if (names === null) return { status: 1 };
     const vitest = /--json="([^"]+)"/.exec(command);
@@ -63,9 +67,11 @@ function fakeRunner(calls) {
   };
 }
 
-function change(t, baseTests, headTests) {
+//   vitest  the version of Vitest that is installed, if any
+function change(t, baseTests, headTests, { vitest } = {}) {
   const repo = makeRepo(t);
-  repo.write('.gitignore', '.lab/tmp/\n');
+  repo.write('.gitignore', '.lab/tmp/\nnode_modules/\n');
+  if (vitest !== undefined) repo.write('node_modules/vitest/package.json', JSON.stringify({ name: 'vitest', version: vitest }));
   if (baseTests !== null) repo.write('tests.txt', baseTests.join('\n'));
   const base = repo.commit('base');
   repo.git('switch', '-q', '-c', 'lab/x');
@@ -73,7 +79,7 @@ function change(t, baseTests, headTests) {
   repo.write('src/x.ts', 'export const x = 1;\n');
   repo.commit('change');
   const calls = [];
-  const run = (commands = { unit: 'npx vitest run' }) => runRatchet({ root: repo.root, base, commands, exec: fakeRunner(calls) });
+  const run = (commands = { unit: 'npx vitest run' }, options = {}) => runRatchet({ root: repo.root, base, commands, exec: fakeRunner(calls), ...options });
   return { repo, run, calls };
 }
 
@@ -89,13 +95,42 @@ test('runRatchet lists the head and the base, in a worktree it removes again', (
   assert.equal(repo.git('status', '--porcelain'), '');
 });
 
-test('runRatchet fails a change that deletes a test or skips one', (t) => {
-  const fewer = change(t, ['a', 'b', 'c'], ['a', 'b']).run();
-  assert.deepEqual([fewer.ok, fewer.lines], [false, ['- ratchet: FAIL (unit: 2 tests, down from 3 on the base)']]);
-  const skipped = change(t, ['a', 'b'], ['a', 'skip b']).run({ e2e: 'npx playwright test' });
-  assert.deepEqual([skipped.ok, skipped.lines], [false, ['- ratchet: FAIL (e2e: 1 skipped tests, up from 0 on the base)']]);
-  const fine = change(t, ['a', 'skip b'], ['a', 'skip b', 'c']).run({ e2e: 'npx playwright test' });
-  assert.deepEqual([fine.ok, fine.lines], [true, ['- ratchet: pass (e2e 3 (1 skipped))']]);
+test('Vitest 4.1 is told to read the test files, as Vitest 5 does by itself, and older ones cannot', (t) => {
+  // Both sides are listed by the one Vitest that is installed, so they are counted alike.
+  const listed = (vitest) => {
+    const { run, calls } = change(t, ['a'], ['a'], { vitest });
+    assert.equal(run().ok, true);
+    return calls.map((call) => call.command.includes(' --static-parse'));
+  };
+  for (const version of ['4.1.0', '4.1.11', '4.12.3']) assert.deepEqual(listed(version), [true, true], version);
+  for (const version of ['3.2.7', '4.0.18', '5.0.0', '5.1.2', '14.1.0', undefined]) assert.deepEqual(listed(version), [false, false], String(version));
+});
+
+test('runRatchet fails a change that deletes a test or skips one, until Connor allows it', (t) => {
+  const fewer = change(t, ['a', 'b', 'c'], ['a', 'b']);
+  const fall = fewer.run();
+  assert.deepEqual([fall.ok, fall.open, fall.lines], [false, ['deleted-test'], ["- ratchet: FAIL (unit: 2 tests, down from 3 on the base; deleted-test needs Connor's decision)"]]);
+  const allowed = fewer.run(undefined, { decided: ['deleted-test'] });
+  assert.deepEqual([allowed.ok, allowed.open, allowed.lines], [true, [], ['- ratchet: pass (unit 2)', '  Connor allowed deleted-test: unit: 2 tests, down from 3 on the base']]);
+
+  const e2e = { e2e: 'npx playwright test' };
+  const skipped = change(t, ['a', 'b'], ['a', 'skip b']);
+  const skip = skipped.run(e2e, { decided: ['deleted-test'] });
+  assert.deepEqual([skip.ok, skip.open, skip.lines], [false, ['skip'], ["- ratchet: FAIL (e2e: 1 skipped tests, up from 0 on the base; skip needs Connor's decision)"]], 'another decision does not cover it');
+  assert.equal(skipped.run(e2e, { decided: ['skip'] }).ok, true);
+
+  const fine = change(t, ['a', 'skip b'], ['a', 'skip b', 'c']).run(e2e);
+  assert.deepEqual([fine.ok, fine.open, fine.lines], [true, [], ['- ratchet: pass (e2e 3 (1 skipped))']]);
+});
+
+test('after a merge a fall is named and does not fail: it was decided on the PR', (t) => {
+  const { repo, run } = change(t, ['a', 'b', 'c'], ['a', 'b']);
+  const merged = run(undefined, { reportOnly: true });
+  assert.deepEqual([merged.ok, merged.open, merged.lines], [true, [], ['- ratchet: pass (unit 2)', '  Not judged after a merge (decided on the PR): unit: 2 tests, down from 3 on the base']]);
+  // Tests that cannot be listed fail there too: nobody decided that.
+  repo.git('rm', '-q', 'tests.txt');
+  repo.commit('no list');
+  assert.equal(run(undefined, { reportOnly: true, decided: ['deleted-test'] }).ok, false);
 });
 
 test('runRatchet: an unlistable head fails; an unlistable base is said, not failed; unmapped is said', (t) => {
@@ -106,14 +141,19 @@ test('runRatchet: an unlistable head fails; an unlistable base is said, not fail
   assert.equal(head.ok, false);
   assert.match(head.lines[0], /^- ratchet: FAIL \(unit: the tests could not be listed \(the runner left no list\)/);
 
-  // A listing the lab stopped says so: it is no fault of the project's.
-  const stopped = "the lab's 10-minute time limit stopped it";
-  const slow = runRatchet({ root: repo.root, base: 'main', commands: { unit: 'npx vitest run' }, exec: () => ({ exit: 1, stopped }) });
-  assert.deepEqual([slow.ok, slow.lines[0].startsWith(`- ratchet: FAIL (unit: the tests could not be listed (${stopped})`)], [false, true], slow.lines[0]);
+  // A listing the lab stopped says so, and what to do: it is no fault of the project's.
+  const stopped = "the lab's 45-minute time limit stopped it";
+  const slow = run(undefined, { exec: () => ({ exit: 1, stopped }) });
+  assert.deepEqual([slow.ok, slow.open, slow.lines[0].startsWith(`- ratchet: FAIL (unit: the tests could not be listed (${stopped}; ${RAISE_LIMIT})`)], [false, [], true], slow.lines[0]);
 
   const noBase = change(t, null, ['a']).run();
   assert.equal(noBase.ok, true);
   assert.deepEqual(noBase.lines, ['- ratchet: pass (unit 1)', "  The base's tests could not be listed, so the count was not compared: unit: the tests could not be listed (the runner left no list)"]);
+
+  // Each listing may take as long as any other command of the project.
+  const timed = change(t, ['a'], ['a']);
+  timed.run(undefined, { limitMs: 45 * 60_000 });
+  assert.deepEqual(timed.calls.map((call) => call.limitMs), [45 * 60_000, 45 * 60_000]);
 
   const other = change(t, ['a'], ['a']);
   const unmapped = other.run({ unit: 'npm test', e2e: 'npm run e2e' });

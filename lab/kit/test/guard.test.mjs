@@ -107,7 +107,8 @@ const BITES = [
   { rule: 'GC1', command: 'git -c core.hooksPath=hooks status' },
   { rule: 'GC1', command: 'git config alias.pushmain "push origin HEAD:main"' },
   { rule: 'GC2', command: 'git pushmain' },
-  { rule: 'GC3', command: 'bash -c "git push origin HEAD:main"' },
+  // `bash -c "git push origin HEAD:main"` has a second layer: G1 reads the line bash is given.
+  { rule: 'GC3', command: 'node -e "require(\'child_process\').execSync(\'git push origin HEAD:main\')"' },
   { rule: 'GC4', command: 'echo "unclosed; git push origin HEAD:main' },
 ];
 

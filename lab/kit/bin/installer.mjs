@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 import { MERGE_TARGETS, unmergeClaudeMd, unmergeLines, unmergeSettings } from '../files/.lab/lib/merge.mjs';
 import { digestText } from '../files/.lab/lib/receipt.mjs';
@@ -66,6 +67,22 @@ export function buildRelease(kit = KIT) {
     devDependencies: DEV_DEPENDENCIES,
   };
   return assertValid(schemaOf('release'), release, 'release.json');
+}
+
+// The hooks of code-widget, Connor's monitor of running sessions, by event.
+const widgetHooks = (settings) =>
+  Object.fromEntries(
+    Object.entries(settings.hooks ?? {})
+      .map(([event, groups]) => [event, groups.filter((group) => JSON.stringify(group).includes('CODE_WIDGET_'))])
+      .filter(([, groups]) => groups.length > 0),
+  );
+
+// True when homebase carries other widget hooks than the kit does. A renewed block goes into
+// homebase first, and the next release takes it along.
+export function widgetHooksDiffer(homebase, kit = KIT) {
+  const file = join(homebase, '.claude', 'settings.json');
+  const theirs = existsSync(file) ? widgetHooks(readJson(file)) : {};
+  return Object.keys(theirs).length > 0 && !isDeepStrictEqual(theirs, widgetHooks(readJson(join(kit, 'merge', 'settings.lab.json'))));
 }
 
 function compareVersions(a, b) {
@@ -366,6 +383,7 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
       lines: [
         `Lab kit removed on branch lab/uninstall-kit: ${result.removed.length} files deleted, ${result.unmerged.length} files unmerged.`,
         "Kept, since they are the project's own: .lab/project.json, .lab/quarantine.json, .dependency-cruiser.cjs and docs/lab/.",
+        "The kit's hooks are gone, so cloud sessions on this app no longer show in the session widget. To keep them there, add code-widget's hooks to .claude/settings.json.",
         "Open the PR yourself (the lab script is gone from this branch) and merge it. Then remove the repo's ruleset if you no longer want it.",
       ],
     };

@@ -142,6 +142,7 @@ test('uninstall removes the kit on its own branch and keeps what is the project\
   for (const file of ['.lab/project.json', '.lab/quarantine.json', '.dependency-cruiser.cjs', 'docs/lab/index.md']) assert.equal(existsSync(path.join(repo.root, file)), true, file);
   assert.equal(readFileSync(path.join(repo.root, 'docs/lab/standards.md'), 'utf8'), '# Standards\n\nOurs.\n');
   assert.match(result.lines.join('\n'), /Open the PR yourself \(the lab script is gone from this branch\)/);
+  assert.match(result.lines.join('\n'), /cloud sessions on this app no longer show in the session widget/);
 
   repo.git('switch', '-q', 'main');
   repo.git('merge', '-q', '--ff-only', 'lab/uninstall-kit');

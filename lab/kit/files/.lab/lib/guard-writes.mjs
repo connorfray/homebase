@@ -8,6 +8,7 @@
 // its source included.
 
 import { classifyPath, denyGateFile, isUnder, placesOf } from './guard-files.mjs';
+import { INTERPRETERS, SHELLS } from './guard-runners.mjs';
 import { deny, denyUntil, isOption, strictest } from './guard-util.mjs';
 
 // Programs whose arguments are files they create, change, move or delete.
@@ -15,6 +16,8 @@ const WRITERS = new Set([
   // POSIX
   'cp', 'mv', 'rm', 'rmdir', 'mkdir', 'touch', 'tee', 'truncate', 'chmod', 'chown', 'install',
   'rsync', 'dd', 'patch', 'unlink', 'shred',
+  // npm packages that delete
+  'rimraf', 'del-cli',
   // PowerShell cmdlets and their aliases, and cmd.exe commands
   'set-content', 'add-content', 'clear-content', 'out-file', 'tee-object', 'copy-item',
   'move-item', 'remove-item', 'rename-item', 'new-item', 'set-item', 'set-itemproperty',
@@ -40,7 +43,7 @@ const URL_ARG = /^[a-z][a-z0-9+.-]*:\/\//i;
 // Editors that write only with an in-place flag.
 const IN_PLACE = { sed: /^(-[a-zA-Z]*i|--in-place)/, perl: /^-[a-zA-Z]*i/, awk: /^-i$/, gawk: /^-i$/, ruby: /^-[a-zA-Z]*i/ };
 const LINKERS = new Set(['ln', 'mklink']);
-const RUNTIMES = new Set(['node', 'bun', 'deno', 'bash', 'sh', 'zsh', 'powershell', 'pwsh', 'python', 'python3']);
+const RUNTIMES = new Set([...INTERPRETERS, ...Object.keys(SHELLS)]);
 const GIT_PATH_WRITERS = new Set(['checkout', 'restore', 'mv', 'rm']);
 
 const SPECIAL = /[*?$%[`]/;
@@ -292,6 +295,18 @@ function downloadTargets(program, args) {
 
 const looksLikeCode = (arg) => /[\s;(){}'"=]/.test(arg);
 
+const HOOKS_BY_HAND = 'lab hooks are run by Claude Code, never by hand';
+
+// True when a word names a script in .lab/hooks/.
+function isHook(word, folders, context) {
+  if (SPECIAL.test(word)) return /\.lab[/\\]+hooks[/\\]/i.test(word);
+  try {
+    return resolutions(word, folders, context).flatMap(placesOf).some((place) => isUnder(place.path, '.lab/hooks'));
+  } catch {
+    return false; // not a path
+  }
+}
+
 // command: {program, args, tokens, launcher, gitSpec} for one simple command, where tokens
 // are the words after any env prefix, `launcher` says the program runs text as code, and
 // `gitSpec` holds the folders a git command names ({dirs, workTree}).
@@ -343,21 +358,7 @@ export function checkWrites(command, active, context) {
   // A hook run by hand could record a reply or a review that never happened.
   if (active.has('G8')) {
     const candidates = RUNTIMES.has(program) ? [tokens[0], ...plainArgs(args)] : [tokens[0]];
-    for (const candidate of candidates) {
-      if (SPECIAL.test(candidate)) {
-        if (/\.lab[/\\]+hooks[/\\]/i.test(candidate)) return deny('G8', 'lab hooks are run by Claude Code, never by hand');
-        continue;
-      }
-      let resolved = [];
-      try {
-        resolved = resolutions(candidate, folders, context);
-      } catch {
-        // not a path
-      }
-      if (resolved.flatMap(placesOf).some((place) => isUnder(place.path, '.lab/hooks'))) {
-        return deny('G8', 'lab hooks are run by Claude Code, never by hand');
-      }
-    }
+    if (candidates.some((candidate) => isHook(candidate, folders, context))) return deny('G8', HOOKS_BY_HAND);
   }
 
   // Inline code: the guard cannot read it, so naming a protected path is enough.
@@ -372,9 +373,34 @@ export function checkWrites(command, active, context) {
 
 function checkCode(text, active, context) {
   if (active.has('G8') && /\.lab[/\\]+hooks[/\\]/i.test(text)) {
-    return deny('G8', 'lab hooks are run by Claude Code, never by hand');
+    return deny('G8', HOOKS_BY_HAND);
   }
   return classifyMention(text, 'this inline code', active, context);
+}
+
+// Calls with which a script changes files.
+const WRITES_FILES = new RegExp(
+  [
+    String.raw`(?<!std(?:out|err)\.)\bwrite\w*\s*\(|\bappendFile|\bcreateWriteStream|\.dump\s*\(|\bshutil\.`,
+    String.raw`\bopen\w*\s*\([^)]*['"](?:[wax][bt]?\+?|r[bt]?\+|\+?>{1,2})['"]`,
+    String.raw`\bos\.(?:remove|unlink|rename|replace|rmdir|truncate|chmod|link|symlink|mkdir|makedirs)\b`,
+    String.raw`\b(?:copyFile|unlink|rename|touch|mkdir|symlink|truncate|chmod)\w*\s*\(|\b(?:rm|cp)(?:Sync|dir|dirSync|tree)?\s*\(`,
+  ].join('|'),
+);
+// Code that loads a lab hook, which runs it.
+const LOADS_HOOK = /\b(?:import|from|require)\b\s*\(?\s*['"`][^'"`\n]*\.lab[/\\]+hooks[/\\]/i;
+
+// A script on an interpreter's input, as readScript() returns it. It counts as a write to
+// every path it names when it changes any file: which one, the guard cannot tell.
+export function checkScript(program, { code, words, starts }, active, context) {
+  const folders = shellFolders(context);
+  const denied = (word) => {
+    if (active.has('G8') && (LOADS_HOOK.test(code) || (starts && isHook(word, folders, context)))) return deny('G8', HOOKS_BY_HAND);
+    if (!WRITES_FILES.test(code)) return null;
+    // `{root}/.lab` in a Python f-string is as unreadable as `$ROOT/.lab`.
+    return word.includes('{') ? classifyMention(word, `this script for ${program}`, active, context) : classifyTarget(word, folders, active, context);
+  };
+  return strictest(words.map(denied));
 }
 
 // A PowerShell command line that calls .NET directly, such as

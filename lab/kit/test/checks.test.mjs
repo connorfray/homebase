@@ -10,7 +10,7 @@ import { KIT } from '../bin/installer.mjs';
 import { failedTests, readReport, runChecks } from '../files/.lab/lib/checks.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
 import { loadSchema, readState, updateState, writeState } from '../files/.lab/lib/state.mjs';
-import { makeRepo, STOP_AFTER_MS } from './helpers.mjs';
+import { fakeVitest, makeRepo, STOP_AFTER_MS } from './helpers.mjs';
 
 const SHA256 = 'b'.repeat(64);
 const ISO = '2026-12-19T17:31:36Z';
@@ -264,6 +264,33 @@ test('diff-guard items become a card, and Connor\'s `diff-guard ok` clears them'
   const again = lab('check');
   assert.equal(again.code, 0, again.out);
   assert.match(again.out, /- diff-guard: pass/);
+  assert.equal(state().phase, 'receipt');
+});
+
+test('a fall in the test count becomes the same card, and the same reply clears it', (t) => {
+  const { repo, lab, state } = change(t, { project: projectWith({ ...COMMANDS, unit: 'npx vitest run' }) });
+  fakeVitest(repo, '5.1.2');
+  repo.write('tests.txt', 'adds\nremoves\nclears\n');
+  const base = repo.commit('three tests');
+  updateState(repo.root, 'lab/x', (s) => {
+    s.base = base;
+    s.lane.effective = 'standard';
+  });
+  repo.write('tests.txt', 'adds\nremoves\n');
+  repo.commit('Drop a test');
+  const run = lab('check');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /- ratchet: FAIL \(unit: 2 tests, down from 3 on the base; deleted-test needs Connor's decision\)/);
+  assert.match(run.out, /NEEDS CONNOR: the change has diff-guard items only he can allow\./);
+  assert.match(run.out, /listed under diff-guard or ratchet/);
+  assert.deepEqual(state().pendingCard, { id: 'diff-guard', replies: ['diff-guard ok <rule>[,<rule>] <reason>', 'stop'] });
+  updateState(repo.root, 'lab/x', (s) => {
+    s.approvals.push({ kind: 'diff-guard ok', value: 'diff-guard ok deleted-test the button is gone', promptSha256: SHA256, at: ISO });
+    delete s.pendingCard;
+  });
+  const again = lab('check');
+  assert.equal(again.code, 0, again.out);
+  assert.match(again.out, /- ratchet: pass \(unit 2\)/);
   assert.equal(state().phase, 'receipt');
 });
 
