@@ -285,6 +285,8 @@ test('resolver: a path in another checkout of the same repository is found there
 
   // Git can also write the link between the two as a relative path.
   const linked = readFileSync(path.join(beside, '.git'), 'utf8').trim().slice('gitdir: '.length);
+  // On Windows git hides this file, and a hidden file cannot be written over.
+  rmSync(path.join(beside, '.git'));
   writeFileSync(path.join(beside, '.git'), `gitdir: ${path.relative(beside, linked)}\n`);
   assert.deepEqual(main('../repo-session/.github/x.yml'), at(null, { top: beside, path: '.github/x.yml' }));
 });

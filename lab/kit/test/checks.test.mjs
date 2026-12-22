@@ -10,7 +10,7 @@ import { KIT } from '../bin/installer.mjs';
 import { failedTests, readReport, runChecks } from '../files/.lab/lib/checks.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
 import { loadSchema, readState, updateState, writeState } from '../files/.lab/lib/state.mjs';
-import { makeRepo } from './helpers.mjs';
+import { makeRepo, STOP_AFTER_MS } from './helpers.mjs';
 
 const SHA256 = 'b'.repeat(64);
 const ISO = '2026-12-19T17:31:36Z';
@@ -163,22 +163,20 @@ test('zero tests, or no report, is a failure whatever the exit code says', (t) =
 
 test('a check the time limit stopped says so and how to raise it, and is not run again', (t) => {
   const { repo, state } = change(t);
-  const slow = "setTimeout(() => {}, 5000); console.log('slow: ' + process.argv[2]);\n";
+  const slow = "import { appendFileSync } from 'node:fs';\nappendFileSync('../runs.txt', process.argv[2] + ' ');\nconsole.log('slow: ' + process.argv[2]);\nsetTimeout(() => {}, 60_000);\n";
   repo.write('tools/slow.mjs', slow);
   repo.write('tools/slow-lint.mjs', slow);
   repo.commit('slow tools');
   const lanes = JSON.parse(readFileSync(path.join(KIT, 'files', '.lab', 'lanes.json'), 'utf8'));
   const project = projectWith({ typecheck: 'node tools/ok.mjs typecheck', lint: 'node tools/slow-lint.mjs eslint', unit: 'node tools/slow.mjs unit' });
-  const started = Date.now();
-  const run = runChecks({ root: repo.root, state: state(), lanes, project, limitMs: 700 });
-  assert.ok(Date.now() - started < 4500, 'each slow command was stopped, once');
-  const why = "the lab's 0.01-minute time limit stopped it; `checkTimeoutMinutes` in .lab/project.json raises it, up to 60";
-  const shown = run.lines.map((line) => line.replace(/0\.0\d+-minute/, '0.01-minute'));
+  const run = runChecks({ root: repo.root, state: state(), lanes, project, limitMs: STOP_AFTER_MS });
+  assert.equal(readFileSync(path.join(repo.root, '..', 'runs.txt'), 'utf8'), 'eslint unit ', 'each slow command ran once');
+  const why = `the lab's ${STOP_AFTER_MS / 60_000}-minute time limit stopped it; \`checkTimeoutMinutes\` in .lab/project.json raises it, up to 60`;
   assert.equal(run.ok, false);
-  assert.ok(shown.includes(`- lint: FAIL (${why})`), run.lines.join('\n'));
-  assert.ok(shown.includes(`- unit: FAIL (${why})`), run.lines.join('\n'));
+  assert.ok(run.lines.includes(`- lint: FAIL (${why})`), run.lines.join('\n'));
+  assert.ok(run.lines.includes(`- unit: FAIL (${why})`), run.lines.join('\n'));
   // What it had printed by then is still shown.
-  assert.ok(shown.includes('    slow: unit'), run.lines.join('\n'));
+  assert.ok(run.lines.includes('    slow: unit'), run.lines.join('\n'));
   for (const name of ['lint', 'unit']) {
     const check = run.checks.find((c) => c.name === name);
     assert.deepEqual([check.failKind, check.exit, check.flaky], ['timeout', 1, false], name);

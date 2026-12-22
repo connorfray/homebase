@@ -28,6 +28,9 @@
   `checkTimeoutMinutes`. It read as a fault of the project before ("the run left no test
   report", "the linter left no JSON to read"). Lint keeps to `checkTimeoutMinutes` now
   too, and an acceptance check cut off this way is INCONCLUSIVE, not NOT VERIFIED.
+- A command stopped at its time limit is stopped with everything it started. Only its
+  shell ended before: the test run inside it went on in the background, and on Windows it
+  kept its folder locked. `limited.mjs` now runs each command and keeps to the limit.
 - A check may print more than 1 MB. Node stops a command there unless told otherwise, so
   a loud test run or build failed for its output alone.
 

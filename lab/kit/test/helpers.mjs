@@ -70,6 +70,10 @@ export function fakeResolver({ root = '/repo', cwd = '/repo', home = '/home/u', 
   };
 }
 
+// A time limit for commands that are meant to be stopped by it. They have to be up and
+// running by then, on a slow Windows runner too.
+export const STOP_AFTER_MS = process.platform === 'win32' ? 12_000 : 3000;
+
 export const SHA256 = 'b'.repeat(64);
 export const ISO = '2026-12-19T17:31:36Z';
 // The state file of a lab change in progress on lab/x.
