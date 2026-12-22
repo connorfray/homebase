@@ -1,5 +1,16 @@
 # Lab kit changelog
 
+## 0.1.6
+
+- `lab-checks` compares a PR with main as it is now. It took the main the PR was opened on,
+  so every PR merged since counted as part of this one: in the pilot app a PR of two text
+  files failed for a workflow edit that another PR had made. Now it takes the main that
+  GitHub merged the PR into for the run. With an older kit, merging main into the PR's
+  branch gets around it.
+- A test that fails once and passes on the rerun is named. The output said only that the
+  check was flaky. Now the first three tests stand under it, each with why it failed, and
+  how many more there were.
+
 ## 0.1.5
 
 - Counting the tests takes seconds. The ratchet asks Vitest for a list of the tests, on the

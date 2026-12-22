@@ -329,7 +329,8 @@ function runMapped(root, name, mapped, tree, limitMs) {
   const first = runOnce(root, name, mapped, tree, limitMs);
   if (first.check.exit === 0 || !TEST_COMMANDS.has(name) || first.check.failKind !== 'assertion') return first;
   const second = runOnce(root, name, mapped, tree, limitMs);
-  if (second.check.exit === 0) return { check: { ...second.check, flaky: true }, tail: first.tail };
+  // The rerun has replaced the report that names the failed tests, so they go along.
+  if (second.check.exit === 0) return { check: { ...second.check, flaky: true }, tail: first.tail, failed: first.failed };
   return first;
 }
 
@@ -452,11 +453,12 @@ export function runChecks({ root, state, lanes, project, builtinsOnly = false, e
         continue;
       }
     }
-    const { check, tail, stopped } = runMapped(root, name, mapped, tree, limitMs);
+    const { check, tail, failed, stopped } = runMapped(root, name, mapped, tree, limitMs);
     checks.push(check);
     if (check.exit === 0) {
       const tests = TEST_COMMANDS.has(name) ? ` (${check.testsRun} tests, ${check.skipped} skipped)` : '';
       lines.push(`- ${name}: pass${check.flaky ? ', flaky: failed once and passed on a rerun' : ''}${tests}`);
+      if (check.flaky) lines.push(...tail.map((line) => `    ${line.slice(0, 160)}`), ...(failed > tail.length ? [`    and ${failed - tail.length} more`] : []));
     } else {
       const why = { 'zero-tests': 'no test ran', 'no-report': 'the run left no test report', assertion: 'a test failed', error: `exit ${check.exit}`, timeout: `${stopped}; ${RAISE_LIMIT}` }[check.failKind];
       lines.push(`- ${name}: FAIL (${why})`, ...tail.slice(-3).map((line) => `    ${line.slice(0, 160)}`));

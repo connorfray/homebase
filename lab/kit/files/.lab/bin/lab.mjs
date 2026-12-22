@@ -571,7 +571,8 @@ function selftest() {
   return results.every((r) => r.caught) ? 0 : 1;
 }
 
-// The commit a CI run compares with: the PR's base, or the commit before a push.
+// The commit a CI run compares with, as lab-checks.yml names it: the main that GitHub merged
+// the PR into for this run, or the commit before a push.
 function ciBase(root, flags) {
   const named = flags.base ?? process.env.LAB_BASE_SHA;
   if (named && !/^0+$/.test(named)) return resolveCommit(root, named);
