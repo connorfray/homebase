@@ -3,16 +3,15 @@
 //                 so a test that proves nothing is noticed before the fix is written
 //   lab baseline  today's lint failures on main are recorded, so only new ones fail
 
-import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 
 import { isAllowedRepro } from './findings.mjs';
+import { runCommand } from './run.mjs';
 import { assertValid } from './schema.mjs';
 import { loadSchema } from './state.mjs';
 
 const RED = 'red:';
-const TIMEOUT_MS = 20 * 60 * 1000;
 
 // `lab red <command>`: runs the named test on the current tree and records it only if it
 // fails on an assertion. A pass, a crash or a compile error proves nothing.
@@ -82,17 +81,6 @@ export function readBaseline(root) {
 // True for a lint command whose output the lab can count per file and rule.
 export const isEslint = (command) => /(^|\s)(npx\s+)?eslint(\s|$)/.test(command ?? '');
 
-// Runs ESLint with JSON output and returns its problems, or null when it left none to
-// read (a crash: the caller treats that as a failed run).
-export function runEslint(root, command) {
-  const result = spawnSync(`${command} --format json`, { cwd: root, shell: true, encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 });
-  try {
-    return lintEntries(result.stdout, root);
-  } catch {
-    return null;
-  }
-}
-
 // True for a Biome lint command: `npx biome lint|check|ci ...`.
 export const isBiome = (command) => /(^|\s)(npx\s+)?(@biomejs\/biome|biome)\s+(lint|check|ci)(\s|$)/.test(command ?? '');
 
@@ -123,26 +111,24 @@ export function biomeEntries(json, root) {
 // True for a lint command whose output the lab can count per file and rule.
 export const isCountable = (command) => isEslint(command) || isBiome(command);
 
-function runBiome(root, command) {
-  const result = spawnSync(`${command} --reporter=json`, { cwd: root, shell: true, encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 });
-  try {
-    return biomeEntries(result.stdout, root);
-  } catch {
-    return null;
-  }
-}
-
 // The kit's own files and agents' working copies are not the project's code. A linter
 // that does not leave them out must not fail the project for them, or a kit update could
 // not pass its own check.
 const NOT_THE_PROJECTS = /^\.(lab|claude\/worktrees)\//i;
 export const ofTheProject = (entries) => entries.filter((entry) => !NOT_THE_PROJECTS.test(entry.file));
 
-// Runs the mapped lint command with JSON output and returns the project's problems, or
-// null when it left none to read (a crash: the caller treats that as a failed run).
-export function runLint(root, command) {
-  const entries = isBiome(command) ? runBiome(root, command) : runEslint(root, command);
-  return entries === null ? null : ofTheProject(entries);
+// Runs the mapped lint command with JSON output: {entries, why, stopped}. `entries` holds
+// the project's problems. It is null when the run left none to read, which the caller
+// treats as a failed run: `why` says what happened, and `stopped` that it was the limit.
+export function runLint(root, command, limitMs) {
+  const [flag, read] = isBiome(command) ? ['--reporter=json', biomeEntries] : ['--format json', lintEntries];
+  const { stdout, stopped } = runCommand(`${command} ${flag}`, { cwd: root, limitMs });
+  if (stopped !== null) return { entries: null, why: stopped, stopped: true };
+  try {
+    return { entries: ofTheProject(read(stdout, root)), why: '', stopped: false };
+  } catch {
+    return { entries: null, why: 'the linter left no JSON to read', stopped: false };
+  }
 }
 
 // `lab baseline`: writes .lab/baseline.json from the lint problems on this commit.

@@ -7,9 +7,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { writeKit } from '../bin/installer.mjs';
+import { kitVersion, writeKit } from '../bin/installer.mjs';
 import { installManaged } from '../bin/managed.mjs';
 import { ALLOWED_SECRETS, canaryReport, doctorLines, githubChecks, HOOK_EVENTS, managedGuardState, runDoctor } from '../files/.lab/lib/doctor.mjs';
+import { MIN_CLAUDE_CODE } from '../files/.lab/lib/start.mjs';
 import { recordCanary } from '../files/.lab/lib/state.mjs';
 import { makeRepo } from './helpers.mjs';
 
@@ -40,14 +41,14 @@ test('the managed guard: not installed is fine; installed, its copy of the kit m
   const state = () => doctor().find((r) => r.name === 'managed guard');
   assert.deepEqual([state().status, state().detail], ['ok', 'not installed (it is the optional Stage 5d hardening)']);
   assert.equal(installManaged({ dir: managedDir, env: {}, platform: 'win32' }).ok, true);
-  assert.deepEqual([state().status, state().detail], ['ok', 'installed, and its copy of the kit is release 0.1.3']);
+  assert.deepEqual([state().status, state().detail], ['ok', `installed, and its copy of the kit is release ${kitVersion()}`]);
   // The project moved to a newer release, or someone edited the managed copy: the
   // managed guard would decide with other rules than the project's.
   writeFileSync(path.join(managedDir, 'lab', 'kit', 'rules.json'), '{"rules": [], "mcpReadOnly": []}');
   rmSync(path.join(managedDir, 'lab', 'kit', 'lib', 'guard.mjs'));
   const stale = state();
   assert.equal(stale.status, 'fail');
-  assert.match(stale.detail, /^its copy of the kit differs from release 0\.1\.3 in 2 files \(\.lab\/lib\/guard\.mjs, \.lab\/rules\.json\)/);
+  assert.ok(stale.detail.startsWith(`its copy of the kit differs from release ${kitVersion()} in 2 files (.lab/lib/guard.mjs, .lab/rules.json)`), stale.detail);
   assert.match(stale.fix, /install-managed$/);
   assert.deepEqual(failed(), ['managed guard']);
   // Running install-managed again brings it back.
@@ -68,7 +69,7 @@ test('a fresh install in a live session is all ok', (t) => {
   assert.deepEqual(results.filter((r) => r.status !== 'ok'), []);
   const lines = doctorLines(results);
   assert.equal(lines.at(-1), 'Doctor: all checks passed.');
-  assert.match(lines[0], /^ok {3}kit files: kit 0\.1\.3, \d+ files match the lock$/);
+  assert.match(lines[0], new RegExp(`^ok {3}kit files: kit ${kitVersion()}, \\d+ files match the lock$`));
   for (const name of ['actions pinned', 'project settings', 'local settings', 'skills', 'agent teams', 'code mode', 'fork mode', 'git', 'node', 'gitleaks', 'GitHub login']) {
     assert.ok(results.some((r) => r.name === name), name);
   }
@@ -138,15 +139,15 @@ test('canaries: every hook must have fired in this session, on a supported versi
   const report = (env = SESSION) => canaryReport({ root: repo.root, env });
   assert.deepEqual(report().map((r) => r.status), HOOK_EVENTS.map(() => 'fail'));
   assert.match(report()[0].detail, /has never fired here/);
-  for (const event of HOOK_EVENTS) recordCanary(repo.root, { event, cliVersion: '2.1.337', permissionMode: 'auto', sessionId: 's1', at: ISO });
+  for (const event of HOOK_EVENTS) recordCanary(repo.root, { event, cliVersion: MIN_CLAUDE_CODE, permissionMode: 'auto', sessionId: 's1', at: ISO });
   assert.deepEqual(report().map((r) => r.status), HOOK_EVENTS.map(() => 'ok'));
-  assert.match(report()[2].detail, /^fired 2026-12-19T17:31:36Z \(Claude Code 2\.1\.337, auto mode\)$/);
+  assert.equal(report()[2].detail, `fired ${ISO} (Claude Code ${MIN_CLAUDE_CODE}, auto mode)`);
   assert.equal(doctorLines(report()).at(-1), 'Doctor: all checks passed.');
   // Another session's canaries vouch for nothing.
   const other = report({ ...SESSION, CLAUDE_CODE_SESSION_ID: 's2' });
   assert.ok(other.every((r) => r.status === 'fail' && /in another session/.test(r.detail)));
   recordCanary(repo.root, { event: 'Stop', cliVersion: '2.1.300', permissionMode: 'auto', sessionId: 's1', at: ISO });
-  assert.match(report().find((r) => r.name === 'hook Stop').detail, /below 2\.1\.314/);
+  assert.ok(report().find((r) => r.name === 'hook Stop').detail.endsWith(`below ${MIN_CLAUDE_CODE}`));
   assert.ok(report({}).every((r) => r.status === 'unknown'));
 });
 
@@ -189,7 +190,7 @@ test('command line: doctor and doctor --canaries', (t) => {
     return { code: result.status, out: result.stdout };
   };
   const full = lab('doctor');
-  assert.match(full.out, /^ok {3}kit files: kit 0\.1\.3/);
+  assert.ok(full.out.startsWith(`ok   kit files: kit ${kitVersion()}`), full.out);
   assert.match(full.out, /ok {3}project settings: hooks, deny rules and switches are in place/);
   assert.match(full.out, /\nDoctor: /);
   // The test repo has no GitHub origin, so the GitHub checks say they cannot check.

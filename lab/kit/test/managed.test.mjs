@@ -166,3 +166,18 @@ test('the managed guard protects the main checkout from an agent in its own', (t
   assert.match(write(path.join(checkout, '.lab', 'rules.json'), checkout).err, /^lab managed guard G7: /);
   assert.equal(write(path.join(checkout, 'src', 'a.ts'), checkout).code, 0);
 });
+
+test('the managed guard protects another checkout of the repository too', (t) => {
+  const { install, guardPath } = managed(t);
+  install();
+  const repo = makeRepo(t);
+  writeKit({ project: repo.root, kitCommit: 'a'.repeat(40) });
+  repo.commit('install the kit');
+  const beside = path.join(path.dirname(repo.root), 'repo-session');
+  repo.git('worktree', 'add', '-q', beside, '-b', 'claude/session');
+  const write = (file) => runGuard(guardPath, repo, { tool_name: 'Write', tool_input: { file_path: file, content: 'x' } });
+  const denied = write(path.join(beside, '.github', 'workflows', 'ci.yml'));
+  assert.equal(denied.code, 2);
+  assert.match(denied.err, /^lab managed guard G7: .*in another checkout of this repository/);
+  assert.deepEqual(write(path.join(beside, 'src', 'a.ts')), { code: 0, err: '' });
+});

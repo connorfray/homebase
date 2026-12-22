@@ -115,6 +115,11 @@ test('advisories warn, a bad or missing signature blocks, and an audit that cann
   assert.deepEqual(runAudits({ root: repo.root, exec: exec('npm error code ENOTFOUND', '') }), {
     ran: true, warnings: ['`npm audit` gave no report: the advisories were not checked', '`npm audit signatures` gave no report: the signatures were not checked'], problems: [],
   });
+  const stopped = "the lab's 5-minute time limit stopped it";
+  assert.deepEqual(runAudits({ root: repo.root, exec: () => ({ exit: 1, stdout: '', stopped }) }).warnings, [
+    `\`npm audit\` gave no report (${stopped}): the advisories were not checked`,
+    `\`npm audit signatures\` gave no report (${stopped}): the signatures were not checked`,
+  ]);
 });
 
 test('lab check runs it on any change that touches a lockfile, and only then', (t) => {

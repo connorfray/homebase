@@ -6,7 +6,6 @@
 // report, never from an exit code or console text: a test command that leaves no report,
 // or whose report shows zero tests, fails.
 
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -20,6 +19,7 @@ import { computeLane, laneRank, maxLane } from './lanes.mjs';
 import { isMigration, migrationProblems } from './migrations.mjs';
 import { NOT_PROJECT_TESTS, runRatchet } from './ratchet.mjs';
 import { isCountable, newProblems, readBaseline, runLint } from './redbase.mjs';
+import { LIMIT_MS, runCommand } from './run.mjs';
 import { scanDiff } from './secrets.mjs';
 
 // The mapped commands each lane runs, in order, and which of them the lane needs.
@@ -32,10 +32,11 @@ const LANE_COMMANDS = {
 };
 const NEEDED = { docs: [], quick: ['typecheck', 'unit'], standard: ['typecheck', 'unit', 'build'], critical: ['typecheck', 'unit', 'build'] };
 const TEST_COMMANDS = new Set(['unit', 'e2e']);
-const TIMEOUT_MS = 20 * 60 * 1000;
 // How long one mapped command may run: 20 minutes, or `checkTimeoutMinutes` from the
 // project file for a project whose own test run takes longer.
-export const commandTimeoutMs = (project) => (Number.isInteger(project?.checkTimeoutMinutes) ? project.checkTimeoutMinutes * 60 * 1000 : TIMEOUT_MS);
+export const commandTimeoutMs = (project) => (Number.isInteger(project?.checkTimeoutMinutes) ? project.checkTimeoutMinutes * 60 * 1000 : LIMIT_MS);
+// What to do about a mapped command that ran into that limit.
+const RAISE_LIMIT = '`checkTimeoutMinutes` in .lab/project.json raises it, up to 60';
 
 // The Vitest config a reviewer's repro test runs with (findings.mjs names it on the
 // command line). It runs only the tests in lab-repro/, and with `globals` on, since a
@@ -57,7 +58,6 @@ export const BROWSER_INSTALL = 'npx playwright install --with-deps chromium';
 // True when the mapped end-to-end command is Playwright and the environment asks for the
 // install (lab-checks sets LAB_INSTALL_BROWSERS).
 export const needsBrowser = (mapped, env) => /^npx playwright test\b/.test(mapped ?? '') && env.LAB_INSTALL_BROWSERS === '1';
-const installBrowser = (root) => spawnSync(BROWSER_INSTALL, { cwd: root, shell: true, encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
 
 // Reads a Vitest or Playwright JSON report: {testsRun, skipped, failed, assertion}.
 // `assertion` is true when every failure is an assertion error. Null when unreadable.
@@ -114,15 +114,15 @@ function withReport(command, reportFile) {
   return { command, env };
 }
 
-function runOnce(root, name, mapped, tree, timeout = TIMEOUT_MS) {
+// Runs one command as the check `name`: {check, tail, failed, stopped}.
+function runOnce(root, name, mapped, tree, limitMs) {
   const tmp = join(root, '.lab', 'tmp');
   mkdirSync(tmp, { recursive: true });
   const reportFile = join(tmp, `report-${name}.json`);
   rmSync(reportFile, { force: true });
   const isTest = TEST_COMMANDS.has(name);
   const { command, env } = isTest ? withReport(mapped, reportFile) : { command: mapped, env: {} };
-  const result = spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
-  const exit = result.status ?? 1;
+  const { exit, stdout, stderr, stopped } = runCommand(command, { cwd: root, env, limitMs });
   const check = { name, cmd: mapped, failKind: exit === 0 ? 'none' : 'error', exit, testsRun: 0, skipped: 0, tree, flaky: false };
   // The failed tests the report counts, or null without a report. Not part of `check`,
   // which is stored as it is.
@@ -144,11 +144,12 @@ function runOnce(root, name, mapped, tree, timeout = TIMEOUT_MS) {
       }
     }
   }
+  if (stopped !== null) check.failKind = 'timeout';
   // What to show under a failed check: the failed tests by name when the report has
   // them, since the end of a runner's own output is mostly decoration.
   const named = isTest && check.exit !== 0 && existsSync(reportFile) ? failedTests(reportFile) : [];
-  const tail = named.length > 0 ? named.slice(0, 3) : `${result.stdout ?? ''}${result.stderr ?? ''}`.trimEnd().split('\n').slice(-6);
-  return { check, tail, failed };
+  const tail = named.length > 0 ? named.slice(0, 3) : `${stdout}${stderr}`.trimEnd().split('\n').slice(-6);
+  return { check, tail, failed, stopped };
 }
 
 // The failed tests of a Vitest or Playwright JSON report, one line each: the test's name
@@ -194,12 +195,12 @@ export function runRepro(root, repro, finding) {
     writeFileSync(join(root, REPRO_CONFIG_PATH), REPRO_CONFIG);
   }
   if (repro.command === 'npx tsc -b') {
-    const result = spawnSync(repro.command, { cwd: root, shell: true, encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
-    const cited = `${result.stdout ?? ''}${result.stderr ?? ''}`.split('\n').some((line) => {
+    const { exit, stdout, stderr } = runCommand(repro.command, { cwd: root });
+    const cited = `${stdout}${stderr}`.split('\n').some((line) => {
       const m = /^(.+?)\((\d+),\d+\): error /.exec(line.trim());
       return m && m[1].replace(/\\/g, '/').endsWith(finding.file) && Number(m[2]) >= finding.line_start && Number(m[2]) <= finding.line_end;
     });
-    return { exit: result.status ?? 1, assertion: cited };
+    return { exit, assertion: cited };
   }
   // A repro the builder wrote must also run a line the finding cites: a test can fail an
   // assertion about something else entirely. Coverage is measured for the cited file.
@@ -297,10 +298,10 @@ export function coversLines(json, file, start, end, root) {
 
 // Runs one mapped command. A failed test command reruns once on the same tree: a pass
 // then marks it flaky, which is reported and does not block (section 5, "Flaky rerun").
-function runMapped(root, name, mapped, tree, timeout) {
-  const first = runOnce(root, name, mapped, tree, timeout);
+function runMapped(root, name, mapped, tree, limitMs) {
+  const first = runOnce(root, name, mapped, tree, limitMs);
   if (first.check.exit === 0 || !TEST_COMMANDS.has(name) || first.check.failKind !== 'assertion') return first;
-  const second = runOnce(root, name, mapped, tree, timeout);
+  const second = runOnce(root, name, mapped, tree, limitMs);
   if (second.check.exit === 0) return { check: { ...second.check, flaky: true }, tail: first.tail };
   return first;
 }
@@ -309,7 +310,8 @@ function runMapped(root, name, mapped, tree, timeout) {
 //   checks  the entries for state.checks, all for the current tree
 //   lines   what to print
 //   open    diff-guard rules that need Connor's decision
-export function runChecks({ root, state, lanes, project, builtinsOnly = false, exempt = () => false, guardReportsOnly = false }) {
+//   limitMs  how long one mapped command may run
+export function runChecks({ root, state, lanes, project, builtinsOnly = false, exempt = () => false, guardReportsOnly = false, limitMs = commandTimeoutMs(project) }) {
   if (status(root).length > 0) {
     return { ok: false, checks: [], lines: ['Commit your work first: the checks run on a committed tree, and the receipt names that tree.'], open: [] };
   }
@@ -386,12 +388,12 @@ export function runChecks({ root, state, lanes, project, builtinsOnly = false, e
     if (name === 'lint' && isCountable(mapped)) {
       // Lint is counted per file and rule and compared with the baseline: only problems
       // that are new fail. ESLint and Biome are the linters the lab can count.
-      const entries = runLint(root, mapped);
+      const { entries, why, stopped } = runLint(root, mapped, limitMs);
       const fresh = entries === null ? null : newProblems(entries, readBaseline(root));
       const passed = fresh !== null && fresh.length === 0;
-      checks.push({ name, cmd: mapped, failKind: passed ? 'none' : fresh === null ? 'error' : 'found', exit: passed ? 0 : 1, testsRun: 0, skipped: 0, tree, flaky: false });
+      checks.push({ name, cmd: mapped, failKind: passed ? 'none' : stopped ? 'timeout' : fresh === null ? 'error' : 'found', exit: passed ? 0 : 1, testsRun: 0, skipped: 0, tree, flaky: false });
       if (passed) lines.push(`- lint: pass${entries.length > 0 ? ` (${entries.length} known problems are in the baseline)` : ''}`);
-      else if (fresh === null) lines.push('- lint: FAIL (the linter left no JSON to read)');
+      else if (fresh === null) lines.push(`- lint: FAIL (${why}${stopped ? `; ${RAISE_LIMIT}` : ''})`);
       else lines.push(`- lint: FAIL (${fresh.length} new: ${fresh.slice(0, 3).map((e) => `${e.file} ${e.rule} +${e.count}`).join('; ')})`);
       if (!passed) ok = false;
       continue;
@@ -399,21 +401,21 @@ export function runChecks({ root, state, lanes, project, builtinsOnly = false, e
     // A runner has no browser until one is installed. lab-checks asks for this; on the
     // laptop the browser is already there, and installing with --with-deps needs sudo.
     if (name === 'e2e' && needsBrowser(mapped, process.env)) {
-      const installed = installBrowser(root);
-      if (installed.status !== 0) {
+      const installed = runCommand(BROWSER_INSTALL, { cwd: root });
+      if (installed.exit !== 0) {
         checks.push({ name, cmd: mapped, failKind: 'error', exit: 1, testsRun: 0, skipped: 0, tree, flaky: false });
-        lines.push(`- e2e: FAIL (the browser could not be installed: \`${BROWSER_INSTALL}\` exited ${installed.status ?? 'with no status'})`);
+        lines.push(`- e2e: FAIL (the browser could not be installed: \`${BROWSER_INSTALL}\` ${installed.stopped ? `ran, and ${installed.stopped}` : `exited ${installed.exit}`})`);
         ok = false;
         continue;
       }
     }
-    const { check, tail } = runMapped(root, name, mapped, tree, commandTimeoutMs(project));
+    const { check, tail, stopped } = runMapped(root, name, mapped, tree, limitMs);
     checks.push(check);
     if (check.exit === 0) {
       const tests = TEST_COMMANDS.has(name) ? ` (${check.testsRun} tests, ${check.skipped} skipped)` : '';
       lines.push(`- ${name}: pass${check.flaky ? ', flaky: failed once and passed on a rerun' : ''}${tests}`);
     } else {
-      const why = { 'zero-tests': 'no test ran', 'no-report': 'the run left no test report', assertion: 'a test failed', error: `exit ${check.exit}`, unmapped: 'unmapped' }[check.failKind];
+      const why = { 'zero-tests': 'no test ran', 'no-report': 'the run left no test report', assertion: 'a test failed', error: `exit ${check.exit}`, timeout: `${stopped}; ${RAISE_LIMIT}` }[check.failKind];
       lines.push(`- ${name}: FAIL (${why})`, ...tail.slice(-3).map((line) => `    ${line.slice(0, 160)}`));
       ok = false;
     }

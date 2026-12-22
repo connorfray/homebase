@@ -1,13 +1,15 @@
 // The guard's decision, as a pure function (PROTOCOL.md section 12).
 // decide(call, context, rules) returns {decision: 'allow'} or
-// {decision: 'deny', rule, reason}. The hook script supplies the context; this module
-// reads no files and runs no commands, so kit-test can try every rule on every system.
+// {decision: 'deny', rule, reason, reply?}, where `reply` is what Connor can type to lift
+// the denial. The hook script supplies the context; this module reads no files and runs no
+// commands, so kit-test can try every rule on every system.
 //
 //   call     {tool, input}: the tool name and its input as Claude Code hands them to a hook
-//   context  {lane, mainBranch?, approvals?, repoAt(spec), resolvePath(raw)}: repoAt
-//            resolves the repository a git command names ({dirs, gitDir, workTree}) and
-//            returns {branch} or null; resolvePath is the resolver of paths.mjs; approvals
-//            holds Connor's recorded replies for this PR, such as {gateChange: true}
+//   context  {lane, mainBranch?, approvals?, changeOpen?, repoAt(spec), resolvePath(raw)}:
+//            repoAt resolves the repository a git command names ({dirs, gitDir, workTree})
+//            and returns {branch} or null; resolvePath is the resolver of paths.mjs;
+//            approvals holds Connor's recorded replies for this PR, such as
+//            {gateChange: true}; changeOpen is false when no lab change is in progress
 //   rules    the parsed .lab/rules.json
 //
 // A rule that is not in rules.json is not applied. That is how kit-test shows that each
@@ -26,7 +28,7 @@ import {
 import { decideFileTool, FILE_TOOLS } from './guard-files.mjs';
 import { checkProgram, mentionedPrograms } from './guard-tools.mjs';
 import { changedDir, checkDotNet, checkWrites } from './guard-writes.mjs';
-import { beforeDashes, deny, hasShortFlag, isOption, programName } from './guard-util.mjs';
+import { beforeDashes, deny, denyUntil, hasShortFlag, isOption, programName } from './guard-util.mjs';
 import { overCeiling } from './meter.mjs';
 import { parseCommands, tokenize } from './shell.mjs';
 
@@ -232,13 +234,11 @@ function configWrite(subArgs) {
   return key !== undefined && PROTECTED_KEY.test(key) ? key : null;
 }
 
-function checkGit(args, env, active, context) {
+// git: what readGit() returned for the command.
+function checkGit(git, env, active, context) {
   if (active.has('GC1') && Object.keys(env).some((name) => name.startsWith('GIT_CONFIG'))) {
     return deny('GC1', 'GIT_CONFIG_* variables can set git options the guard cannot see');
   }
-  const git = readGit(args, env);
-  // Folders that `cd` commands earlier in the line moved to come before git's own -C.
-  if (git.spec) git.spec.dirs.unshift(...(context.dirs ?? []));
   if (git.unreadable !== undefined) {
     return active.has('GC2') ? deny('GC2', `cannot read the git option ${git.unreadable}`) : null;
   }
@@ -256,7 +256,8 @@ function checkGit(args, env, active, context) {
   const branchOf = () => {
     if (repo === undefined) {
       try {
-        repo = context.repoAt(git.spec) ?? null;
+        // Folders that `cd` commands earlier in the line moved to come before git's own -C.
+        repo = context.repoAt({ ...git.spec, dirs: [...(context.dirs ?? []), ...git.spec.dirs] }) ?? null;
       } catch {
         repo = null;
       }
@@ -325,13 +326,14 @@ function checkCommand(rawTokens, active, context, scan = true) {
     args = [program.slice(4), ...args]; // dashed form: git-push is `git push`
     program = 'git';
   }
+  const git = program === 'git' ? readGit(args, env) : null;
   const writes = () => {
-    const denied = checkWrites({ program, args, tokens, launcher: LAUNCHERS.has(program) }, active, context);
+    const denied = checkWrites({ program, args, tokens, launcher: LAUNCHERS.has(program), gitSpec: git?.spec }, active, context);
     const dir = changedDir(program, args);
     if (dir !== null) context.dirs.push(dir);
     return denied;
   };
-  if (program === 'git') return checkGit(args, env, active, context) ?? writes();
+  if (git) return checkGit(git, env, active, context) ?? writes();
   const denial = checkProgram(program, args, active);
   if (denial) return denial;
 
@@ -389,7 +391,7 @@ export function decide(call, context, rules) {
   // G13, the budget brake. Its rule names every guarded tool except Read, Grep and Glob,
   // so reads still work during a pause, and an unknown budget allows (it fails open).
   if (active.has('G13') && overCeiling(context.budget)) {
-    return deny('G13', 'Budget pause: summarize the state for Connor.');
+    return denyUntil('G13', 'Budget pause: summarize the state for Connor.', 'budget +<N>');
   }
   if (SHELL_DIALECTS[call.tool]) return decideShell(call, active, context);
   if (FILE_TOOLS[call.tool]) return decideFileTool(call, active, context) ?? ALLOW;

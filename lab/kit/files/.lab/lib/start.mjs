@@ -10,8 +10,10 @@ import { digestText } from './receipt.mjs';
 import { assertValid } from './schema.mjs';
 import { loadSchema, readCanaries, readState, withLock, workDir, writeState } from './state.mjs';
 
-// The first Claude Code version where the guard's Bash matcher also covers Monitor.
-export const MIN_CLAUDE_CODE = '2.1.314';
+// What Opus 5.6, the reviewer's model, needs (Claude Code docs, model configuration). It
+// may never go below 2.1.314, the first version where the guard's Bash matcher also covers
+// Monitor.
+export const MIN_CLAUDE_CODE = '2.1.354';
 const REQUIRED_CANARIES = ['SessionStart', 'UserPromptSubmit', 'PreToolUse'];
 
 function versionAtLeast(version, minimum) {
@@ -94,7 +96,7 @@ export function startProblems(deps) {
       if (!canary || canary.sessionId !== sessionId) {
         add('hooks', `the ${event} hook has not fired in this session`, 'Hooks may be off: close the session, run `npm run lab -- doctor`, start again.');
       } else if (!versionAtLeast(canary.cliVersion, MIN_CLAUDE_CODE)) {
-        add('version', `Claude Code ${canary.cliVersion} is below the kit minimum ${MIN_CLAUDE_CODE}`, 'Connor runs `claude update` and starts a new session.');
+        add('version', `Claude Code ${canary.cliVersion} is below the kit minimum ${MIN_CLAUDE_CODE}`, 'Connor runs `claude update` and starts a new session. If the update stops at an older version, he sets **Auto-update channel** to latest in `/config` and updates again.');
       }
     }
   }

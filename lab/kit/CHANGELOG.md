@@ -1,5 +1,28 @@
 # Lab kit changelog
 
+## 0.1.4
+
+- The reviewer runs on Opus 5.6 (`claude-opus-5-6`, still at effort high), at Opus 5.5's
+  price. That model needs Claude Code 2.1.354, so this is the kit's minimum now: `lab
+  start` and doctor refuse an older version. Claude Code's stable update channel can be
+  behind it, and the refusal says how to switch.
+- Every checkout of the repository is guarded. G7 to G9 covered the folder the lab runs
+  from and agents' checkouts inside it, so a session could edit the workflows, kit files
+  or Claude settings of a worktree beside the project, such as a desktop app session's
+  own. A path in any checkout is now judged by the path inside it, for the file tools and
+  for shell writes, git's `-C` and `--work-tree` included. A reviewer may not read there
+  either (GC5). A second clone is still another repository to the guard.
+- `gate change` is offered only where it works. The reply is recorded on the lab change
+  in the session's folder, so in another checkout, or with no lab change in progress, the
+  denial now says that it lifts nothing and what to do instead. The guard used to send a
+  session to Connor for a reply that did nothing. The CLAUDE.md block says it too.
+- A command that the lab stopped at its time limit says so, and names
+  `checkTimeoutMinutes`. It read as a fault of the project before ("the run left no test
+  report", "the linter left no JSON to read"). Lint keeps to `checkTimeoutMinutes` now
+  too, and an acceptance check cut off this way is INCONCLUSIVE, not NOT VERIFIED.
+- A check may print more than 1 MB. Node stops a command there unless told otherwise, so
+  a loud test run or build failed for its output alone.
+
 ## 0.1.3
 
 Found by firing a pilot-app session's usual calls at the installed guard: it blocked all

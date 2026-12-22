@@ -49,19 +49,23 @@ export function makeRepo(t, { kit = false } = {}) {
 
 // A path resolver for guard tests that touches no disk: a POSIX repo at /repo, the
 // session in `cwd`, and the user's home at /home/u. Backslashes count as separators.
-export function fakeResolver({ root = '/repo', cwd = '/repo', home = '/home/u' } = {}) {
+//   others  the top folders of other checkouts of the same repository
+export function fakeResolver({ root = '/repo', cwd = '/repo', home = '/home/u', others = [] } = {}) {
   const expand = (raw) => {
     const p = String(raw).replace(/\\/g, '/');
     return p === '~' || p.startsWith('~/') ? home + p.slice(1) : p;
   };
+  const inside = (folder, abs) => {
+    const rel = posix.relative(folder, abs);
+    return rel === '' || (!rel.startsWith('..') && !posix.isAbsolute(rel)) ? rel : null;
+  };
   return (raw, dirs = []) => {
     const abs = posix.resolve(cwd, ...dirs.map(expand), expand(raw));
-    const rel = posix.relative(root, abs);
-    const inRepo = rel === '' || (!rel.startsWith('..') && !posix.isAbsolute(rel));
-    const claudeRel = posix.relative(`${home}/.claude`, abs);
+    const top = others.filter((folder) => inside(folder, abs) !== null).sort((a, b) => b.length - a.length)[0];
     return {
-      repo: inRepo ? rel : null,
-      userClaude: claudeRel === '' || (!claudeRel.startsWith('..') && !posix.isAbsolute(claudeRel)),
+      repo: inside(root, abs),
+      other: top === undefined ? null : { top, path: inside(top, abs) },
+      userClaude: inside(`${home}/.claude`, abs) !== null,
     };
   };
 }

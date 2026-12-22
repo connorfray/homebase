@@ -87,6 +87,7 @@ async function main(input, root) {
       branch: branch ?? undefined,
       agentType,
       approvals: approvalsOf(state),
+      changeOpen: state !== null,
       budget: state?.budget,
       repoAt,
       resolvePath: createPathResolver({ root, cwd, home: homedir() }),

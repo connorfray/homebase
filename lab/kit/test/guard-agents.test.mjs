@@ -279,3 +279,10 @@ test('GC5: a lab-reviewer may not read another agent\'s checkout, ignored or not
   assert.equal(read('Glob', { pattern: '.claude/worktrees/**/*.md' }).rule, 'GC5');
   assert.equal(read('Read', { file_path: '.claude/worktrees/agent-1/notes.md' }, 'music-theorist').decision, 'allow');
 });
+
+test('GC5: nor any other checkout of the repository, inside the folder or beside it', () => {
+  const others = { agentType: 'lab-reviewer', resolvePath: fakeResolver({ others: ['/repo/wt/inner', '/repo-session'] }) };
+  for (const file_path of ['wt/inner/src/a.ts', '../repo-session/src/a.ts']) assert.equal(call('Read', { file_path }, others).rule, 'GC5', file_path);
+  assert.equal(call('Read', { file_path: 'wt/README.md' }, others).decision, 'allow');
+  assert.equal(call('Read', { file_path: 'wt/inner/src/a.ts' }, { ...others, agentType: undefined }).decision, 'allow');
+});

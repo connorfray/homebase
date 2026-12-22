@@ -74,11 +74,11 @@ test('handback: an accepted report becomes the review file and a seat in the sta
   const review = readReview(repo, 2);
   assert.deepEqual(validate(loadSchema('review'), review), []);
   assert.deepEqual([review.verdict, review.reviewed_tree, review.findings[0].id, review.findings[0].status], ['FINDINGS', tree, 'R1-2-1', 'unverified']);
-  assert.deepEqual(review.findings[0].reviewer, { family: 'anthropic', model: 'claude-opus-5-5', effort: 'high', where: 'session' });
+  assert.deepEqual(review.findings[0].reviewer, { family: 'anthropic', model: 'claude-opus-5-6', effort: 'high', where: 'session' });
   const [seat] = readState(repo.root, 'lab/x').reviews;
   assert.deepEqual(
     [seat.round, seat.seat, seat.model, seat.effort, seat.via, seat.reviewedTree, seat.verdict, seat.briefSha256],
-    [1, 2, 'claude-opus-5-5', 'high', 'handback', tree, 'FINDINGS', briefs[1].slice(6, 70)],
+    [1, 2, 'claude-opus-5-6', 'high', 'handback', tree, 'FINDINGS', briefs[1].slice(6, 70)],
   );
   assert.equal(existsSync(reviewPath(repo.root, 'lab/x', 1, 1)), false);
   assert.deepEqual(readCanaries(repo.root).map((c) => c.event), ['PostToolUse']);

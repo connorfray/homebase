@@ -68,7 +68,7 @@
     {
       "id": "review-seat-1",
       "kind": "process",
-      "hypothesis": "One fresh, uncoached Opus 5.5 high-effort read of a standard or critical change finds defects the builder missed.",
+      "hypothesis": "One fresh, uncoached Opus 5.6 high-effort read of a standard or critical change finds defects the builder missed.",
       "metric": "confirmed P0 and P1 per reviewed PR; precision; false blockers per PR",
       "costUsd": 1,
       "connorMinutes": 0.5,

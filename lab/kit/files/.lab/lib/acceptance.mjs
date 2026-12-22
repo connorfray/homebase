@@ -7,12 +7,10 @@
 // is one of the test-runner forms a repro may use. Anything else is INCONCLUSIVE, and a
 // check that is not VERIFIED goes on Connor's card.
 
-import { spawnSync } from 'node:child_process';
-
 import { isAllowedRepro } from './findings.mjs';
+import { runCommand } from './run.mjs';
 
 export const EVIDENCE = ['live run', 'test', 'type check', 'none'];
-const TIMEOUT_MS = 20 * 60 * 1000;
 
 // The acceptance checks of a brief, in order: [{id, what, command, evidence}].
 // A line reads: - <what>: `<command>` (evidence: <level>)
@@ -30,11 +28,9 @@ export function parseAcceptance(briefText) {
   return items;
 }
 
-const shellRun = (root) => (command) => spawnSync(command, { cwd: root, shell: true, encoding: 'utf8', timeout: TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] }).status ?? 1;
-
 // Judges each acceptance check on the tree as it is: {acceptance, lines}.
-//   run  (command) => exit code
-export function judgeAcceptance({ root, briefText, run = shellRun(root) }) {
+//   run  (command) => {exit, stopped}, as runCommand returns them
+export function judgeAcceptance({ root, briefText, run = (command) => runCommand(command, { cwd: root }) }) {
   const acceptance = [];
   const lines = [];
   for (const item of parseAcceptance(briefText)) {
@@ -49,8 +45,10 @@ export function judgeAcceptance({ root, briefText, run = shellRun(root) }) {
     } else if (!isAllowedRepro(item.command)) {
       [verdict, evidence, why] = ['INCONCLUSIVE', 'none', 'the lab runs only `npx vitest run`, `npx playwright test` and `npx tsc -b` as verify-by commands'];
     } else {
-      verdict = run(item.command) === 0 ? 'VERIFIED' : 'NOT VERIFIED';
-      if (verdict === 'NOT VERIFIED') why = `\`${item.command}\` fails`;
+      const { exit, stopped } = run(item.command);
+      if (stopped) [verdict, evidence, why] = ['INCONCLUSIVE', 'none', `\`${item.command}\` did not finish: ${stopped}`];
+      else if (exit === 0) verdict = 'VERIFIED';
+      else [verdict, why] = ['NOT VERIFIED', `\`${item.command}\` fails`];
     }
     acceptance.push({ id: item.id, verdict, evidence });
     lines.push(`- acceptance ${item.id} (${item.what.slice(0, 60)}): ${verdict}${verdict === 'VERIFIED' ? `, by ${evidence}` : ` (${why})`}`);

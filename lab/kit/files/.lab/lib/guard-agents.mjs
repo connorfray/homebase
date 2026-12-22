@@ -6,10 +6,10 @@
 //        changes unless Connor typed `allow web`; an MCP tool that is not on the read-only
 //        allowlist or the project's `extraMcpTools` is denied in every lane
 //   G14  MCP tools that merge, delete, or write files or branches on GitHub
-//   GC5  a lab-reviewer may not read lab state, ignored files, .git/ or another agent's
-//        working copy, so nothing left there can coach it
+//   GC5  a lab-reviewer may not read lab state, ignored files, .git/ or another working
+//        copy of the repository, so nothing left there can coach it
 
-import { deny } from './guard-util.mjs';
+import { deny, denyUntil } from './guard-util.mjs';
 import { checkCapture } from './review.mjs';
 
 export const AGENT_TOOL = 'Agent';
@@ -89,9 +89,10 @@ export function decideOutside(call, active, context, rules) {
     }
   }
   if (context.lane === 'critical' && !context.approvals?.allowWeb) {
-    return deny(
+    return denyUntil(
       'G12',
       'outside text is not read during a critical change. Show Connor the card that offers `allow web` and stop',
+      'allow web',
     );
   }
   // Allowed, and the hook records it as outside text.
@@ -138,11 +139,11 @@ export function decideRead(call, active, context) {
   } catch {
     return deny('GC5', `cannot resolve the path ${raw}`);
   }
-  const { repo } = resolved;
+  const { repo, other } = resolved;
   if (repo === null) return deny('GC5', `${raw} is outside the repository: ${why}`);
   const lower = repo.toLowerCase();
   if (lower === '.git' || lower.startsWith('.git/')) return deny('GC5', `${raw} is in .git/: ${why}`);
-  if (lower === '.claude/worktrees' || lower.startsWith('.claude/worktrees/')) return deny('GC5', `${raw} is in another agent's working copy: ${why}`);
+  if (other || lower === '.claude/worktrees' || lower.startsWith('.claude/worktrees/')) return deny('GC5', `${raw} is in another working copy: ${why}`);
   if (lower === '.lab/work' || lower.startsWith('.lab/work/')) {
     const folder = `.lab/work/${context.branch}/`.toLowerCase();
     const own =

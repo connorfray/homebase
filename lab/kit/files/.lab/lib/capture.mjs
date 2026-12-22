@@ -11,7 +11,7 @@ import { assertValid } from './schema.mjs';
 import { branchDir, listBriefs, loadSchema, updateState } from './state.mjs';
 
 // The lab-reviewer agent file pins these (section 3).
-export const REVIEWER = { family: 'anthropic', model: 'claude-opus-5-5', effort: 'high', where: 'session' };
+export const REVIEWER = { family: 'anthropic', model: 'claude-opus-5-6', effort: 'high', where: 'session' };
 
 export const reviewPath = (root, branch, round, seat) =>
   join(branchDir(root, branch), `review-${round}-${seat}.json`);

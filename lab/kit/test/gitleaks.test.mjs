@@ -14,13 +14,13 @@ import { makeRepo } from './helpers.mjs';
 const KIT_DIR = path.join(KIT, 'files', '.lab', 'gitleaks');
 const finding = (file, line, rule) => ({ RuleID: rule, File: file, StartLine: line, Commit: 'abcdef0123456789' });
 // A stand-in gitleaks: `version` works, and a scan writes `report` and exits with `status`.
-const fake = ({ status = 0, report = [], installed = true, stderr = '' } = {}) => {
+const fake = ({ status = 0, report = [], installed = true, stderr = '', error } = {}) => {
   const calls = [];
   const exec = (bin, args) => {
     calls.push([bin, ...args]);
     if (args[0] === 'version') return installed ? { status: 0 } : { status: null, error: new Error('ENOENT') };
     if (report !== null) writeFileSync(args[args.indexOf('--report-path') + 1], typeof report === 'string' ? report : JSON.stringify(report));
-    return { status, stderr };
+    return { status, stderr, error };
   };
   return { exec, calls };
 };
@@ -66,6 +66,9 @@ test('clean, found, and a scan that did not happen', (t) => {
   assert.deepEqual(run({ report: null }), { status: 'error', problems: ['gitleaks could not scan (exit 0)'] });
   assert.equal(run({ report: 'not json' }).status, 'error');
   assert.deepEqual(run({ status: 126, report: [], stderr: 'FTL: bad config\n' }), { status: 'error', problems: ['gitleaks could not scan (FTL: bad config)'] });
+  assert.deepEqual(run({ status: null, report: null, stderr: '5 commits scanned\n', error: { code: 'ETIMEDOUT' } }), {
+    status: 'error', problems: ["gitleaks could not scan (the lab's 5-minute time limit stopped it)"],
+  });
   assert.deepEqual(run({ status: 1, report: [] }), { status: 'error', problems: ['gitleaks reported leaks and left an empty report'] });
   assert.equal(existsSync(path.join(repo.root, '.lab', 'tmp', 'gitleaks.json')), false, 'the report is removed');
 });

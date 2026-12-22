@@ -2,6 +2,13 @@
 
 export const deny = (rule, reason) => ({ decision: 'deny', rule, reason });
 
+// A denial that Connor can lift by typing `reply`: the guard hook then offers it to him.
+export const denyUntil = (rule, reason, reply) => ({ ...deny(rule, reason), reply });
+
+// Of several denials (or nulls), the one to report: one that no reply lifts comes first,
+// so Connor is never asked for a reply that changes nothing. Null when none is a denial.
+export const strictest = (denials) => denials.find((d) => d && !d.reply) ?? denials.find(Boolean) ?? null;
+
 export function programName(token) {
   return token
     .replace(/\\/g, '/')

@@ -191,7 +191,7 @@ test('G13: over the ceiling, every guarded tool pauses except Read, Grep and Glo
   ];
   for (const call of calls) {
     const result = decide(call, over, rules);
-    assert.deepEqual(result, { decision: 'deny', rule: 'G13', reason: 'Budget pause: summarize the state for Connor.' }, call.tool);
+    assert.deepEqual(result, { decision: 'deny', rule: 'G13', reason: 'Budget pause: summarize the state for Connor.', reply: 'budget +<N>' }, call.tool);
   }
   for (const tool of ['Read', 'Grep', 'Glob']) {
     assert.equal(decide({ tool, input: { file_path: 'src/a.ts', pattern: 'x' } }, over, rules).decision, 'allow', tool);
