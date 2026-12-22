@@ -33,7 +33,8 @@ export function baseConfig(root, base, name) {
 }
 
 // `lab check --ci`.
-//   base    the commit to compare with: the PR's base, or the commit before a push
+//   base    the commit to compare with: main as the PR was merged into it for this run, or
+//           the commit before a push
 //   labels  the PR's labels (a `lab:<lane>` label raises the lane)
 //   prBody  the PR's body, read for the receipt's `diff-guard ok` decisions
 // Returns {ok, lines, evidence}.

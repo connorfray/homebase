@@ -153,6 +153,47 @@ test('on the PR that installs the kit, only the built-in checks run', (t) => {
   assert.doesNotMatch(result.stdout, /- unit: pass/, "the PR's own unit command is not trusted");
 });
 
+// The commit lab-checks.yml names to compare with, worked out as GitHub does for an event.
+// These expressions mean the same in JavaScript.
+function baseFor(github) {
+  const text = readFileSync(new URL('../files/.github/workflows/lab-checks.yml', import.meta.url), 'utf8');
+  const named = [...text.matchAll(/LAB_BASE_SHA: \$\{\{ (.+?) \}\}/g)].map(([, expression]) => expression);
+  assert.deepEqual([named.length, new Set(named).size], [2, 1], 'the checks and the doctor compare with the same commit');
+  const format = (words, ...values) => words.replace(/\{(\d)\}/g, (_, at) => values[at]);
+  return new Function('github', 'format', `return ${named[0]};`)(github, format);
+}
+
+test('what was merged into main since a PR was opened is not the PR\'s change', (t) => {
+  const { repo, main: opened, lab } = installed(t);
+  repo.write('src/cart.ts', 'export const total = () => 6;\n');
+  repo.commit('Add the total');
+  // Meanwhile another PR was merged, with a workflow edit that Connor allowed there.
+  repo.git('switch', '-q', 'main');
+  repo.write('.github/workflows/ci.yml', 'name: CI\n');
+  repo.commit('Another PR');
+  // GitHub runs the checks on its own merge of the PR into main as it is now, and the event
+  // still names the main the PR was opened on.
+  repo.git('switch', '-q', '--detach', 'main');
+  repo.git('merge', '-q', '--no-ff', '-m', 'Merge lab/x into main', 'lab/x');
+  const event = { event_name: 'pull_request', sha: repo.git('rev-parse', 'HEAD'), event: { pull_request: { base: { sha: opened } } } };
+  const run = lab(['check', '--ci'], { LAB_BASE_SHA: baseFor(event) });
+  assert.match(run.out, /^Checks for lane quick, /);
+  assert.match(run.out, /- diff-guard: pass\n/);
+  assert.equal(run.code, 0, run.out);
+  assert.equal(lab(['doctor', '--ci'], { LAB_BASE_SHA: baseFor(event) }).code, 0);
+  // A workflow edit of the PR's own still needs his decision.
+  repo.git('switch', '-q', 'lab/x');
+  repo.write('.github/workflows/mine.yml', 'name: Mine\n');
+  repo.commit('Add a workflow');
+  repo.git('switch', '-q', '--detach', 'main');
+  repo.git('merge', '-q', '--no-ff', '-m', 'Merge lab/x into main', 'lab/x');
+  const own = lab(['check', '--ci'], { LAB_BASE_SHA: baseFor({ ...event, sha: repo.git('rev-parse', 'HEAD') }) });
+  assert.match(own.out, /- diff-guard: FAIL \(workflow-edit needs Connor's decision\)\n {4}workflow-edit: \.github\/workflows\/mine\.yml\n/);
+  assert.equal(own.code, 1);
+  // After a push to main it is the commit before the push.
+  assert.equal(baseFor({ event_name: 'push', sha: event.sha, event: { before: opened } }), opened);
+});
+
 test('for a push to main it compares with the commit before', (t) => {
   const { repo, lab } = installed(t);
   repo.git('switch', '-q', 'main');

@@ -191,9 +191,15 @@ test('a test that fails once and passes on a rerun is flaky, reported, and does 
   repo.commit('a');
   const run = lab('check');
   assert.equal(run.code, 0, run.out);
-  assert.match(run.out, /- unit: pass, flaky: failed once and passed on a rerun \(5 tests, 0 skipped\)/);
+  // It names the test: the report of the run that passed no longer can.
+  assert.match(run.out, /- unit: pass, flaky: failed once and passed on a rerun \(5 tests, 0 skipped\)\n {4}a test: AssertionError: expected 2 to be 6\n(?! {4})/);
   const unit = state().checks.find((c) => c.name === 'unit');
   assert.deepEqual([unit.flaky, unit.exit], [true, 0]);
+  // The first three by name, and how many more there were.
+  const many = change(t, { outcome: { passed: 4, failed: 5, skipped: 0, failOnce: true } });
+  many.repo.write('src/a.ts', 'x\n');
+  many.repo.commit('a');
+  assert.match(many.lab('check').out, /passed on a rerun \(9 tests, 0 skipped\)\n( {4}a test: AssertionError: expected 2 to be 6\n){3} {4}and 2 more\n(?! {4})/);
   // A crash is not a flaky assertion: it is not rerun.
   const crash = change(t, { outcome: { passed: 4, failed: 1, skipped: 0, failOnce: true, crash: true } });
   crash.repo.write('src/a.ts', 'x\n');
