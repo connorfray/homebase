@@ -13,7 +13,7 @@ import { briefPath, ensureBrief, readBriefFile } from '../lib/brief.mjs';
 import { buildReviewRecord, OUTSIDE_TASK, postReviewRecord, prReviewProblem, shipKitPr, startOutsideReview } from '../lib/outside.mjs';
 import { buildReceipt, shipPr } from '../lib/receipt-step.mjs';
 import { isCountable, recordRed, runLint, writeBaseline } from '../lib/redbase.mjs';
-import { applyChecks, runChecks, runForCounts, runRepro } from '../lib/checks.mjs';
+import { applyChecks, commandTimeoutMs, runChecks, runForCounts, runRepro } from '../lib/checks.mjs';
 import { doctorCi, notebookLint, runCiChecks } from '../lib/ci.mjs';
 import { deployProblems, runDeploy } from '../lib/deploy.mjs';
 import { armProblems, buildCaseProblems, buildSummaryLines, caseProblems, compareArms, labelHash, planLines, runBench, runBuildBench, summarize, summarizeBuild, summaryLines, worstCaseUsd } from '../lib/bench.mjs';
@@ -392,8 +392,8 @@ function baseline() {
     console.log('No ESLint or Biome command is mapped as `lint` in .lab/project.json: there is nothing to baseline.');
     return 1;
   }
-  const entries = runLint(root, project.commands.lint);
-  if (entries === null) throw new Error('the linter left no JSON to read: run the lint command by hand to see why');
+  const { entries, why } = runLint(root, project.commands.lint, commandTimeoutMs(project));
+  if (entries === null) throw new Error(`${why}: run the lint command by hand to see more`);
   writeBaseline({ root, mainSha: resolveCommit(root, 'HEAD'), entries });
   console.log(`Baseline written: ${entries.length} known lint problems in .lab/baseline.json. Commit it by PR.`);
   return 0;

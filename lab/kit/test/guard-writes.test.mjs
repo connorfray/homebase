@@ -159,13 +159,54 @@ test('G7: downloads, archives and patches onto protected paths', () => {
     'wget -q -O dist/data.json https://example.com/data.json',
     'unzip -o k.zip -d vendor',
     'tar xzf k.tgz -C /tmp/k',
-    'tar xzf k.tgz',
+    'cd vendor && tar xzf k.tgz',
     'tar tf k.tar',
+    'tar czf k.tgz src',
+    'tar -czf k.tgz --exclude=dist .',
+    'unzip -l k.zip',
+    '7z a k.7z src',
+    '7z x k.7z -ovendor',
   ]) {
     allowed(command);
   }
   allowed('iwr https://example.com/data.json -OutFile data.json', 'PowerShell');
   allowed('Expand-Archive k.zip -DestinationPath vendor', 'PowerShell');
+  allowed('Expand-Archive k.zip', 'PowerShell');
+});
+
+test('G7: an archive or another commit written over a whole checkout', () => {
+  const others = { resolvePath: fakeResolver({ others: ['/repo-session'] }) };
+  const over = [
+    ['tar xzf k.tgz', 'cd ../repo-session && tar xzf k.tgz'],
+    ['tar -xf k.tar -C .', 'tar -xf k.tar -C ../repo-session'],
+    ['tar --extract --file k.tar', 'tar --extract --file k.tar --directory=/repo-session'],
+    ['cd src && tar xf ../k.tar -C ..', 'tar xf k.tar -C/repo-session'],
+    ['unzip -o k.zip', 'unzip -o k.zip -d ../repo-session'],
+    ['7z x k.7z', '7z x k.7z -o../repo-session'],
+    ['git checkout main -- .', 'git -C ../repo-session checkout main -- .'],
+    ['git checkout main .', 'cd ../repo-session && git checkout main .'],
+    ['git checkout main -- :/', "git -C ../repo-session checkout main -- '*'"],
+    ['git restore --source=main .', 'git -C ../repo-session restore -s main .'],
+  ];
+  for (const [here, there] of over) {
+    deniedBy('G7', here, 'Bash', others);
+    assert.equal(run(here, 'Bash', { ...others, changeOpen: true }).reply, 'gate change', here);
+    allowed(here, 'Bash', { ...others, ...gateChange });
+    deniedBy('G7', there, 'Bash', { ...others, ...gateChange });
+  }
+  deniedBy('G7', 'Expand-Archive k.zip -DestinationPath . -Force', 'PowerShell');
+  // These only undo what is not committed, or switch the branch.
+  for (const command of ['git restore .', 'git checkout -- .', 'git checkout .', 'git checkout HEAD -- .', 'git restore --staged .', 'git checkout -b lab/y main', 'git checkout main -- src', 'cd src && git checkout main -- .']) allowed(command, 'Bash', others);
+});
+
+test('G7: after `gate change`, a path the guard cannot place may be in another checkout', () => {
+  const others = { ...gateChange, resolvePath: fakeResolver({ others: ['/repo-session'] }) };
+  for (const command of ['echo x > $W/.github/workflows/ci.yml', 'rm "$W"/.lab/rules.json', 'rm ../*/.github/workflows/ci.yml', 'cp x ../$W/CLAUDE.md']) {
+    const result = run(command, 'Bash', others);
+    assert.deepEqual([result.rule, result.reply], ['G7', undefined], command);
+    assert.match(result.reason, /holds only for this one/, command);
+  }
+  for (const command of ['rm .github/workflows/*.yml', 'rm /repo/.lab/ru*', 'rm .lab/$NAME.json', 'rm "$TMPDIR/x"']) allowed(command, 'Bash', others);
 });
 
 test('G7: creating a link is denied, with or without `gate change`', () => {
@@ -370,4 +411,83 @@ test('G7: braces and wildcards are judged by the paths they stand for', () => {
   for (const command of ['rm .{lab,x}/rules.json', 'cp x .lab/{rules,lanes}.json', 'cd .lab && rm *.json', 'cd .github/workflows && rm -f *']) deniedBy('G7', command);
   for (const command of ['rm src/{a,b}.ts', 'mkdir -p apps/{web,api}/src', 'rm -rf *', 'rm -rf dist/* coverage/*', 'cd src && rm *.map']) allowed(command);
   assert.equal(run(`rm ${'{a,b}'.repeat(8)}`).decision, 'deny', 'more paths than the guard will read');
+});
+
+test('G7 to G9: shell writes in another checkout of the repository', () => {
+  const others = { resolvePath: fakeResolver({ others: ['/repo-session'] }) };
+  const S = '/repo-session';
+  const writes = [
+    `echo x > ${S}/.github/workflows/ci.yml`,
+    `sed -i 's/75/100/' ${S}/.github/workflows/ci.yml`,
+    'cp /tmp/ci.yml ../repo-session/.github/workflows/ci.yml',
+    `rm -rf ${S}/.lab/*`,
+    `rm ${S}/.claude/{agents,settings}.json`,
+    'cd ../repo-session && echo x > .github/workflows/ci.yml',
+    'cd ../repo-session && rm -rf .claude',
+    'cd ../repo-session/.github && rm *.yml',
+    `git -C ${S} restore .github/workflows/ci.yml`,
+    'git -C ../repo-session checkout main -- .lab/rules.json',
+    'git -C .. -C repo-session rm CLAUDE.md',
+    'cd .. && git -C repo-session mv .mcp.json old.json',
+    `git --git-dir=.git --work-tree=${S} checkout HEAD -- .github/workflows/ci.yml`,
+    `GIT_WORK_TREE=${S} git restore .github/workflows/ci.yml`,
+    `git -C ${S} apply /tmp/x.patch`,
+    'cd ../repo-session && git apply /tmp/x.patch',
+    `patch -p1 -d ${S} -i /tmp/x.patch`,
+    `patch -p1 -d${S} -i /tmp/x.patch`,
+    `patch --directory=${S} -p1 -i /tmp/x.patch`,
+  ];
+  for (const command of writes) {
+    deniedBy('G7', command, 'Bash', others);
+    deniedBy('G7', command, 'Bash', { ...others, ...gateChange });
+    assert.equal(run(command, 'Bash', { ...others, changeOpen: true }).reply, undefined, command);
+  }
+  deniedBy('G7', "Set-Content ..\\repo-session\\.github\\workflows\\ci.yml x", 'PowerShell', { ...others, ...gateChange });
+  deniedBy('G8', `node ${S}/.lab/hooks/prompt.mjs`, 'Bash', others);
+  deniedBy('G8', `rm ${S}/.lab/work/canary.json`, 'Bash', others);
+  deniedBy('G9', `cp /tmp/s.json ${S}/.claude/settings.local.json`, 'Bash', { ...others, ...gateChange });
+  for (const command of [
+    `cp ${S}/src/a.ts ${S}/src/b.ts`,
+    `git -C ${S} commit -am "work"`,
+    `git -C ${S} restore src/a.ts`,
+    `git -C ${S} checkout lab/y`,
+    `cat ${S}/.github/workflows/ci.yml`,
+    `cd ../repo-session && npm test && rm -rf dist`,
+    `git worktree remove ${S}`,
+  ]) allowed(command, 'Bash', others);
+});
+
+test('G7: git reads its paths from the folder that -C or --work-tree names', () => {
+  deniedBy('G7', 'git -C .lab restore rules.json');
+  deniedBy('G7', 'git -C .github -C workflows rm lab-gate.yml');
+  deniedBy('G7', 'git -C src restore ../CLAUDE.md');
+  deniedBy('G7', 'git --work-tree=.github checkout HEAD -- workflows/ci.yml');
+  // A folder the guard cannot read counts as no move, as for `cd`.
+  deniedBy('G7', 'git -C "$DIR" restore .lab/rules.json');
+  deniedBy('G7', 'git --work-tree="$DIR" checkout -- .lab/rules.json');
+  // Another repository's files are its own.
+  allowed('git -C ../other-repo restore .lab/rules.json');
+  allowed('git -C ../other-repo rm .github/workflows/old.yml');
+  allowed('git -C src restore a.ts');
+  // A redirect is the shell's, not git's.
+  deniedBy('G7', 'git -C ../other-repo show HEAD:x > .lab/rules.json');
+});
+
+test('G7: a reply is offered only when it lifts the whole denial', () => {
+  const open = { changeOpen: true };
+  assert.equal(run('rm .lab/rules.json', 'Bash', open).reply, 'gate change');
+  assert.equal(run('rm .lab/ru*', 'Bash', open).reply, 'gate change');
+  assert.equal(run('git apply x.patch', 'Bash', open).reply, 'gate change');
+  assert.equal(run('patch -p1 -i x.patch', 'Bash', open).reply, 'gate change');
+  // One part of the command that nothing lifts decides.
+  deniedBy('G8', 'rm .lab/rules.json .lab/work/canary.json', 'Bash', open);
+  deniedBy('G9', 'rm .claude/*.json .claude/settings.local.json', 'Bash', open);
+  assert.equal(run('ln -s .lab innocent', 'Bash', open).reply, undefined);
+  // With no change in progress nothing is.
+  for (const command of ['rm .lab/rules.json', 'rm .lab/ru*', 'git apply x.patch', 'patch -p1 -i x.patch', 'node -e "fs.rmSync(\'.lab\')"']) {
+    const result = run(command, 'Bash', { changeOpen: false });
+    assert.equal(result.rule, 'G7', command);
+    assert.equal(result.reply, undefined, command);
+    assert.doesNotMatch(result.reason, /Show Connor the card|needs `gate change`/, command);
+  }
 });

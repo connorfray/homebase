@@ -38,7 +38,7 @@ test('the brief\'s acceptance checks are read in order, with ids', () => {
 
 test('a verdict comes from running the command, and only test-runner commands are run', () => {
   const ran = [];
-  const passing = (command) => { ran.push(command); return 0; };
+  const passing = (command) => { ran.push(command); return { exit: 0, stopped: null }; };
   const { acceptance, lines } = judgeAcceptance({ briefText: BRIEF, run: passing });
   assert.deepEqual(acceptance, [
     { id: 'A1', verdict: 'VERIFIED', evidence: 'test' },
@@ -104,7 +104,7 @@ test('command line: lab check records a verdict for each acceptance check of the
 });
 
 test('a failing command is NOT VERIFIED, and a brief cannot slip a second command in', () => {
-  const failing = judgeAcceptance({ briefText: BRIEF, run: (command) => (command.includes('vitest') ? 1 : 0) });
+  const failing = judgeAcceptance({ briefText: BRIEF, run: (command) => ({ exit: command.includes('vitest') ? 1 : 0, stopped: null }) });
   assert.deepEqual(failing.acceptance.slice(0, 2), [{ id: 'A1', verdict: 'NOT VERIFIED', evidence: 'test' }, { id: 'A2', verdict: 'VERIFIED', evidence: 'type check' }]);
   assert.equal(failing.lines[0], '- acceptance A1 (The total multiplies by quantity): NOT VERIFIED (`npx vitest run src/cart.test.ts -t "multiplies"` fails)');
   const ran = [];
@@ -114,7 +114,14 @@ test('a failing command is NOT VERIFIED, and a brief cannot slip a second comman
     'C: `npx vitest run $(id).test.ts` (evidence: test)',
     'D: `npx tsc -b --force` (evidence: type check)',
   );
-  const judged = judgeAcceptance({ briefText: sneaky, run: (command) => { ran.push(command); return 0; } });
+  const judged = judgeAcceptance({ briefText: sneaky, run: (command) => { ran.push(command); return { exit: 0, stopped: null }; } });
   assert.deepEqual(ran, []);
   assert.ok(judged.acceptance.every((entry) => entry.verdict === 'INCONCLUSIVE' && entry.evidence === 'none'));
+});
+
+test('a command the lab stopped is INCONCLUSIVE: it neither passed nor failed', () => {
+  const stopped = "the lab's 20-minute time limit stopped it";
+  const { acceptance, lines } = judgeAcceptance({ briefText: BRIEF, run: () => ({ exit: 1, stopped }) });
+  assert.deepEqual(acceptance[0], { id: 'A1', verdict: 'INCONCLUSIVE', evidence: 'none' });
+  assert.match(lines[0], /INCONCLUSIVE \(`npx vitest run .*` did not finish: the lab's 20-minute time limit stopped it\)$/);
 });

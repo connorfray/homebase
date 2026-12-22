@@ -106,6 +106,11 @@ test('runRatchet: an unlistable head fails; an unlistable base is said, not fail
   assert.equal(head.ok, false);
   assert.match(head.lines[0], /^- ratchet: FAIL \(unit: the tests could not be listed \(the runner left no list\)/);
 
+  // A listing the lab stopped says so: it is no fault of the project's.
+  const stopped = "the lab's 10-minute time limit stopped it";
+  const slow = runRatchet({ root: repo.root, base: 'main', commands: { unit: 'npx vitest run' }, exec: () => ({ exit: 1, stopped }) });
+  assert.deepEqual([slow.ok, slow.lines[0].startsWith(`- ratchet: FAIL (unit: the tests could not be listed (${stopped})`)], [false, true], slow.lines[0]);
+
   const noBase = change(t, null, ['a']).run();
   assert.equal(noBase.ok, true);
   assert.deepEqual(noBase.lines, ['- ratchet: pass (unit 1)', "  The base's tests could not be listed, so the count was not compared: unit: the tests could not be listed (the runner left no list)"]);

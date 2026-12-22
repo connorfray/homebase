@@ -1,7 +1,7 @@
 ---
 name: lab-reviewer
 description: Fresh, read-only reviewer for a lab change. Started only by the lab's review step, with a brief the lab script wrote.
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 tools: Read, Grep, Glob
 disallowedTools: Bash, PowerShell, Monitor, Edit, Write, NotebookEdit, Agent, WebFetch, WebSearch

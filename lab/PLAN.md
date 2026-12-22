@@ -7,7 +7,7 @@ Date: 2026-12-18. Status: decisions made, ready to build. The full specification
 - **Each project becomes a lab by adding a small kit of files to its repo.** You type `/lab` and what you want. A script walks Claude through the same steps every time, hooks (small scripts that Claude Code runs by itself, such as the guard, which checks each command and file edit before it runs) stop steps being skipped, and two GitHub checks confirm the result: `lab-checks` runs the tests, and the gate (`lab-gate`) compares the pull request (PR) with its receipt (the record in the PR description of what ran, what it cost and who approved) and posts its verdict on the PR as the gate comment. Claude Code on your laptop is the default; cloud sessions use the same files.
 - **Every change goes on a branch and becomes a pull request (PR) that GitHub merges by itself once its checks pass,** so GitHub, not Claude, runs the final checks. Your click is needed only for the exceptions in "What is automated". `/lab` makes the branch and the PR for you.
 - **A script sorts each change into one of four lanes** (docs, quick, standard, critical) by the files it touches and its size. Riskier changes get more checks and fresh reviewers; small ones get almost none. A lane can go up, never down.
-- **Distinct roles, no personas.** Your main Claude session builds. Reviewers are separate, read-only Claude agents (Opus 5.5, high effort) that see only your words and the code, never the builder's explanation; a problem they find is closed by a test, not by argument. A cheap Haiku 5.5 scout summarizes files for the builder, scripts and CI do the checking, an auditor in homebase-lab (see below) watches from Stage 3, and another AI lab's model reviews risky changes from Stage 4. Planning personas were left out: gstack's one measured plan review gained nothing.
+- **Distinct roles, no personas.** Your main Claude session builds. Reviewers are separate, read-only Claude agents (Opus 5.6, high effort) that see only your words and the code, never the builder's explanation; a problem they find is closed by a test, not by argument. A cheap Haiku 5.5 scout summarizes files for the builder, scripts and CI do the checking, an auditor in homebase-lab (see below) watches from Stage 3, and another AI lab's model reviews risky changes from Stage 4. Planning personas were left out: gstack's one measured plan review gained nothing.
 - **Best practices are checks, not advice:** types, lint, unit and end-to-end tests, architecture rules, secret scans and dependency audits run at each lane's depth, and a bug fix needs a test that fails on the old code.
 - **Cost: about 1.5 times a plain Claude Code session** (an estimate until a benchmark run compares the two). Each PR has a spending ceiling; at the ceiling, work pauses and asks you.
 - **homebase gets one new hosted Worker, homebase-lab,** for what must live outside the session: a daily audit of your repos, a cost ledger, lessons only you approve and, later, reviews by other AI labs' models using keys Claude never sees. An MCP server cannot make Claude follow a process, so the process itself lives in each repo.
@@ -120,7 +120,7 @@ If the gate or `lab-checks` itself breaks and blocks its own fix, use break-glas
 
 ## Why tokens stay under control
 
-| Lane | Typical change | Reviewers (Opus 5.5, high effort) | Target per PR | Ceiling |
+| Lane | Typical change | Reviewers (Opus 5.6, high effort) | Target per PR | Ceiling |
 |---|---|---|---|---|
 | docs | Markdown and images only | 0 | $0.40 | $1.50 |
 | quick | Up to 3 files and 120 lines, no risky paths | 0 (1 if CI fails twice) | $0.85 | $3 |
@@ -192,7 +192,7 @@ Stage 5 keeps its number but is already decided. The guard goes in right after S
 
 **Stage 0, in PowerShell:**
 
-1. Run `claude --version`. If it is missing, run `irm https://claude.ai/install.ps1 | iex`, open a new PowerShell and check again. If it is older than 2.1.314, run `claude update`. If you installed it with WinGet, close Claude Code and run `winget upgrade Anthropic.ClaudeCode` instead, since WinGet installs do not update themselves.
+1. Run `claude --version`. If it is missing, run `irm https://claude.ai/install.ps1 | iex`, open a new PowerShell and check again. If it is older than 2.1.354, run `claude update`. If the update stops at an older version, start `claude`, type `/config`, set **Auto-update channel** to latest, then update again. If you installed it with WinGet, close Claude Code and run `winget upgrade Anthropic.ClaudeCode` instead, since WinGet installs do not update themselves.
 2. Run `node --version`; homebase needs Node.js 26. If it is missing, run `winget install --id OpenJS.NodeJS.LTS`. It installs Node.js for every user of the laptop, so Windows asks you to approve the change: approve it. Then open a new PowerShell and check again. Run `git --version`.
 3. Run `gh --version`. If it is missing, run `winget install --id GitHub.cli --source winget` (approve the Windows prompt if one appears), open a new PowerShell and check again. Then run `gh auth login`.
 4. Run `winget install --id Gitleaks.Gitleaks` (a secret scanner), open a new PowerShell and run `gitleaks version`.

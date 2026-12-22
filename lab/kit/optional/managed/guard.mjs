@@ -10,7 +10,7 @@
 // It decides with the admin copy of the rules, not the project's, and changes nothing:
 // no state, no canary, no meter. The project's own guard hook does those when it runs.
 
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,27 +34,23 @@ function kitRoot(start) {
   }
 }
 
-// The repository this call belongs to. An agent with its own checkout works in
-// <repo>/.claude/worktrees/<name>, which holds a lock of its own, and the main checkout's
-// files must stay protected from there: the main one is the root, as it is for the
-// project's guard. Only a session that was itself started in a worktree has that as its
-// root (Claude Code names the folder a session started in in CLAUDE_PROJECT_DIR).
-function sessionRoot(cwd) {
-  const root = kitRoot(cwd);
-  if (root === null) return null;
-  const worktrees = dirname(root);
+// The repository this call belongs to. `here` is the kit folder its cwd is in. That may
+// be another checkout of the repository than the one the session was started in: an agent's
+// own under .claude/worktrees/, or one beside the project. The session's lab change, and
+// so Connor's approvals, are in the folder it was started in, as they are for the project's
+// guard. Claude Code names that folder in CLAUDE_PROJECT_DIR.
+async function sessionRoot(here) {
+  const started = process.env.CLAUDE_PROJECT_DIR ? kitRoot(process.env.CLAUDE_PROJECT_DIR) : null;
+  if (started !== null) {
+    const { createPathResolver } = await import(new URL('./kit/lib/paths.mjs', import.meta.url));
+    const { repo, other } = createPathResolver({ root: started, cwd: here, home: homedir() })(here);
+    if (repo === '' || other?.path === '') return started;
+  }
+  // Without that name, an agent's checkout belongs to the main one around it.
+  const worktrees = dirname(here);
   const claude = dirname(worktrees);
-  if (basename(worktrees).toLowerCase() !== 'worktrees' || basename(claude).toLowerCase() !== '.claude') return root;
-  const started = process.env.CLAUDE_PROJECT_DIR;
-  const real = (path) => {
-    try {
-      return realpathSync.native(path);
-    } catch {
-      return resolve(path);
-    }
-  };
-  if (started && real(started) === real(root)) return root;
-  return kitRoot(dirname(claude)) ?? root;
+  if (basename(worktrees).toLowerCase() !== 'worktrees' || basename(claude).toLowerCase() !== '.claude') return here;
+  return kitRoot(dirname(claude)) ?? here;
 }
 
 async function main(input, root) {
@@ -87,6 +83,7 @@ async function main(input, root) {
       branch: branch ?? undefined,
       agentType,
       approvals: approvalsOf(state),
+      changeOpen: state !== null,
       budget: state?.budget,
       repoAt,
       resolvePath: createPathResolver({ root, cwd, home: homedir() }),
@@ -107,12 +104,12 @@ try {
 } catch {
   // decided below
 }
-const root = sessionRoot(typeof input?.cwd === 'string' ? input.cwd : process.cwd());
+const here = kitRoot(typeof input?.cwd === 'string' ? input.cwd : process.cwd());
 // Not a lab repo: this guard has no say. Return at once.
-if (root !== null) {
+if (here !== null) {
   try {
     if (input === null) throw new Error('the hook input is not JSON');
-    await main(input, root);
+    await main(input, await sessionRoot(here));
   } catch (error) {
     block(`lab managed guard: denied, because the guard could not decide (${error.message}). See "When the guard breaks" in lab/PROTOCOL.md section 12.`);
   }

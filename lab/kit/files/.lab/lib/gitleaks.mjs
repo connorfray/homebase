@@ -14,6 +14,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { git } from './git.mjs';
+import { stoppedBy } from './run.mjs';
 import { gitleaksPath } from './tools.mjs';
 
 const KIT_GITLEAKS = join(dirname(dirname(fileURLToPath(import.meta.url))), 'gitleaks');
@@ -70,7 +71,7 @@ export function runGitleaks({ root, base, required = false, exec = defaultExec }
   // Exit 0 is clean and 1 is leaks found. Anything else, or no report, is a scan that
   // did not happen, which is never a pass.
   if (![0, 1].includes(run.status) || !Array.isArray(findings)) {
-    const why = String(run.stderr ?? '').trim().split('\n').pop()?.slice(0, 160) || `exit ${run.status}`;
+    const why = stoppedBy(run, TIMEOUT_MS) ?? (String(run.stderr ?? '').trim().split('\n').pop()?.slice(0, 160) || `exit ${run.status}`);
     return { status: 'error', problems: [`gitleaks could not scan (${why})`] };
   }
   if (run.status === 1 && findings.length === 0) return { status: 'error', problems: ['gitleaks reported leaks and left an empty report'] };

@@ -21,9 +21,6 @@ import { approvalsOf, loadSchema, projectExtras, readState, updateState } from '
 
 const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob']);
-// A reply that lifts a denial, by rule. The denial writes the pending card, since the
-// lead cannot write state itself.
-const LIFTED_BY = { G7: 'gate change', G12: 'allow web', G13: 'budget +<N>' };
 
 function block(reason) {
   process.stderr.write(`${reason}\n`);
@@ -80,6 +77,7 @@ function main() {
     branch: branch ?? undefined,
     agentType,
     approvals: approvalsOf(state),
+    changeOpen: state !== null,
     budget: state?.budget,
     repoAt: (spec) => repoAt(cwd, spec),
     resolvePath: createPathResolver({ root: ROOT, cwd, home: homedir() }),
@@ -103,13 +101,13 @@ function main() {
     }
     return;
   }
-  const reply = LIFTED_BY[result.rule];
   let card = '';
-  if (reply && branch !== null && state !== null && !/does not lift|not on the lab's list/.test(result.reason)) {
+  if (result.reply && state !== null) {
+    // The denial writes the pending card, since the lead cannot write state itself.
     updateState(ROOT, branch, (s) => {
-      s.pendingCard = { id: `guard-${result.rule}`, replies: [reply, 'stop'] };
+      s.pendingCard = { id: `guard-${result.rule}`, replies: [result.reply, 'stop'] };
     });
-    card = ` Connor can lift this by typing \`${reply}\` as his whole message.`;
+    card = ` Connor can lift this by typing \`${result.reply}\` as his whole message.`;
   }
   block(`lab guard ${result.rule}: ${result.reason}${card}`);
 }

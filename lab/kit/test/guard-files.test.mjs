@@ -10,7 +10,7 @@ import { test } from 'node:test';
 
 import { decide } from '../files/.lab/lib/guard.mjs';
 import { createPathResolver } from '../files/.lab/lib/paths.mjs';
-import { fakeResolver } from './helpers.mjs';
+import { fakeResolver, makeRepo } from './helpers.mjs';
 
 const rules = JSON.parse(readFileSync(new URL('../files/.lab/rules.json', import.meta.url), 'utf8'));
 const contextWith = (extra = {}) => ({
@@ -166,18 +166,23 @@ function sandbox(t) {
   return { base, root, home };
 }
 
+// What the resolver returns for a path in the repository, and for one outside it.
+const at = (repo, other = null) => ({ repo, other, userClaude: false });
+const OUTSIDE = at(null);
+const USER_CLAUDE = { ...OUTSIDE, userClaude: true };
+
 test('resolver: relative, absolute, dotted and not-yet-existing paths', (t) => {
   const { base, root, home } = sandbox(t);
   const resolve = createPathResolver({ root, cwd: path.join(root, 'src'), home });
-  assert.deepEqual(resolve('../.lab/rules.json'), { repo: '.lab/rules.json', userClaude: false });
-  assert.deepEqual(resolve(path.join(root, '.lab', 'rules.json')), { repo: '.lab/rules.json', userClaude: false });
-  assert.deepEqual(resolve('new/deep/file.ts'), { repo: 'src/new/deep/file.ts', userClaude: false });
-  assert.deepEqual(resolve('..'), { repo: '', userClaude: false });
-  assert.deepEqual(resolve(path.join(base, 'elsewhere.txt')), { repo: null, userClaude: false });
-  assert.deepEqual(resolve('../../outside.txt'), { repo: null, userClaude: false });
-  assert.deepEqual(resolve('~/.claude/settings.json'), { repo: null, userClaude: true });
-  assert.deepEqual(resolve(path.join(home, '.claude')), { repo: null, userClaude: true });
-  assert.deepEqual(resolve('~/notes.txt'), { repo: null, userClaude: false });
+  assert.deepEqual(resolve('../.lab/rules.json'), at('.lab/rules.json'));
+  assert.deepEqual(resolve(path.join(root, '.lab', 'rules.json')), at('.lab/rules.json'));
+  assert.deepEqual(resolve('new/deep/file.ts'), at('src/new/deep/file.ts'));
+  assert.deepEqual(resolve('..'), at(''));
+  assert.deepEqual(resolve(path.join(base, 'elsewhere.txt')), OUTSIDE);
+  assert.deepEqual(resolve('../../outside.txt'), OUTSIDE);
+  assert.deepEqual(resolve('~/.claude/settings.json'), USER_CLAUDE);
+  assert.deepEqual(resolve(path.join(home, '.claude')), USER_CLAUDE);
+  assert.deepEqual(resolve('~/notes.txt'), OUTSIDE);
 });
 
 test('resolver: a link into a protected folder resolves to its real path', (t) => {
@@ -186,9 +191,9 @@ test('resolver: a link into a protected folder resolves to its real path', (t) =
   symlinkSync(path.join(root, '.lab'), path.join(root, 'src', 'innocent'), 'junction');
   symlinkSync(path.join(home, '.claude'), path.join(root, 'src', 'prefs'), 'junction');
   const resolve = createPathResolver({ root, cwd: root, home });
-  assert.deepEqual(resolve('src/innocent/rules.json'), { repo: '.lab/rules.json', userClaude: false });
-  assert.deepEqual(resolve('src/innocent/new-file.json'), { repo: '.lab/new-file.json', userClaude: false });
-  assert.deepEqual(resolve('src/prefs/settings.json'), { repo: null, userClaude: true });
+  assert.deepEqual(resolve('src/innocent/rules.json'), at('.lab/rules.json'));
+  assert.deepEqual(resolve('src/innocent/new-file.json'), at('.lab/new-file.json'));
+  assert.deepEqual(resolve('src/prefs/settings.json'), USER_CLAUDE);
 
   const context = contextWith({ resolvePath: resolve });
   const result = decide({ tool: 'Write', input: { file_path: 'src/innocent/rules.json' } }, context, rules);
@@ -242,4 +247,91 @@ test('G7: a link in an agent\'s checkout does not reach a protected file of the 
   const resolvePath = createPathResolver({ root: base, cwd: checkout, home: path.join(base, 'home') });
   allowed('src/new.ts', { resolvePath });
   deniedBy('G7', 'src/innocent/rules.json', { resolvePath });
+});
+
+test('resolver: a path in another checkout of the same repository is found there', (t) => {
+  const repo = makeRepo(t);
+  const base = path.dirname(repo.root);
+  const home = path.join(base, 'home');
+  const beside = path.join(base, 'repo-session');
+  const within = path.join(repo.root, 'wt', 'inner');
+  const agent = path.join(repo.root, '.claude', 'worktrees', 'agent-1');
+  repo.git('worktree', 'add', '-q', beside, '-b', 'lab/beside');
+  repo.git('worktree', 'add', '-q', within, '-b', 'lab/within');
+  repo.git('worktree', 'add', '-q', agent, '-b', 'worktree-agent-1');
+  // A second clone is a repository of its own, and so is a folder git knows nothing of.
+  repo.git('clone', '-q', repo.root, path.join(base, 'clone'));
+  mkdirSync(path.join(base, 'plain'));
+
+  const from = (root) => createPathResolver({ root, cwd: root, home });
+  const main = from(repo.root);
+  assert.deepEqual(main('.github/x.yml'), at('.github/x.yml'));
+  assert.deepEqual(main('../repo-session/.github/x.yml'), at(null, { top: beside, path: '.github/x.yml' }));
+  assert.deepEqual(main('.github/x.yml', ['../repo-session']), at(null, { top: beside, path: '.github/x.yml' }));
+  assert.deepEqual(main(beside), at(null, { top: beside, path: '' }));
+  assert.deepEqual(main('wt/inner/src/a.ts'), at('wt/inner/src/a.ts', { top: within, path: 'src/a.ts' }));
+  assert.deepEqual(main('.claude/worktrees/agent-1/src/a.ts'), at('.claude/worktrees/agent-1/src/a.ts', { top: agent, path: 'src/a.ts' }));
+  for (const other of ['../clone/.github/x.yml', '../plain/.github/x.yml', '..']) assert.deepEqual(main(other), OUTSIDE, other);
+
+  // The session may itself have started in one: then the main folder is the other one.
+  assert.deepEqual(from(beside)('.github/x.yml'), at('.github/x.yml'));
+  assert.deepEqual(from(beside)('../repo/.lab/rules.json'), at(null, { top: repo.root, path: '.lab/rules.json' }));
+
+  // A link into it is followed, and a repository made inside it does not hide it.
+  symlinkSync(path.join(beside), path.join(repo.root, 'innocent'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.deepEqual(main('innocent/.github/x.yml'), at(null, { top: beside, path: '.github/x.yml' }));
+  mkdirSync(path.join(beside, '.github', '.git'), { recursive: true });
+  assert.deepEqual(main('../repo-session/.github/x.yml'), at(null, { top: beside, path: '.github/x.yml' }));
+
+  // Git can also write the link between the two as a relative path.
+  const linked = readFileSync(path.join(beside, '.git'), 'utf8').trim().slice('gitdir: '.length);
+  // On Windows git hides this file, and a hidden file cannot be written over.
+  rmSync(path.join(beside, '.git'));
+  writeFileSync(path.join(beside, '.git'), `gitdir: ${path.relative(beside, linked)}\n`);
+  assert.deepEqual(main('../repo-session/.github/x.yml'), at(null, { top: beside, path: '.github/x.yml' }));
+});
+
+// Sessions in /repo, with one other checkout beside it and one inside it.
+const others = { resolvePath: fakeResolver({ others: ['/repo-session', '/repo/wt/inner'] }) };
+
+test('G7 to G9: the protected files of another checkout of the repository', () => {
+  for (const top of ['../repo-session', '/repo-session', 'wt/inner']) {
+    for (const file of ['.lab/rules.json', '.github/workflows/ci.yml', '.claude/settings.json', 'CLAUDE.md', 'apps/web/AGENTS.md', '.mcp.json']) {
+      deniedBy('G7', `${top}/${file}`, others);
+      // It is another branch, and so another PR: Connor's word for this one does not count.
+      deniedBy('G7', `${top}/${file}`, { ...others, ...gateChange });
+    }
+    deniedBy('G8', `${top}/.lab/work/lab/y/state.json`, others);
+    deniedBy('G9', `${top}/.claude/settings.local.json`, { ...others, ...gateChange });
+    for (const file of ['apps/web/src/main.tsx', 'docs/DECISIONS/0021.md', '.lab/tmp/x', '.lab/work/lab/y/brief.md']) allowed(`${top}/${file}`, others);
+  }
+  // The session's own files are judged as before.
+  deniedBy('G7', '.github/workflows/ci.yml', others);
+  allowed('.github/workflows/ci.yml', { ...others, ...gateChange });
+  allowed('../another-repo/.github/workflows/ci.yml', others);
+  // The denial names the folder to start Claude in, and offers no reply.
+  const { reason, reply } = write('../repo-session/.github/workflows/ci.yml', others);
+  assert.match(reason, /in another checkout of this repository.*started from a terminal in \/repo-session, and stop$/);
+  assert.equal(reply, undefined);
+});
+
+test('G7: the records that git and the guard know a checkout by', () => {
+  for (const file of ['../repo-session/.git', 'wt/inner/.git', '.git', '.git/worktrees', '.git/worktrees/repo-session/commondir', '.claude/worktrees/agent-1/.git']) {
+    deniedBy('G7', file, others);
+    deniedBy('G7', file, { ...others, ...gateChange });
+    assert.equal(write(file, { ...others, changeOpen: true }).reply, undefined, file);
+  }
+  for (const file of ['../another-repo/.git', 'vendor/lib/.git', '.gitignore', '.gitattributes']) allowed(file, others);
+});
+
+test('G7 offers `gate change` only where a change is in progress to record it', () => {
+  const during = write('.lab/rules.json', { changeOpen: true });
+  assert.equal(during.reply, 'gate change');
+  assert.match(during.reason, /Show Connor the card that offers `gate change` and stop$/);
+  const outside = write('.lab/rules.json', { changeOpen: false });
+  assert.equal(outside.reply, undefined);
+  assert.match(outside.reason, /No lab change is in progress here.*started with \/lab, or is his to make by hand, and stop$/);
+  // G8 and G9 have no reply in any case.
+  assert.equal(write('.lab/work/canary.json', { changeOpen: true }).reply, undefined);
+  assert.equal(write('.claude/settings.local.json', { changeOpen: true }).reply, undefined);
 });

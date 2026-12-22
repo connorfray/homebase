@@ -2,10 +2,11 @@
 //   G7  kit, workflow and Claude settings files, unless Connor typed `gate change`
 //   G8  lab state under .lab/work/, except the brief
 //   G9  .claude/settings.local.json and the user's ~/.claude folder; nothing lifts it
-// classifyPath() is shared by the file tools here and by shell writes.
+// They hold in every checkout of the repository, not only in the one the session's lab
+// runs from. classifyPath() is shared by the file tools here and by shell writes.
 
 import { firstFileMatch } from './glob.mjs';
-import { deny } from './guard-util.mjs';
+import { deny, denyUntil, strictest } from './guard-util.mjs';
 
 export const FILE_TOOLS = { Edit: 'file_path', Write: 'file_path', NotebookEdit: 'notebook_path' };
 
@@ -41,36 +42,67 @@ export function insideCheckout(repoPath) {
 }
 
 // True for the folder itself and for everything in it.
-const isUnder = (path, folder) => {
+export const isUnder = (path, folder) => {
   const lower = path.toLowerCase();
   return lower === folder || lower.startsWith(`${folder}/`);
 };
 
-// Which rule protects a resolved path ({repo, userClaude} from the path resolver), given
-// the rules that are active. Returns a denial or null.
-export function classifyPath(resolved, shown, active, context) {
-  const { userClaude } = resolved;
-  if (userClaude && active.has('G9')) {
-    return deny('G9', `${shown} is in your user .claude folder, which a session may not change`);
+// Where a resolved path lies in the checkouts of this repository: [{path, folder}], with
+// the path as it reads inside that checkout. `folder` is null for the session's own
+// checkout, and for an agent's under .claude/worktrees/, which works on the same change.
+// Any other checkout holds another branch, so it is named by its top folder.
+export function placesOf({ repo, other }) {
+  const places = repo === null ? [] : [{ path: insideCheckout(repo), folder: null }];
+  const path = other ? insideCheckout(other.path) : null;
+  // An agent's checkout is both, and its prefix is off already.
+  if (path !== null && path !== places[0]?.path) places.push({ path, folder: other.top });
+  return places;
+}
+
+// The G7 denial for a write that `gate change` lifts. The reply is recorded on the change
+// in progress, so without one there is nothing it could lift.
+export function denyGateFile(what, context) {
+  if (context.changeOpen === false) {
+    return deny('G7', `${what}. No lab change is in progress here, so typing \`gate change\` lifts nothing: tell Connor the edit needs a change started with /lab, or is his to make by hand, and stop`);
   }
-  if (resolved.repo === null) return null;
-  const repo = insideCheckout(resolved.repo);
-  if (active.has('G9') && firstFileMatch(G9_GLOBS, repo)) {
+  return denyUntil('G7', `${what}. Show Connor the card that offers \`gate change\` and stop`, 'gate change');
+}
+
+// Git's own record of a checkout: the .git at its top, and the folder in the shared .git
+// that a linked one's .git file leads to. The path resolver finds a checkout by them, so
+// moving one away would end the protection of every file in it.
+const isCheckoutRecord = (path) => path.toLowerCase() === '.git' || isUnder(path, '.git/worktrees');
+
+function classifyPlace({ path, folder }, shown, active, context) {
+  if (active.has('G7') && isCheckoutRecord(path)) {
+    return deny('G7', `${shown} is how git and the guard know a checkout, so a session may not change it by hand: \`git worktree\` adds, moves and removes checkouts`);
+  }
+  if (active.has('G9') && firstFileMatch(G9_GLOBS, path)) {
     return deny('G9', `${shown} can switch the lab's hooks off, so a session may not change it`);
   }
-  if (isUnder(repo, '.lab/work')) {
-    const brief = repo.toLowerCase().endsWith('/brief.md');
+  if (isUnder(path, '.lab/work')) {
+    const brief = path.toLowerCase().endsWith('/brief.md');
     if (brief || !active.has('G8')) return null;
     return deny('G8', `${shown} is lab state: only the lab scripts write it`);
   }
-  if (isUnder(repo, '.lab/tmp')) return null;
-  if (active.has('G7') && firstFileMatch(G7_GLOBS, repo) && !context.approvals?.gateChange) {
-    return deny(
-      'G7',
-      `${shown} is a kit, workflow or Claude settings file. Show Connor the card that offers \`gate change\` and stop`,
-    );
+  if (isUnder(path, '.lab/tmp') || !active.has('G7') || !firstFileMatch(G7_GLOBS, path)) return null;
+  const what = `${shown} is a kit, workflow or Claude settings file`;
+  // An approval is for one PR, and another checkout is another branch.
+  if (folder !== null) {
+    return deny('G7', `${what} in another checkout of this repository, where typing \`gate change\` here lifts nothing: tell Connor the edit needs Claude started from a terminal in ${folder}, and stop`);
   }
-  return null;
+  return context.approvals?.gateChange ? null : denyGateFile(what, context);
+}
+
+// Which rule protects a resolved path ({repo, other, userClaude} from the path resolver),
+// given the rules that are active. Returns a denial or null.
+//   context.approvals   Connor's recorded replies for the change in progress
+//   context.changeOpen  false when no lab change is in progress
+export function classifyPath(resolved, shown, active, context) {
+  if (resolved.userClaude && active.has('G9')) {
+    return deny('G9', `${shown} is in your user .claude folder, which a session may not change`);
+  }
+  return strictest(placesOf(resolved).map((place) => classifyPlace(place, shown, active, context)));
 }
 
 // Edit, Write and NotebookEdit.

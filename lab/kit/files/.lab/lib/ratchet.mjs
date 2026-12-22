@@ -9,13 +9,13 @@
 // - Playwright lists every test for each project, with `expectedStatus: "skipped"` on a
 //   `test.skip`, so its skips are counted as skips.
 
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { git, tryGit } from './git.mjs';
+import { runCommand } from './run.mjs';
 
-const TIMEOUT_MS = 10 * 60 * 1000;
+const LIST_LIMIT_MS = 10 * 60 * 1000;
 
 // Counts a `vitest list --json` file: {tests, skipped}.
 export function countVitestList(text) {
@@ -72,7 +72,7 @@ function listCommand(name, mapped, file) {
   return null;
 }
 
-const shellExec = (command, { cwd, env }) => spawnSync(command, { cwd, shell: true, encoding: 'utf8', timeout: TIMEOUT_MS, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+const shellExec = (command, { cwd, env }) => runCommand(command, { cwd, env, limitMs: LIST_LIMIT_MS });
 
 // Counts the tests of the tree in `dir`: {counts, errors}.
 export function listCounts({ dir, commands, tmp, tag, exec = shellExec }) {
@@ -84,9 +84,9 @@ export function listCounts({ dir, commands, tmp, tag, exec = shellExec }) {
     const list = listCommand(name, commands[name], file);
     if (list === null) continue;
     rmSync(file, { force: true });
-    exec(list.command, { cwd: dir, env: list.env ?? {} });
+    const { stopped } = exec(list.command, { cwd: dir, env: list.env ?? {} });
     try {
-      if (!existsSync(file)) throw new Error('the runner left no list');
+      if (!existsSync(file)) throw new Error(stopped ?? 'the runner left no list');
       counts[name] = list.read();
     } catch (error) {
       errors.push(`${name}: the tests could not be listed (${error.message})`);

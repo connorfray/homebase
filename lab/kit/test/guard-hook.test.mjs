@@ -20,27 +20,10 @@ import {
   withLock,
   writeState,
 } from '../files/.lab/lib/state.mjs';
-import { makeRepo } from './helpers.mjs';
+import { ISO, makeRepo, newState, SHA256 } from './helpers.mjs';
 
 const SHA = 'a'.repeat(40);
-const SHA256 = 'b'.repeat(64);
-const ISO = '2026-12-19T17:31:36Z';
-const newState = (overrides = {}) => ({
-  base: SHA,
-  phase: 'build',
-  lane: { predicted: 'quick', computed: null, labeled: null, raised: null, effective: 'quick', reasons: [] },
-  task: { text: 'add a dark mode switch', promptSha256: SHA256 },
-  approvals: [],
-  decisions: [],
-  checks: [],
-  acceptance: [],
-  reviews: [],
-  meter: { reliable: false, contextPeak: 0, transcripts: {} },
-  budget: { ceilingUsd: 3, prSpendUsd: 0, raisesUsd: [] },
-  canaries: {},
-  outsideText: [],
-  ...overrides,
-});
+
 
 // Runs the hook as Claude Code would. Returns {code, err}.
 function hook(repo, toolName, toolInput, extra = {}) {
@@ -338,4 +321,48 @@ test('wildcards with full paths, on this machine\'s own kind of path', (t) => {
   assert.match(remove(path.join(checkout, '.lab', '*')).err, /^lab guard G7: /);
   assert.match(remove(path.join(repo.root, '.claude', '*')).err, /^lab guard G7: /);
   assert.match(remove(['..', '..', 'settings.*'].join(path.sep)).err, /^lab guard G7: /);
+});
+
+test('another checkout of the repository: its protected files stay protected, and no card is offered', (t) => {
+  const repo = labRepo(t);
+  const beside = path.join(path.dirname(repo.root), 'repo-session');
+  repo.git('worktree', 'add', '-q', beside, '-b', 'claude/session');
+  writeState(repo.root, 'lab/x', newState({ approvals: [{ kind: 'reply', value: 'gate change', promptSha256: SHA256, at: ISO }] }));
+  const workflow = path.join(beside, '.github', 'workflows', 'lab-gate.yml');
+  const edit = (file, extra) => hook(repo, 'Edit', { file_path: file, old_string: 'a', new_string: 'b' }, extra);
+  // Named in full, from inside it, and through the shell.
+  const there = { cwd: beside };
+  for (const denied of [edit(workflow), edit('.github/workflows/lab-gate.yml', there), hook(repo, 'PowerShell', { command: `Remove-Item "${workflow}"` }), bash(repo, 'git restore .github/workflows/lab-gate.yml', there)]) {
+    assert.equal(denied.code, 2);
+    assert.match(denied.err, /^lab guard G7: .*in another checkout of this repository/);
+    assert.ok(denied.err.includes(`started from a terminal in ${beside}`), denied.err);
+    assert.doesNotMatch(denied.err, /Connor can lift this/);
+  }
+  assert.equal(readState(repo.root, 'lab/x').pendingCard, undefined);
+  assert.match(edit(path.join(beside, '.claude', 'settings.local.json')).err, /^lab guard G9: /);
+  assert.match(edit(path.join(beside, '.lab', 'work', 'canary.json')).err, /^lab guard G8: /);
+  // Ordinary work there goes on, and the approval still counts for this checkout.
+  assert.deepEqual(edit(path.join(beside, 'src', 'a.ts')), { code: 0, err: '', out: '' });
+  assert.equal(bash(repo, 'git add -A && git commit -m "work"', there).code, 0);
+  assert.equal(bash(repo, 'git push origin claude/session', there).code, 0);
+  assert.equal(edit(path.join(repo.root, '.github', 'workflows', 'lab-gate.yml')).code, 0);
+});
+
+test('with no change in progress a denial says so, instead of asking for `gate change`', (t) => {
+  const repo = labRepo(t);
+  for (const denied of [hook(repo, 'Write', { file_path: 'CLAUDE.md', content: 'x' }), bash(repo, 'rm .lab/*.json'), bash(repo, 'git apply x.patch')]) {
+    assert.equal(denied.code, 2);
+    assert.match(denied.err, /^lab guard G7: /);
+    assert.doesNotMatch(denied.err, /Show Connor the card|Connor can lift this|needs `gate change`/);
+  }
+  assert.equal(readState(repo.root, 'lab/x'), null);
+});
+
+test('a denial that no reply lifts writes no card', (t) => {
+  const repo = labRepo(t);
+  writeState(repo.root, 'lab/x', newState());
+  const link = bash(repo, 'ln -s src other');
+  assert.match(link.err, /^lab guard G7: creating a link is not allowed/);
+  assert.doesNotMatch(link.err, /Connor can lift this/);
+  assert.equal(readState(repo.root, 'lab/x').pendingCard, undefined);
 });

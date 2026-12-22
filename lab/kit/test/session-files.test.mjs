@@ -29,7 +29,7 @@ const ACTING_TOOLS = ['Bash', 'PowerShell', 'Monitor', 'Edit', 'Write', 'Noteboo
 test('lab-reviewer: the frontmatter section 12 specifies', () => {
   const { fields, body } = frontmatter(read('../files/.claude/agents/lab-reviewer.md'));
   assert.equal(fields.name, 'lab-reviewer');
-  assert.equal(fields.model, 'claude-opus-5-5');
+  assert.equal(fields.model, 'claude-opus-5-6');
   assert.equal(fields.effort, 'high');
   assert.deepEqual(list(fields.tools), ['Read', 'Grep', 'Glob']);
   assert.deepEqual(list(fields.disallowedTools), ACTING_TOOLS);

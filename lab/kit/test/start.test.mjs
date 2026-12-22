@@ -49,7 +49,7 @@ function ready(t, { task = '/lab fix the cart total' } = {}) {
   repo.commit('install the kit');
   repo.git('update-ref', 'refs/remotes/origin/main', 'main');
   for (const event of ['SessionStart', 'UserPromptSubmit', 'PreToolUse']) {
-    recordCanary(repo.root, { event, cliVersion: '2.1.337', permissionMode: 'auto', sessionId: SESSION, at: ISO });
+    recordCanary(repo.root, { event, cliVersion: MIN_CLAUDE_CODE, permissionMode: 'auto', sessionId: SESSION, at: ISO });
   }
   if (task !== null) {
     repo.write('.lab/work/pending-task.json', JSON.stringify({ text: task.replace(/^\/lab /, ''), promptSha256: 'b'.repeat(64), sessionId: SESSION, at: ISO }));
@@ -96,8 +96,8 @@ test('each start-up check refuses on its own, with a fix', (t) => {
   const other = startProblems(deps({ env: { CLAUDE_CODE_SESSION_ID: 'session-2', CLAUDE_CODE_FORK_SUBAGENT: '0' } }));
   assert.deepEqual(checks(other), ['hooks', 'hooks', 'hooks']);
   assert.match(other[0].problem, /SessionStart hook has not fired in this session/);
-  recordCanary(repo.root, { event: 'PreToolUse', cliVersion: '2.1.313', permissionMode: 'auto', sessionId: SESSION, at: ISO });
-  only({}, 'version', new RegExp(`2\\.1\\.313 is below the kit minimum ${MIN_CLAUDE_CODE.replace(/\./g, '\\.')}`));
+  recordCanary(repo.root, { event: 'PreToolUse', cliVersion: '2.1.353', permissionMode: 'auto', sessionId: SESSION, at: ISO });
+  only({}, 'version', new RegExp(`2\\.1\\.353 is below the kit minimum ${MIN_CLAUDE_CODE.replace(/\./g, '\\.')}`));
   recordCanary(repo.root, { event: 'PreToolUse', cliVersion: 'unknown', permissionMode: 'auto', sessionId: SESSION, at: ISO });
   only({}, 'version', /unknown is below/);
   recordCanary(repo.root, { event: 'PreToolUse', cliVersion: '2.2.0', permissionMode: 'auto', sessionId: SESSION, at: ISO });

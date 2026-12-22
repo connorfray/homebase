@@ -36,7 +36,7 @@ export function listChanges(root) {
 }
 
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 3)}...` : text);
-const WHY = { 'zero-tests': 'no test ran', 'no-report': 'no test report', assertion: 'a test failed', error: 'an error', unmapped: 'unmapped', found: 'problems found' };
+const WHY = { 'zero-tests': 'no test ran', 'no-report': 'no test report', assertion: 'a test failed', error: 'an error', timeout: "stopped at the lab's time limit", unmapped: 'unmapped', found: 'problems found' };
 
 // The lines for one change.
 function changeLines(root, { branch, state }) {
