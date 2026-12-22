@@ -232,8 +232,11 @@ export function writeKit({ project, kit = KIT, kitCommit, now = new Date(), fres
 // git with a given environment (kit-test passes one without the machine's own config).
 const gitWith = (env) => (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
+// The branch that each mode puts its commit on.
+const branchOf = (mode, version) => ({ install: `lab/install-kit-${version}`, update: `lab/kit-${version}`, repair: 'lab/repair', uninstall: 'lab/uninstall-kit' })[mode];
+
 // Why the installer may not run: a list of reasons. Empty means go.
-//   mode  "install", "update" or "repair"
+//   mode  "install", "update", "repair" or "uninstall"
 export function installProblems({ project, homebase, mode, env = process.env, kit = KIT, fresh = false }) {
   const git = gitWith(env);
   const problems = [];
@@ -255,6 +258,8 @@ export function installProblems({ project, homebase, mode, env = process.env, ki
     const dirty = git(project, 'status', '--porcelain', '--untracked-files=all').split('\n').filter((line) => line !== '' && !isLeftover(line));
     if (dirty.length > 0) problems.push('the project has uncommitted changes');
     if (git(project, 'branch', '--show-current') !== 'main') problems.push('the project is not on main: run `git switch main; git pull`');
+    const branch = branchOf(mode, kitVersion(kit));
+    if (git(project, 'branch', '--list', branch) !== '') problems.push(`the branch ${branch} is there from an earlier run. If its pull request is still open, go on with that one. If not, delete the branch: git branch -D ${branch}`);
   } catch (error) {
     problems.push(`the project folder is not a git repository with a first commit (${error.message.split('\n')[0]})`);
   }
@@ -386,8 +391,10 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
   const git = gitWith(env);
   const problems = installProblems({ project, homebase, mode, env, kit, fresh });
   if (problems.length > 0) return { ok: false, lines: ['The installer cannot run:', ...problems.map((p) => `- ${p}`)] };
+  const version = kitVersion(kit);
+  const branch = branchOf(mode, version);
+  git(project, 'switch', '--quiet', '--create', branch);
   if (mode === 'uninstall') {
-    git(project, 'switch', '--quiet', '--create', 'lab/uninstall-kit');
     const result = removeKit({ project, kit });
     // With the kit's lines gone from .gitignore, `git add` would take the working files too.
     git(project, 'add', '--all', '--', '.', ...WORK_FOLDERS.map((folder) => `:(exclude)${folder}`));
@@ -395,9 +402,9 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
     const left = WORK_FOLDERS.filter((folder) => existsSync(join(project, folder)));
     return {
       ok: true,
-      branch: 'lab/uninstall-kit',
+      branch,
       lines: [
-        `Lab kit removed on branch lab/uninstall-kit: ${result.removed.length} files deleted, ${result.unmerged.length} files unmerged.`,
+        `Lab kit removed on branch ${branch}: ${result.removed.length} files deleted, ${result.unmerged.length} files unmerged.`,
         "Kept, since they are the project's own: .lab/project.json, .lab/quarantine.json, .dependency-cruiser.cjs and docs/lab/.",
         ...(left.length > 0 ? [`The lab's working files stay in this folder and are not committed: ${left.map((folder) => `${folder}/`).join(', ')}. Delete them once you need none of them.`] : []),
         "The kit's hooks are gone, so cloud sessions on this app no longer show in the session widget. To keep them there, add code-widget's hooks to .claude/settings.json.",
@@ -405,9 +412,6 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
       ],
     };
   }
-  const version = kitVersion(kit);
-  const branch = { install: `lab/install-kit-${version}`, update: `lab/kit-${version}`, repair: 'lab/repair' }[mode];
-  git(project, 'switch', '--quiet', '--create', branch);
   // The project's own edits to kit files are about to be overwritten: keep them as a patch.
   const lockPath = join(project, '.lab', 'lock.json');
   const saved = mode !== 'install' && existsSync(lockPath) ? saveLocalEdits({ project, homebase, lock: readJson(lockPath), env }) : null;
@@ -450,7 +454,9 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
   }
   git(project, 'add', '--all');
   if (git(project, 'status', '--porcelain') === '') {
-    return { ok: true, branch, lines: [`Nothing to change: the project already holds kit ${version}.`] };
+    git(project, 'switch', '--quiet', 'main');
+    git(project, 'branch', '--quiet', '--delete', branch);
+    return { ok: true, lines: [`Nothing to change: the project already holds kit ${version}.`] };
   }
   git(project, 'commit', '--quiet', '--message', `${mode === 'install' ? 'Install' : mode === 'update' ? 'Update to' : 'Repair'} lab kit ${version}`);
   const next = mode === 'install' ? 'pr --kit-install' : 'pr --kit-update';

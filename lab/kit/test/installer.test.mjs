@@ -309,11 +309,11 @@ test('update: same version changes nothing, an older kit is refused, and install
   const same = runInstall({ project: repo.root, homebase: homebase.root, mode: 'update', env });
   assert.equal(same.ok, true);
   assert.match(same.lines[0], /^Nothing to change: the project already holds kit /);
+  assert.deepEqual([repo.git('branch', '--show-current'), repo.git('branch', '--list', 'lab/kit-*')], ['main', ''], 'no empty branch stays behind');
   // An older kit in the homebase clone: a downgrade.
   const old = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'lab-kit-old-')));
   t.after(() => rmSync(old, { recursive: true, force: true }));
   writeFileSync(path.join(old, 'VERSION'), '0.0.9\n');
-  repo.git('switch', '-q', 'main');
   assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'update', env, kit: old }).join('\n'), new RegExp(`kit 0\\.0\\.9 is older than the installed ${kitVersion()}: downgrades are refused`));
   assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'repair', env, kit: old }).join('\n'), new RegExp(`repair restores the locked release \\(${kitVersion()}\\)`));
 });
@@ -334,6 +334,11 @@ test('repair restores a kit file that was changed, on its own branch', (t) => {
   assert.deepEqual([result.branch, repo.git('log', '-1', '--format=%s')], ['lab/repair', `Repair lab kit ${kitVersion()}`]);
   assert.deepEqual(kitDrift(repo.root, lock), []);
   assert.equal(repo.git('diff', '--name-only', 'main...HEAD'), '.lab/hooks/guard.mjs');
+  // The branch of that run is in the way of the next one, and git's own error says little.
+  repo.git('switch', '-q', 'main');
+  const again = runInstall({ project: repo.root, homebase: homebase.root, mode: 'repair', env });
+  assert.deepEqual([again.ok, again.lines.slice(1)], [false, ['- the branch lab/repair is there from an earlier run. If its pull request is still open, go on with that one. If not, delete the branch: git branch -D lab/repair']]);
+  assert.equal(repo.git('branch', '--show-current'), 'main');
 });
 
 test('files the lab left behind do not count as uncommitted changes', (t) => {

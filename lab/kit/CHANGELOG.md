@@ -54,7 +54,8 @@
 - The installer reads the files it has a part in before it changes anything. A comment in
   `.claude/settings.json` stopped it halfway, on a new branch with half the kit written; now
   it names the file and stops on main. A byte order mark, which some Windows editors put in
-  front of a file, no longer matters.
+  front of a file, no longer matters. A branch left from an earlier run is named, with the
+  way out: a second `repair` died of git's own error.
 - Uninstalling no longer commits the lab's working files. The kit's lines in `.gitignore`
   kept `.lab/work/` and `.lab/tmp/` out of git, and uninstall takes those lines out before
   it commits. The files stay in the folder, and the output names them.
