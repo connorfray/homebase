@@ -221,7 +221,7 @@ export function writeKit({ project, kit = KIT, kitCommit, now = new Date(), fres
   }
   // The lock changes only when the kit does: writing the same release again keeps the
   // lock as it is, install time and commit included.
-  const existing = read('.lab/lock.json') === null ? null : JSON.parse(read('.lab/lock.json'));
+  const existing = read('.lab/lock.json') === null ? null : parseJson(read('.lab/lock.json'));
   const same = existing !== null && existing.kitVersion === release.kitVersion && JSON.stringify(existing.files) === JSON.stringify(release.files);
   const lock = same ? existing : { kitVersion: release.kitVersion, kitCommit, installedAt: now.toISOString().replace(/\.\d+Z$/, 'Z'), files: release.files };
   write('.lab/lock.json', `${JSON.stringify(assertValid(schemaOf('lock'), lock, 'the lock'), null, 2)}\n`);
@@ -244,12 +244,15 @@ export function installProblems({ project, homebase, mode, env = process.env, ki
   if (env.CLAUDECODE === '1') {
     problems.push('this is a Claude Code shell (or an IDE terminal that sets CLAUDECODE): close every session and use a plain PowerShell window');
   }
-  try {
-    if (git(homebase, 'branch', '--show-current') !== 'main') problems.push('homebase is not on main: run `git switch main; git pull` there');
-    else if (git(homebase, 'rev-parse', 'HEAD') !== git(homebase, 'rev-parse', 'origin/main')) problems.push('homebase main is not at origin/main: run `git pull` there');
-    if (git(homebase, 'status', '--porcelain', '--', 'lab/kit') !== '') problems.push('homebase has local changes under lab/kit');
-  } catch (error) {
-    problems.push(`homebase cannot be read as a git clone (${error.message.split('\n')[0]})`);
+  // Taking the kit out writes no release, so homebase may then be in any state.
+  if (mode !== 'uninstall') {
+    try {
+      if (git(homebase, 'branch', '--show-current') !== 'main') problems.push('homebase is not on main: run `git switch main; git pull` there');
+      else if (git(homebase, 'rev-parse', 'HEAD') !== git(homebase, 'rev-parse', 'origin/main')) problems.push('homebase main is not at origin/main: run `git pull` there');
+      if (git(homebase, 'status', '--porcelain', '--', 'lab/kit') !== '') problems.push('homebase has local changes under lab/kit');
+    } catch (error) {
+      problems.push(`homebase cannot be read as a git clone (${error.message.split('\n')[0]})`);
+    }
   }
   try {
     // Files the lab itself leaves behind (a doctor run's canary record, reports, repro
@@ -263,22 +266,24 @@ export function installProblems({ project, homebase, mode, env = process.env, ki
   } catch (error) {
     problems.push(`the project folder is not a git repository with a first commit (${error.message.split('\n')[0]})`);
   }
-  // The files the kit has a part in are tried now: one it cannot read would stop the
-  // installer halfway.
-  for (const { target, source, merge } of [...MERGES, { target: 'package.json', merge: parseJson }]) {
+  // Every file of the project that the installer reads is tried now: one that it cannot
+  // read would stop it halfway.
+  const plain = ['package.json', '.lab/lock.json', ...(mode === 'uninstall' ? [] : ['.lab/project.json'])];
+  const held = {};
+  for (const { target, source, merge } of [...MERGES, ...plain.map((name) => ({ target: name, merge: parseJson }))]) {
     const file = join(project, target);
     if (!existsSync(file)) continue;
     try {
-      merge(readFileSync(file, 'utf8'), source && readFileSync(join(KIT, 'merge', source), 'utf8'));
+      held[target] = merge(readFileSync(file, 'utf8'), source && readFileSync(join(KIT, 'merge', source), 'utf8'));
     } catch (error) {
       const hint = target.endsWith('.json') ? '. JSON has no comments and no comma after the last entry: take them out and commit that first' : '';
       problems.push(`the installer cannot read ${target}: ${error.message.split('\n')[0]}${hint}`);
     }
   }
-  const lockPath = join(project, '.lab', 'lock.json');
-  const lock = existsSync(lockPath) ? readJson(lockPath) : null;
-  if (mode === 'uninstall' && lock === null) return [...problems.filter((p) => !p.startsWith('homebase')), 'the kit is not installed here'];
-  if (mode === 'uninstall') return problems.filter((p) => !p.startsWith('homebase'));
+  const lock = held['.lab/lock.json'] ?? null;
+  // A lock that cannot be read is in the list already, and the rest depends on it.
+  if (lock === null && existsSync(join(project, '.lab', 'lock.json'))) return problems;
+  if (mode === 'uninstall') return lock === null ? [...problems, 'the kit is not installed here'] : problems;
   if (fresh && mode !== 'install') problems.push('`--new` goes with `install` only');
   if (fresh && existsSync(join(project, 'package.json'))) problems.push('this repo already has a package.json: `--new` is for a new repo. Use `install`');
   if (mode === 'install' && lock !== null) problems.push(`the kit is already installed (${lock.kitVersion}): use \`update\``);
@@ -381,7 +386,7 @@ export function guardCanary(project, env = process.env) {
   return null;
 }
 
-// install, update and repair: checks, a branch, the kit files and one commit.
+// install, update, repair and uninstall: checks, a branch, the kit files and one commit.
 // Returns {ok, lines, branch?}.
 //   run  (command, cwd) => {status, stdout, stderr}: given by the command line, so that
 //        the installer runs `npm install`, `lab baseline` and doctor itself. Without it
@@ -391,27 +396,55 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
   const git = gitWith(env);
   const problems = installProblems({ project, homebase, mode, env, kit, fresh });
   if (problems.length > 0) return { ok: false, lines: ['The installer cannot run:', ...problems.map((p) => `- ${p}`)] };
-  const version = kitVersion(kit);
-  const branch = branchOf(mode, version);
+  const branch = branchOf(mode, kitVersion(kit));
   git(project, 'switch', '--quiet', '--create', branch);
-  if (mode === 'uninstall') {
-    const result = removeKit({ project, kit });
-    // With the kit's lines gone from .gitignore, `git add` would take the working files too.
-    git(project, 'add', '--all', '--', '.', ...WORK_FOLDERS.map((folder) => `:(exclude)${folder}`));
-    git(project, 'commit', '--quiet', '--message', 'Uninstall the lab kit');
-    const left = WORK_FOLDERS.filter((folder) => existsSync(join(project, folder)));
-    return {
-      ok: true,
-      branch,
-      lines: [
-        `Lab kit removed on branch ${branch}: ${result.removed.length} files deleted, ${result.unmerged.length} files unmerged.`,
-        "Kept, since they are the project's own: .lab/project.json, .lab/quarantine.json, .dependency-cruiser.cjs and docs/lab/.",
-        ...(left.length > 0 ? [`The lab's working files stay in this folder and are not committed: ${left.map((folder) => `${folder}/`).join(', ')}. Delete them once you need none of them.`] : []),
-        "The kit's hooks are gone, so cloud sessions on this app no longer show in the session widget. To keep them there, add code-widget's hooks to .claude/settings.json.",
-        "Open the PR yourself (the lab script is gone from this branch) and merge it. Then remove the repo's ruleset if you no longer want it.",
-      ],
-    };
+  // What a run says that stops from here on. Main had no changes, so the way back loses none.
+  const stopped = (...reasons) => ({
+    ok: false,
+    branch,
+    lines: [...reasons, `Nothing was committed. The files are on branch ${branch}.`, `To go back: git reset --hard ; git clean -fd ; git switch main ; git branch -D ${branch}`],
+  });
+  try {
+    if (mode === 'uninstall') return takeOut({ project, kit, git, branch });
+    return putIn({ project, homebase, mode, env, kit, fresh, run, commands, git, branch, stopped });
+  } catch (error) {
+    // A file that another program holds open, a full disk, a hook of the project's own.
+    return stopped('The installer stopped:', ...String(error.message).trim().split('\n').slice(0, 8));
   }
+}
+
+// The part of runInstall that takes the kit out.
+function takeOut({ project, kit, git, branch }) {
+  const isIgnored = (folder) => {
+    try {
+      git(project, 'check-ignore', '--no-index', '--quiet', folder);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const result = removeKit({ project, kit });
+  // With the kit's lines gone from .gitignore, `git add` would take the working files too.
+  // It fails on a folder that the project's own .gitignore names and that is left out here.
+  git(project, 'add', '--all', '--', '.', ...WORK_FOLDERS.filter((folder) => !isIgnored(folder)).map((folder) => `:(exclude)${folder}`));
+  git(project, 'commit', '--quiet', '--message', 'Uninstall the lab kit');
+  const left = WORK_FOLDERS.filter((folder) => existsSync(join(project, folder)));
+  return {
+    ok: true,
+    branch,
+    lines: [
+      `Lab kit removed on branch ${branch}: ${result.removed.length} files deleted, ${result.unmerged.length} files unmerged.`,
+      "Kept, since they are the project's own: .lab/project.json, .lab/quarantine.json, .dependency-cruiser.cjs and docs/lab/.",
+      ...(left.length > 0 ? [`The lab's working files stay in this folder and are not committed: ${left.map((folder) => `${folder}/`).join(', ')}. Delete them once you need none of them.`] : []),
+      "The kit's hooks are gone, so cloud sessions on this app no longer show in the session widget. To keep them there, add code-widget's hooks to .claude/settings.json.",
+      "Open the PR yourself (the lab script is gone from this branch) and merge it. Then remove the repo's ruleset if you no longer want it.",
+    ],
+  };
+}
+
+// The part of runInstall that writes the kit.
+function putIn({ project, homebase, mode, env, kit, fresh, run, commands, git, branch, stopped }) {
+  const version = kitVersion(kit);
   // The project's own edits to kit files are about to be overwritten: keep them as a patch.
   const lockPath = join(project, '.lab', 'lock.json');
   const saved = mode !== 'install' && existsSync(lockPath) ? saveLocalEdits({ project, homebase, lock: readJson(lockPath), env }) : null;
@@ -419,31 +452,19 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
   // The guard that was just written must answer before anything is committed: a kit
   // whose guard crashes, or lets a force push through, does not go into a PR.
   const broken = guardCanary(project, env);
-  if (broken !== null) {
-    return {
-      ok: false,
-      branch,
-      lines: [
-        `The guard just written does not answer as it should: ${broken}`,
-        `Nothing was committed. The files are on branch ${branch}, uncommitted.`,
-        `To go back: git checkout -- . ; git clean -fd ; git switch main ; git branch -D ${branch}`,
-      ],
-    };
-  }
+  if (broken !== null) return stopped(`The guard just written does not answer as it should: ${broken}`);
   // With a runner (the command line gives one), the installer finishes the job itself:
   // packages, the lint baseline and a doctor run.
   const steps = [];
   if (run !== null && existsSync(join(project, 'package.json'))) {
     const npm = run('npm install', project);
-    if (npm.status !== 0) {
-      return { ok: false, branch, lines: [`\`npm install\` failed (exit ${npm.status}). Nothing was committed. The files are on branch ${branch}.`, ...String(npm.stderr ?? '').trim().split('\n').slice(-3)] };
-    }
+    if (npm.status !== 0) return stopped(`\`npm install\` failed (exit ${npm.status}):`, ...String(npm.stderr ?? '').trim().split('\n').slice(-3));
     steps.push('`npm install` ran, and the lockfile is in the commit.');
-    const commands = existsSync(join(project, '.lab', 'project.json')) ? readJson(join(project, '.lab', 'project.json')).commands ?? {} : {};
+    const mapped = existsSync(join(project, '.lab', 'project.json')) ? readJson(join(project, '.lab', 'project.json')).commands ?? {} : {};
     // The lint baseline records the project's problems on the day the kit came in. An
     // update leaves it alone: it is not a kit file, so lab-gate fails a kit PR that
     // changes it, and taking it again would also hide the problems added since.
-    if (mode === 'install' && isCountable(commands.lint)) {
+    if (mode === 'install' && isCountable(mapped.lint)) {
       const baseline = run('node .lab/bin/lab.mjs baseline', project);
       steps.push(baseline.status === 0 ? String(baseline.stdout ?? '').trim().split('\n').pop() : `\`lab baseline\` failed (exit ${baseline.status}): run \`npm run lab -- baseline\` and add it to the PR.`);
     }

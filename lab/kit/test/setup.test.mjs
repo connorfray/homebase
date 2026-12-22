@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { installProblems, kitVersion, runInstall } from '../bin/installer.mjs';
+import { installProblems, kitVersion, runInstall, writeKit } from '../bin/installer.mjs';
 import { ACTIONS_APP_ID, MERGE_OPTIONS, rulesetBody, RULESET_NAME, setupRepo } from '../bin/setup.mjs';
 import { mergeClaudeMd, mergeLines, mergeSettings, unmergeClaudeMd, unmergeLines, unmergeSettings } from '../files/.lab/lib/merge.mjs';
 import { makeRepo } from './helpers.mjs';
@@ -151,9 +151,37 @@ test('uninstall removes the kit on its own branch and keeps what is the project\
 
   repo.git('switch', '-q', 'main');
   repo.git('merge', '-q', '--ff-only', 'lab/uninstall-kit');
-  assert.match(installProblems({ project: repo.root, homebase: homebase.root, mode: 'uninstall', env }).join('\n'), /the kit is not installed here/);
+  repo.git('branch', '-q', '-d', 'lab/uninstall-kit');
+  assert.deepEqual(installProblems({ project: repo.root, homebase: homebase.root, mode: 'uninstall', env }), ['the kit is not installed here']);
   // Uninstall does not need an up-to-date homebase: it only removes.
   homebase.write('scratch.txt', 'x');
   homebase.commit('ahead');
   assert.deepEqual(installProblems({ project: repo.root, homebase: homebase.root, mode: 'install', env }).filter((p) => p.startsWith('homebase')).length, 1);
+  assert.deepEqual(installProblems({ project: repo.root, homebase: homebase.root, mode: 'uninstall', env }), ['the kit is not installed here']);
+});
+
+test('uninstall leaves the working files out, also where the project ignores them itself', (t) => {
+  const left = ['.lab/work/lab-x/state.json', '.lab/tmp/list.json', 'lab-repro/a.test.ts', 'lab-reviews/r.md'];
+  // [the project's own .gitignore, a file of such a folder that is tracked all the same]
+  for (const [ignore, tracked] of [['tmp/\n'], ['.lab/tmp/\nlab-reviews/\n'], ['lab-*/\n'], ['lab-reviews/*.md\n'], ['lab-reviews/\n', 'lab-reviews/kept.md']]) {
+    const repo = makeRepo(t);
+    repo.write('.gitignore', ignore);
+    if (tracked) {
+      repo.write(tracked, 'ours\n');
+      repo.git('add', '--force', tracked);
+    }
+    repo.commit('the app');
+    writeKit({ project: repo.root, kitCommit: 'a'.repeat(40) });
+    repo.commit('install the kit');
+    for (const file of left) repo.write(file, 'left\n');
+    const { CLAUDECODE: _c, ...env } = repo.env;
+    const result = runInstall({ project: repo.root, homebase: repo.root, mode: 'uninstall', env });
+    assert.equal(result.ok, true, `${ignore}: ${result.lines.join('\n')}`);
+    assert.equal(repo.git('log', '-1', '--format=%s'), 'Uninstall the lab kit');
+    const files = repo.git('ls-files').split('\n');
+    assert.deepEqual(files.filter((file) => left.includes(file)), [], ignore);
+    assert.equal(files.includes('lab-reviews/kept.md'), tracked !== undefined);
+    assert.equal(readFileSync(path.join(repo.root, '.gitignore'), 'utf8'), ignore);
+    for (const file of left) assert.equal(existsSync(path.join(repo.root, file)), true, file);
+  }
 });

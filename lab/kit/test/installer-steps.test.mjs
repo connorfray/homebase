@@ -3,7 +3,7 @@
 // baseline and runs doctor.
 
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -64,7 +64,8 @@ test('a kit whose guard does not answer is not committed', (t) => {
   const result = runInstall({ project: repo.root, homebase: homebase.root, mode: 'install', env, kit: brokenKit, run });
   assert.equal(result.ok, false);
   assert.match(result.lines[0], /^The guard just written does not answer as it should: a force push was not denied by a guard rule/);
-  assert.equal(result.lines[1], `Nothing was committed. The files are on branch ${BRANCH}, uncommitted.`);
+  assert.equal(result.lines[1], `Nothing was committed. The files are on branch ${BRANCH}.`);
+  assert.equal(result.lines[2], `To go back: git reset --hard ; git clean -fd ; git switch main ; git branch -D ${BRANCH}`);
   assert.equal(repo.git('log', '-1', '--format=%s'), 'the app');
   assert.deepEqual(ran, [], 'no package was installed for a kit that is refused');
 });
@@ -151,13 +152,35 @@ test('the prompt is for a first install, and what Connor settles is what gets wr
   assert.deepEqual(JSON.parse(readFileSync(path.join(repo.root, '.lab', 'project.json'), 'utf8')).commands, settled, 'a repair does not touch the commands');
 });
 
+test('a run that anything stops halfway says so, and the way back that it names leads back', (t) => {
+  const { repo, homebase, env } = setup(t);
+  const seen = () => [repo.git('status', '--porcelain'), repo.git('branch', '--list'), repo.git('log', '-1', '--format=%s')];
+  const before = seen();
+  // A hook of the project's own that turns the commit down, when all the files are staged.
+  const hook = path.join(repo.root, '.git', 'hooks', 'pre-commit');
+  mkdirSync(path.dirname(hook), { recursive: true });
+  writeFileSync(hook, '#!/bin/sh\necho "no commits on a Friday" >&2\nexit 1\n', { mode: 0o755 });
+  const { run } = runner();
+  const result = runInstall({ project: repo.root, homebase: homebase.root, mode: 'install', env, run });
+  assert.deepEqual([result.ok, result.branch, result.lines[0]], [false, BRANCH, 'The installer stopped:']);
+  assert.match(result.lines.join('\n'), /no commits on a Friday/);
+  assert.ok(result.lines.includes(`Nothing was committed. The files are on branch ${BRANCH}.`));
+  assert.equal(repo.git('branch', '--show-current'), BRANCH);
+  const back = result.lines.at(-1);
+  assert.match(back, /^To go back: git reset --hard ; /);
+  for (const command of back.replace('To go back: ', '').split(' ; ')) repo.git(...command.split(' ').slice(1));
+  assert.deepEqual(seen(), before);
+  assert.deepEqual(readdirSync(repo.root).sort(), ['.git', 'README.md', 'package.json']);
+});
+
 test('a failed npm install stops before the commit; without a runner the steps are printed', (t) => {
   const { repo, homebase, env } = setup(t);
   const { ran, run } = runner({ 'npm install': { status: 1, stderr: 'npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/nope\n' } });
   const failed = runInstall({ project: repo.root, homebase: homebase.root, mode: 'install', env, run });
   assert.equal(failed.ok, false);
-  assert.equal(failed.lines[0], `\`npm install\` failed (exit 1). Nothing was committed. The files are on branch ${BRANCH}.`);
+  assert.equal(failed.lines[0], '`npm install` failed (exit 1):');
   assert.ok(failed.lines.includes('npm error code E404'));
+  assert.ok(failed.lines.includes(`Nothing was committed. The files are on branch ${BRANCH}.`));
   assert.deepEqual(ran, ['npm install']);
   assert.equal(repo.git('log', '-1', '--format=%s'), 'the app');
 

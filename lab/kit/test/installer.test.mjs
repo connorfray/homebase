@@ -262,6 +262,37 @@ test('a file the kit has a part in and cannot read stops the installer before it
   }
 });
 
+test('a mistake in one of the kit\'s own two files stops an update before it changes anything', (t) => {
+  const repo = project(t);
+  const homebase = homebaseClone(t);
+  const options = { project: repo.root, homebase: homebase.root, env: plainEnv(repo) };
+  const { branch } = runInstall({ ...options, mode: 'install' });
+  repo.git('switch', '-q', 'main');
+  repo.git('merge', '-q', '--ff-only', branch);
+  repo.git('branch', '-q', '-d', branch);
+  for (const file of ['.lab/project.json', '.lab/lock.json']) {
+    const text = readFileSync(path.join(repo.root, file), 'utf8');
+    repo.write(file, text.replace(/\n\}\n$/, ',\n}\n'));
+    repo.commit('a comma too many');
+    for (const mode of ['update', 'repair', 'install']) {
+      const { ok, lines } = runInstall({ ...options, mode });
+      assert.equal(ok, false);
+      const about = lines.filter((line) => line.includes(`the installer cannot read ${file}: `));
+      assert.equal(about.length, 1, lines.join('\n'));
+      assert.match(about[0], /no comma after the last entry: take them out and commit that first$/);
+      // Without the lock nothing can be said of the kit that is there.
+      if (file.endsWith('lock.json')) assert.equal(lines.length, 2, lines.join('\n'));
+      assert.deepEqual([repo.git('branch', '--show-current'), repo.git('status', '--porcelain')], ['main', '']);
+    }
+    // What the project keeps is no reason to keep the kit.
+    const left = installProblems({ ...options, mode: 'uninstall' });
+    assert.equal(left.length, file.endsWith('lock.json') ? 1 : 0, left.join('\n'));
+    repo.write(file, text);
+    repo.commit('without it');
+  }
+  assert.deepEqual(installProblems({ ...options, mode: 'update' }), []);
+});
+
 test('a byte order mark, which some Windows editors write, stops nothing', (t) => {
   const repo = project(t);
   const homebase = homebaseClone(t);
@@ -292,8 +323,12 @@ test('a byte order mark, which some Windows editors write, stops nothing', (t) =
   // And uninstall reads them too.
   repo.git('switch', '-q', 'main');
   repo.git('merge', '-q', '--ff-only', result.branch);
-  mark('.claude/settings.json', read('.claude/settings.json'));
+  const own = ['.claude/settings.json', 'package.json', '.lab/lock.json', '.lab/project.json'];
+  for (const file of own) mark(file, read(file));
   repo.commit('marked again');
+  const again = runInstall({ project: repo.root, homebase: homebase.root, mode: 'repair', env });
+  assert.equal(again.ok, true, again.lines.join('\n'));
+  repo.git('switch', '-q', 'main');
   assert.equal(runInstall({ project: repo.root, homebase: homebase.root, mode: 'uninstall', env }).ok, true);
   assert.deepEqual(JSON.parse(read('.claude/settings.json')), { model: 'opus' });
 });
