@@ -11,27 +11,50 @@
   count keeps to `checkTimeoutMinutes` too. What such a list does not show: a row taken out
   of a `test.each` table goes unnoticed, and a test made conditional (`test.skipIf`) counts
   as one test fewer.
-- `diff-guard ok deleted-test` and `diff-guard ok skip` cover the count as well. They let
-  the removal through, but the count went on failing for the same tests, so a removal that
-  Connor allowed could not pass, and would have failed main's own run after the merge. That
-  run now only reports the count, as it does for diff-guard.
+- An empty list no longer reads as no tests. When a Playwright spec does not load, the list
+  holds no test at all; with such a spec on both sides, removed tests went unnoticed. Now
+  the count fails and names the spec's error. The arguments of the mapped command, such as
+  `--config`, go along too. Copies of the project that a killed check left in `.lab/tmp/`
+  are neither counted nor run.
+- One `diff-guard ok` covers the count as well: `deleted-test` for a removed test, and
+  `skip`, `todo` or `fixme` for one that no longer runs. The reply let the change through,
+  but the count went on failing for the same tests, so a removal that Connor allowed could
+  not pass, and would have failed main's own run after the merge. That run now only reports
+  the count, as it does for diff-guard.
 - The guard judges a command inside another one as if it stood alone. It saw a push behind
-  `timeout`, but not `npx cross-env CI=1 npm run deploy`, `timeout 5 rm -rf .lab`, `find
-  .lab -delete`, `npx rimraf .lab`, a command line given as text (`npx concurrently "git
-  push origin main"`), one that `echo` or a here-document feeds to a shell, or a script fed
-  to node or python. `npm exec wrangler deploy --dry-run` was allowed as a dry run, though
-  npm keeps the option for itself there and the deploy is real.
-- The guard no longer refuses a command for a word that is not one: `grep -rn git src`, `rg
-  claude docs`, `which claude`, `mkdir -p src/claude`, `npx vitest run claude`, `node
-  src/claude/client.mjs`. Over 5,750 commands from real sessions, it refuses 6 more than
-  0.1.4 did, each rightly, and 24 fewer.
+  `timeout`, but not `npx cross-env CI=1 npm run deploy`, `npx run-s build deploy`, `timeout
+  5 rm -rf .lab`, `find . -name CLAUDE.md -delete`, `npx rimraf .lab`, `cmd /c rd /s /q
+  .lab`, a command line given as text (`npx concurrently "git push origin main"`), or one
+  that `echo` or a here-document feeds to a shell. `npm exec wrangler deploy --dry-run` was
+  allowed as a dry run, though npm keeps the option for itself there and the deploy is real.
+  Of a PowerShell list it saw only the last file: `Remove-Item .lab, src` passed.
+- The guard reads scripts for node and python: the commands they start and the files they
+  change, also where a path is put together from parts. It only looked for names, and only
+  in inline code. So a script on the program's input could do anything (`python3 - <<EOF`),
+  while inline code that just read `.lab/rules.json`, or named git in a comment, was
+  refused. Inline code in other languages is still judged by the names in it.
+- The guard no longer refuses what is harmless: a word that is no command (`grep -rn git
+  src`, `which claude`, `mkdir -p src/claude`, `npx vitest run claude`), a push with `2>&1`
+  behind it, a question for help or a version (`npx wrangler deploy --help`), an install
+  that names a program (`pnpm add -D wrangler`), and a copy of a protected file to another
+  place. Over 6,100 commands from real sessions, it refuses 4 more than 0.1.4 did, each
+  rightly, and 107 fewer.
 - What the guard still cannot see, and the checks on the PR are for: what an npm script or a
-  script file does, a path held in a variable, and what `xargs` reads.
+  script file does, a path held in a variable, and names that only come up while the command
+  runs, such as what `xargs` reads or a PowerShell pipeline passes on.
 - Every lab app shows in Connor's session widget. The merged settings bring the hooks of
   code-widget, which report a session to his own relay, in the background, and only in a
   cloud session whose environment sets the widget's two variables. An app that has them
   already does not get them twice. `lab.mjs release` asks for a renewed block, and
-  uninstalling the kit takes the hooks out and says so.
+  uninstalling the kit takes the hooks out and says so. One order to keep: an app that runs
+  0.1.4 takes hooks it got by hand out first, in a PR of its own, since 0.1.4's gate judges
+  the update PR and expects them to stay beside the kit's.
+- A project's own hook stays when it shares a group with one of the kit's in
+  `.claude/settings.json`. An update took the whole group out.
+- The installer reads the files it has a part in before it changes anything. A comment in
+  `.claude/settings.json` stopped it halfway, on a new branch with half the kit written; now
+  it names the file and stops on main. A byte order mark, which some Windows editors put in
+  front of a file, no longer matters.
 - Uninstalling no longer commits the lab's working files. The kit's lines in `.gitignore`
   kept `.lab/work/` and `.lab/tmp/` out of git, and uninstall takes those lines out before
   it commits. The files stay in the folder, and the output names them.

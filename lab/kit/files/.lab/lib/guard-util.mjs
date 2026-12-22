@@ -56,7 +56,7 @@ export function hasShortFlag(args, flag, valueFlags, attachedFlags = []) {
 export const own = (table, key) => (key !== undefined && Object.hasOwn(table, key) ? table[key] : undefined);
 
 // Reads a program's own words off the front of `args`, up to the command behind them.
-//   values  its options that take the next word
+//   values  its options that take the next word, unless that is an option too
 //   lines   its options whose value is a command line
 //   words   how many words of its own come before the command
 //   given   what a flag may be given as a word too, such as `--yes true`
@@ -78,10 +78,11 @@ export function afterOwnWords(args, { values = [], lines: lineOptions = [], word
       continue;
     }
     const [name, inline] = arg.startsWith('--') && arg.includes('=') ? arg.split(/=(.*)/s) : [arg];
+    const next = args[i + 1] ?? '';
     const attached = lineOptions.find((option) => /^-\w$/.test(option) && arg.startsWith(option) && arg !== option);
     if (attached) lines.push(arg.slice(2));
     else if (lineOptions.includes(name)) lines.push(inline ?? args[(i += 1)] ?? '');
-    else if (inline === undefined && (values.includes(name) || given?.test(args[i + 1] ?? ''))) i += 1;
+    else if (inline === undefined && ((values.includes(name) && !next.startsWith('-')) || given?.test(next))) i += 1;
   }
   return { rest: args.slice(i), skipped, lines };
 }

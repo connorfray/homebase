@@ -5,9 +5,9 @@
 // simple command into its words, the files its redirects write and the texts its
 // here-strings put on its input.
 //
-// This is not a full shell parser. It is built to return a command too many rather than one
-// too few, and it says when a quote, bracket or here-document never closed, since an
-// unbalanced line may hide a command.
+// This is not a full shell parser. Where it cannot tell, it returns a command too many
+// rather than one too few, and it says when a quote, bracket or here-document never closed,
+// since an unbalanced line may hide a command.
 
 // The escape character of each dialect. `cmd` is what `cmd /c` reads.
 const ESCAPE = { bash: '\\', powershell: '`', cmd: '^' };
@@ -219,7 +219,7 @@ function endsPattern(text, start, at) {
 // True when a bash command may start at `i`, where alone `{` and `}` are more than letters.
 function atCommand(text, i) {
   const before = text.slice(Math.max(0, i - 200), i);
-  return /(?:^|(?<=(?:^|[^\\])(?:\\\\)*)[;&|\n()])[ \t]*$|(?:^|[\s;&|(){}])(?:then|do|else|elif|if|while|until|time|!|fi|done|esac|\{|\})[ \t]+$/.test(before);
+  return /(?:^|(?<=(?:^|[^\\])(?:\\\\)*)[;&|\n()])[ \t]*$|(?:^|[\s;&|(){}])(?:then|do|else|elif|if|while|until|time|coproc(?:[ \t]+\w+)?|!|fi|done|esac|\{|\})[ \t]+$/.test(before);
 }
 
 // Index just past the bracket that closes the "(" or "{" at `start`. An unclosed group
@@ -295,7 +295,7 @@ function operatorAt(text, i, dialect) {
 }
 
 // Words after which a command starts: a group or a test behind them is no argument.
-const BEFORE_COMMAND = /^(?:(?:then|do|else|elif|if|while|until|time(?:\s+-p)?|!)(?:\s+|$))*$/;
+const BEFORE_COMMAND = /^(?:(?:then|do|else|elif|if|while|until|time(?:\s+-p)?|coproc(?:\s+\w+)?|!)(?:\s+|$))*$/;
 // The words before the body of a function, or of a `for ((...))`.
 const BEFORE_BODY = /^(?:function\s+\S+(?:\s+\$\(\.\.\.\))?|[^\s$]+\s+\$\(\.\.\.\)|for)$/;
 // The PowerShell words after whose brackets a new statement may start on the same line.

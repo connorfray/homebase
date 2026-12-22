@@ -107,7 +107,16 @@ test('the value of an option is not the command', () => {
     'yarn workspace api wrangler deploy',
     'yarn workspaces foreach -A run deploy',
   ]);
-  deniedBy('G7', ['npm --loglevel error exec rimraf .lab', 'pnpm dlx --package shx shx rm -rf .lab', 'yarn workspace api exec rm -rf .lab']);
+  deniedBy('G7', [
+    'npm --loglevel error exec rimraf .lab',
+    'pnpm dlx --package shx shx rm -rf .lab',
+    'yarn workspace api exec rm -rf .lab',
+    // dotenv's -c may name an environment, or stand alone.
+    'npx dotenv -c development -- rm -rf .lab',
+    'npx dotenv -c -- rm -rf .lab',
+    'npx dotenv -c -e .env.test rm .lab/rules.json',
+    'nice -n -5 rm -rf .lab',
+  ]);
   allowed([
     'npm run build --loglevel silent',
     'npm run test -- deploy',
@@ -154,6 +163,8 @@ test('a command line given as text is read like one that was typed', () => {
     'pnpm exec -c "git push origin main"',
     'yarn exec "git push origin main"',
     'env -S "git push origin main"',
+    'env -u FOO -S "A=1 git" push origin main',
+    'env --split-string="git push" origin main',
     'flock /tmp/l -c "git push origin main"',
     'npx cross-env-shell A=1 "git push origin main"',
     'npx concurrently "npm test" "git push origin main"',
@@ -169,6 +180,9 @@ test('a command line given as text is read like one that was typed', () => {
   ]);
   deniedBy('G5', 'npx concurrently "wrangler deploy" "npm run dev"');
   deniedBy('G6', 'npx -c claude');
+  // The words behind the text belong to the same command.
+  deniedBy('G2', 'env -S "git push" --force origin lab/x');
+  allowed(['env -S "git push" origin lab/x', 'env git log -S "git push origin main"']);
   allowed([
     'npx concurrently "wrangler dev" "npm run dev"',
     'npx concurrently "npm:dev" "npm:test"',
@@ -215,8 +229,8 @@ test('commands after an assignment, in a `case` branch and in a function', () =>
   deniedBy('G1', '$out += git push origin main', PS);
   allowed(['$x = 5', '$x = $y', '$null = New-Item -ItemType Directory dist'], PS);
   deniedBy('G1', ['case $x in a) git push origin main;; esac', 'case $x in a) ls;; b) git push origin main;; esac', 'f(){ git push origin main; }; f']);
-  deniedBy('G7', ['case $x in a|b) rm -rf .lab;; esac', 'case $(uname) in\n  Linux)\n    ls ;;\n  *) rm -rf .lab ;;\nesac', 'f(){ rm -rf .lab; }; f']);
-  allowed(['case $1 in git) echo hi;; claude) echo ho;; esac', 'case $x in']);
+  deniedBy('G7', ['case $x in a|b) rm -rf .lab;; esac', 'case $(uname) in\n  Linux)\n    ls ;;\n  *) rm -rf .lab ;;\nesac', 'case $(uname) in (a|b) rm -rf .lab;; esac', 'coproc rm -rf .lab', 'coproc JOB { rm -rf .lab; }', 'f(){ rm -rf .lab; }; f']);
+  allowed(['case $1 in git) echo hi;; claude) echo ho;; esac', 'case $1 in (a) git status;; esac', 'case $x in', 'coproc JOB { git status; }']);
 });
 
 test('words that are searched for, printed, listed or tested are not commands', () => {

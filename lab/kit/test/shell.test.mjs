@@ -64,6 +64,7 @@ test('a brace is a word unless a command can start there', () => {
   assert.deepEqual(run(`{ echo a{ } {}; ${PUSH}; }`), ['echo a{ } {}', PUSH]);
   assert.deepEqual(run(`f() { find . -exec ls {} \\; ; ${PUSH}; }; f`), ['find . -exec ls {} ;', PUSH, 'f $(...) $(...)', 'f']);
   assert.deepEqual(run(`{ if ls; then { ls; } fi } && ${PUSH}`), ['if ls', 'ls', 'then fi', PUSH]);
+  assert.deepEqual(run(`{ coproc JOB { ls; }; coproc { ls; }; } && ${PUSH}`), ['ls', 'coproc JOB', 'ls', 'coproc', PUSH]);
 });
 
 test('the branches of a case close no bracket', () => {

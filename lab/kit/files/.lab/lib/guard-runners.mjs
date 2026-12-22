@@ -12,16 +12,18 @@ import { afterOwnWords, own, programName } from './guard-util.mjs';
 import { PLACEHOLDER } from './shell.mjs';
 
 // Words that may stand before a command without changing which program runs.
-const KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!']);
+const KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', 'coproc', '!']);
 const SETS_VARIABLE = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=([\s\S]*)$/;
-// The pattern of a `case` branch, as in `case $x in a) git push`.
+// The pattern of a `case` branch, as in `case $x in a) git push`. Of `case $x in (a) git
+// push` the shell reader leaves a placeholder for the pattern.
 const BRANCH = /^[^(]*\)$/;
+const firstBranch = (words) => words.findIndex((word, i) => BRANCH.test(word) || (word === PLACEHOLDER && words[i - 1] === 'in'));
 
 // Programs that run the words after their own as a command.
 //   values  their options that take the next word
 //   lines   their options whose value is a command line
 //   words   how many words of their own come before the command
-const DOTENV = { values: ['-e', '-v', '-p'] };
+const DOTENV = { values: ['-c', '-e', '-p', '-v'] };
 const RUNNERS = {
   command: {},
   builtin: {},
@@ -37,7 +39,7 @@ const RUNNERS = {
   'dotenv-cli': DOTENV,
   dotenvx: { values: ['-f', '--env-file', '-e', '--env'], words: 1 },
   exec: { values: ['-a'] },
-  env: { values: ['-u', '--unset', '-C', '--chdir'], lines: ['-S', '--split-string'] },
+  env: { values: ['-u', '--unset', '-C', '--chdir'] },
   time: { values: ['-f', '--format', '-o', '--output'] },
   nice: { values: ['-n', '--adjustment'] },
   ionice: { values: ['-c', '--class', '-n', '--classdata'] },
@@ -152,10 +154,20 @@ function managerRun(program, args) {
   return { rest: [...words, ...(dashes < 0 ? [] : args.slice(dashes + 1))].slice(verbs[verb]), lines };
 }
 
+// `env -S "A=1 git" push` runs `A=1 git push`: the words of the text stand in for the option.
+function splitText(args) {
+  const options = args.slice(0, args.length - afterOwnWords(args, RUNNERS.env).rest.length);
+  const at = options.findIndex((arg) => /^(-S|--split-string(=|$))/.test(arg));
+  if (at < 0) return args;
+  const attached = args[at].replace(/^(-S|--split-string=?)/, '');
+  const text = attached || (args[at + 1] ?? '');
+  return [...args.slice(0, at), ...text.trim().split(/\s+/), ...args.slice(at + (attached ? 1 : 2))];
+}
+
 function throughRunner(program, args) {
   if (program === 'command' && /^-p?[vV]$/.test(args[0] ?? '')) return null; // it only looks a program up
   const runner = own(RUNNERS, program);
-  if (runner) return afterOwnWords(args, runner);
+  if (runner) return afterOwnWords(program === 'env' ? splitText(args) : args, runner);
   const run = PACKAGE_RUNNERS.has(program) ? afterOwnWords(args, NPX) : own(MANAGER_VERBS, program) ? managerRun(program, args) : null;
   if (run === null || run.rest.length === 0) return run;
   const [name, ...rest] = run.rest;
@@ -212,7 +224,7 @@ export function unwrap(input, dialect) {
     const [first, ...rest] = tokens;
     const program = programName(first);
     const assignment = SETS_VARIABLE.exec(first);
-    const branch = first === 'case' ? tokens.findIndex((word) => BRANCH.test(word)) : BRANCH.test(first) ? 0 : -1;
+    const branch = first === 'case' ? firstBranch(tokens) : BRANCH.test(first) ? 0 : -1;
     const run = throughRunner(program, rest);
     if (assignment) {
       env[assignment[1]] = assignment[2];
