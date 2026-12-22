@@ -124,6 +124,8 @@ test('PowerShell: a value is no command, and what is assigned is', () => {
   assert.equal(readCommand("'a b','c'", 'powershell').text, 'a b\nc');
   const loop = readCommand('$f in "a", "b"', 'powershell');
   assert.deepEqual([loop.sets, loop.isLoop, loop.values], [['$f'], true, ['a', 'b']]);
+  // A variable with a word after it was filled in before the line ran: `iex "$x push"`.
+  assert.deepEqual(run('$x push; ${x} push', 'powershell'), ['$x push', '${x} push']);
   // In bash these are programs.
   assert.deepEqual(run('"git" push; $x y'), ['git push', '$x y']);
 });

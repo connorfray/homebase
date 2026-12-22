@@ -64,9 +64,10 @@ function underCondition({ added, removed, kept = [] }) {
     if (isTest(entry) && isConditional(text)) return always.has(titleOf(text));
     if (!/^(\}\s*else\s+)?if\s*\(/.test(text)) return false;
     const next = now.get(entry.line + 1);
-    const returns = /\)\s*(\{\s*)?return\b/.test(text) || (text.endsWith('{') && /^\s*return\b/.test(next?.text));
+    const opens = /\)\s*\{?$/.test(text); // what it decides stands on the next line
+    const returns = /\)\s*(\{\s*)?return\b/.test(text) || (opens && /^\s*return\b/.test(next?.text));
     if (returns) return wasThere(now.get(entry.line - 1));
-    return /\)\s*\{?$/.test(text) ? wasThere(next) : had.some((test) => text.endsWith(` ${test}`));
+    return opens ? wasThere(next) : had.some((test) => text.endsWith(` ${test}`));
   });
 }
 

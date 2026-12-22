@@ -43,14 +43,17 @@ test("a helper on Vitest's list is no test: it gets no function after its name",
     "  'spans lines',",
     "  () => {},",
     ");",
+    "testEnd();",
+    "test('is named', isNamed);",
+    "makeTest(db);",
+    "rowTest<Row>('is typed', () => {});",
   ];
-  const calls = [[1, 'testEnv'], [2, "test('adds"], [2, 'testUser'], [3, "('each"], [4, 'testWithDb'], [5, "it('is"], [7, 'apiTest'], [8, 'testClient'], [9, 'dbTest']];
-  const tests = [2, 3, 4, 5, 7, 9];
+  const calls = [[1, 'testEnv'], [2, "test('adds"], [2, 'testUser'], [3, "('each"], [4, 'testWithDb'], [5, "it('is"], [7, 'apiTest'], [8, 'testClient'], [9, 'dbTest'], [13, 'testEnd'], [14, "test('is"], [15, 'makeTest'], [16, 'rowTest']];
   for (const first of [0, 1]) {
     const list = calls.map(([line, text]) => ({ name: text, file: FILE, location: { line, column: source[line - 1].indexOf(text) + first } }));
     const kept = list.filter((entry) => countVitestList(JSON.stringify([entry]), () => source).tests === 1).map(({ name }) => name);
-    assert.deepEqual(kept, calls.map(([, text]) => text).filter((text) => !/^test(Env|User|Client)/.test(text)), `columns from ${first}`);
-    assert.equal(countVitestList(JSON.stringify(list), () => source).tests, tests.length);
+    assert.deepEqual(kept, calls.map(([, text]) => text).filter((text) => !/^(test(Env|User|Client|End)|makeTest)/.test(text)), `columns from ${first}`);
+    assert.equal(countVitestList(JSON.stringify(list), () => source).tests, 8);
     // Without the file, or a place in it, every entry counts.
     assert.equal(countVitestList(JSON.stringify(list), () => []).tests, list.length);
   }
@@ -97,6 +100,7 @@ test('the ratchet: fewer tests, more skips, or nothing to run', () => {
   assert.deepEqual(ratchetProblems(none, none, [], true), []);
   assert.deepEqual(ratchetProblems(none, { unit: { tests: 0, skipped: 0, left: ['src/store.test.ts'] } }), []);
   assert.deepEqual(ratchetProblems({ unit: { tests: 3, skipped: 0 } }, none, [], true).map(({ rule }) => rule), ['deleted-test'], 'a fall to none is still a fall');
+  assert.deepEqual(ratchetProblems(none, { e2e: { tests: 1, skipped: 0 } }), [], 'there were none to lose');
 });
 
 test('the decision on a marker covers what the marker does to the count', () => {
@@ -114,7 +118,7 @@ test('the decision on a marker covers what the marker does to the count', () => 
   assert.deepEqual(rules(base, unit('src/cart.test.ts', 'src/cart.test.ts', 'src/total.test.ts'), [{ rule: 'skip', file: 'cart.test.ts2' }]), ['deleted-test']);
   // A marker on one test takes one off the list, and one on a block any number.
   const two = unit('src/cart.test.ts', 'src/total.test.ts');
-  for (const text of ["it.skip('adds', () => {", "xit('adds', () => {", "test.todo('adds');", "it.skipIf(SLOW)('adds', () => {", "test('adds', { skip: true }, () => {"]) assert.deepEqual(rules(base, two, [{ ...skip, text }]), ['deleted-test'], text);
+  for (const text of ["it.skip('adds', () => {", "if (SLOW) it.skip('adds', () => {", "xit('adds', () => {", "test.todo('adds');", "it.skipIf(SLOW)('adds', () => {", "test('adds', { skip: true }, () => {"]) assert.deepEqual(rules(base, two, [{ ...skip, text }]), ['deleted-test'], text);
   for (const text of ["describe.skip('cart', () => {", "xdescribe('cart', () => {", "test.describe.skip('cart', () => {", '{ skip: true },']) assert.deepEqual(rules(base, two, [{ ...skip, text }]), ['skip'], text);
   const one = { ...skip, text: "it.skip('adds', () => {" };
   assert.deepEqual(rules(base, two, [one, one]), ['skip'], 'two tests, two markers');

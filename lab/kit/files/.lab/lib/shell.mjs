@@ -529,8 +529,10 @@ function redirectAt(command, i, dialect) {
 // `$env:CI +=`, `$a, $b =`, and `name =` in a hashtable.
 const VARIABLE = String.raw`(?:\[(?:[^[\]]|\[[^\]]*\])*\]\s*)*\$(?:\{[^}]*\}|[\w:?^$]+)(?:\.[\w-]+|\[[^\]]*\])*`;
 const ASSIGNMENT = new RegExp(String.raw`^\s*(?:(${VARIABLE}(?:\s*,\s*${VARIABLE})*)\s*|(?:"[^"\n]*"|'[^'\n]*'|[\w.-]+)\s+)(?:[-+*/%]|\?\?)?=(?!=)\s*`);
-// The start of a PowerShell statement that is a value, such as "text", $x.Count or 1..3.
-const VALUE = /^\s*(?:["'$@![]|-(?:not|bnot)\b|\d[\d.]*(?:[kmgt]b)?(?![\w]))/i;
+// The start of a PowerShell statement that is a value, such as "text", $x.Count or 1..3. No
+// value goes on with a word: `$x push` is a line whose variable was filled in before it ran,
+// as in `iex "$x push"`.
+const VALUE = /^\s*(?:["'@![]|\$(?!\{?[\w:]+\}?\s+[a-z])|-(?:not|bnot)\b|\d[\d.]*(?:[kmgt]b)?(?![\w]))/i;
 
 // Reads one simple command.
 //   words    its words, quotes removed and redirects left out

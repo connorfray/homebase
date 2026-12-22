@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -72,6 +72,8 @@ test('a committed release.json is never stale', () => {
 test('a release asks for the session widget\'s hooks as homebase has them', (t) => {
   const homebase = makeRepo(t);
   assert.equal(widgetHooksDiffer(homebase.root), false, 'homebase does not carry them');
+  homebase.write('.claude/settings.json', '{"model": "opus"}');
+  assert.equal(widgetHooksDiffer(homebase.root), false, 'and has no hooks at all');
   const own = { hooks: [{ type: 'command', command: 'node', args: ['x.mjs'] }] };
   const settings = { model: 'opus', hooks: { ...lab.hooks, Stop: [own, ...lab.hooks.Stop] } };
   homebase.write('.claude/settings.json', JSON.stringify(settings));
@@ -81,6 +83,19 @@ test('a release asks for the session widget\'s hooks as homebase has them', (t) 
   const { Interrupt: _i, ...fewer } = settings.hooks;
   homebase.write('.claude/settings.json', JSON.stringify({ hooks: fewer }));
   assert.equal(widgetHooksDiffer(homebase.root), true, 'an event less');
+
+  // The command itself, in a homebase of its own.
+  const copy = path.join(homebase.root, 'lab', 'kit');
+  for (const name of ['bin', 'files', 'merge', 'seed', 'VERSION']) cpSync(path.join(KIT, name), path.join(copy, name), { recursive: true });
+  const release = () => spawnSync(process.execPath, [path.join(copy, 'bin', 'lab.mjs'), 'release'], { cwd: homebase.root, encoding: 'utf8' });
+  const refused = release();
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stderr, /has other hooks for the session widget than the kit\. Copy them, unedited, into merge\/settings\.lab\.json/);
+  assert.equal(existsSync(path.join(copy, 'release.json')), false, 'nothing was written');
+  homebase.write('.claude/settings.json', JSON.stringify(settings));
+  const written = release();
+  assert.equal(written.status, 0, written.stderr);
+  assert.deepEqual(readJson(path.join(copy, 'release.json')), buildRelease());
 });
 
 test('proposeCommands maps what the project has, and tests straight to their runners', () => {
@@ -234,9 +249,12 @@ test('the installer refuses from a session, from a stale homebase and on a proje
   assert.match(problems().join('\n'), /homebase main is not at origin\/main/);
   homebase.git('switch', '-q', '-c', 'lab/kit-work');
   assert.match(problems().join('\n'), /homebase is not on main/);
+  // Taking the kit out needs nothing of homebase's.
+  assert.deepEqual(problems({ mode: 'uninstall' }), ['the kit is not installed here']);
   const notARepo = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'lab-kit-none-')));
   t.after(() => rmSync(notARepo, { recursive: true, force: true }));
   assert.match(problems({ project: notARepo }).join('\n'), /not a git repository with a first commit/);
+  assert.match(problems({ homebase: notARepo }).join('\n'), /homebase cannot be read as a git clone/);
   const refused = runInstall({ project: notARepo, homebase: homebase.root, mode: 'install', env: plainEnv(repo) });
   assert.deepEqual([refused.ok, refused.lines[0]], [false, 'The installer cannot run:']);
 });

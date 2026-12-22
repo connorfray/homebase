@@ -107,7 +107,9 @@ export function readTokens(source, python) {
       else if (c === '\\') m = ['  '];
       else if (python ? (m = at(PYTHON_STRING, text, i)) : /['"`]/.test(c)) {
         const prefix = python ? m[1].toLowerCase() : '';
-        const options = python ? { python, raw: prefix.includes('r'), mark: prefix.includes('f') ? '{' : null } : { mark: c === '`' ? '${' : null };
+        // String.raw`C:\x` keeps its backslash.
+        const isRaw = python ? prefix.includes('r') : c === '`' && tokens.at(-1)?.value === 'raw';
+        const options = { python, raw: isRaw, mark: python ? (prefix.includes('f') ? '{' : null) : c === '`' ? '${' : null };
         const { parts, end } = readString(text, i + (python ? m[0].length : 1), python ? m[2] : c, options);
         addString(parts);
         i = end;

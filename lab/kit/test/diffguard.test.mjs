@@ -131,19 +131,32 @@ test('diff-guard: a test kept from running in another way is a skipped one', () 
     assert.deepEqual(rulesFor("+it('is new', () => {", `+${line}`), [], line);
   }
   assert.deepEqual(rulesFor(" describe('cart', () => {", '+  if (!db) {', '+    return;', '+  }'), ['skip']);
+  assert.deepEqual(rulesFor(" describe('cart', () => {", '+  if (!db)', '+    return;'), ['skip']);
   assert.deepEqual(rulesFor(" it('adds', () => {", '+  if (db) {', '+    seed(db);', '+  }'), []);
+  assert.deepEqual(rulesFor(" it('adds', () => {", '+  if (db) seed(db);', '+  return total(db);'), []);
+  assert.deepEqual(rulesFor('+if (!db) return;'), [], 'at the top of a file');
   // A new test may have a condition, and an old one may lose or change its own.
   assert.deepEqual(rulesFor('+if (process.env.DB) {', "+  it('reads', () => {"), []);
   assert.deepEqual(rulesFor("+it.skipIf(SLOW)('reads', () => {"), []);
   assert.deepEqual(rulesFor("-it.skipIf(SLOW)('adds', () => {", "+it.skipIf(FAST)('adds', () => {"), []);
   assert.deepEqual(rulesFor("-it.skipIf(SLOW)('adds', () => {", "+it('adds', () => {"), []);
+  assert.deepEqual(rulesFor("-// it('adds', () => {", "+it.skipIf(SLOW)('adds', () => {"), [], 'a comment was no test');
+  assert.deepEqual(rulesFor("-it('adds', () => {", "+it('adds', async () => {"), []);
+  // The same test is the one of the same name, however that is quoted.
+  for (const quoted of ["'can\\'t %s'", '"can\\"t %s"', '`can\\`t %s`']) {
+    const [adds, reads] = ['add', 'read'].map((verb) => quoted.replace('%s', verb));
+    assert.deepEqual(rulesFor(`-it(${adds}, () => {`, `+it.skipIf(SLOW)(${adds}, () => {`), ['skip'], quoted);
+    assert.deepEqual(rulesFor(`-it(${adds}, () => {`, `+it.skipIf(SLOW)(${reads}, () => {`), [], quoted);
+  }
   assert.deepEqual(rulesFor('+if (total > 0) {', ' expect(total).toBe(6);'), []);
 });
 
 test('diff-guard: a test in a comment does not run, and a shared test counts in any file', () => {
   assert.deepEqual(rulesOf(diffOf('src/cart.test.ts', ["-it('adds', () => {", '-  expect(1).toBe(1);', '-});', "+// it('adds', () => {", '+//   expect(1).toBe(1);', '+// });'])), ['deleted-test', 'fewer-expect']);
   assert.deepEqual(rulesOf(diffOf('src/cart.test.ts', ["-// it('adds', () => {"])), []);
-  assert.deepEqual(rulesOf(diffOf('src/testing/contract.ts', ["-  it('reads', () => {", '-    expect(1).toBe(1);', '-  });'])), ['deleted-test', 'fewer-expect']);
+  assert.deepEqual(rulesOf(diffOf('src/cart.test.ts', ["-it('adds', () => {", "+// it.skipIf(SLOW)('adds', () => {"])), ['deleted-test']);
+  for (const name of ['it', 'test', 'describe']) assert.deepEqual(rulesOf(diffOf('src/testing/contract.ts', [`-  ${name}('reads', () => {`, '-    expect(1).toBe(1);', '-  });'])), ['deleted-test', 'fewer-expect'], name);
+  assert.deepEqual(rulesOf(diffOf('docs/testing.md', ["-it('reads', () => {"])), [], 'an example in a text');
   assert.deepEqual(rulesOf(diffOf('src/testing/contract.ts', ["-  it('reads', () => {", "+  it.skip('reads', () => {"])), ['skip']);
 });
 

@@ -338,6 +338,7 @@ function downloadTargets(program, args) {
       targets.push(cluster[1] === '' ? args[i + 1] : cluster[1]);
     }
   });
+  if (program === 'start-bitstransfer') targets.push(...plainArgs(args)); // <from> <to>, by their place
   const remoteName =
     program === 'wget'
       ? !args.some((arg) => /^(-[A-Za-z]*O|--output-document)/.test(arg))

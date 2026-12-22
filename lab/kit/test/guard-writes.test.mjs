@@ -139,6 +139,7 @@ test('G7: downloads, archives and patches onto protected paths', () => {
     'Invoke-RestMethod https://example.com/x -OutFile .github\\workflows\\lab-gate.yml',
     'curl.exe -o .lab\\rules.json https://example.com/rules.json',
     'Start-BitsTransfer -Source https://example.com/x -Destination .lab\\rules.json',
+    'Start-BitsTransfer https://example.com/x .lab\\rules.json -Priority High',
     'Expand-Archive k.zip -DestinationPath .lab',
     'Expand-Archive -Path k.zip -DestinationPath:.claude -Force',
     'tar -xf k.tar -C .lab',
@@ -170,6 +171,7 @@ test('G7: downloads, archives and patches onto protected paths', () => {
     allowed(command);
   }
   allowed('iwr https://example.com/data.json -OutFile data.json', 'PowerShell');
+  allowed('Start-BitsTransfer https://example.com/data.json data.json', 'PowerShell');
   allowed('Expand-Archive k.zip -DestinationPath vendor', 'PowerShell');
   allowed('Expand-Archive k.zip', 'PowerShell');
 });

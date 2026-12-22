@@ -7,15 +7,19 @@
   make one. In the pilot app that took minutes for each side and hit a fixed limit of 10,
   which failed a good change. The base's list never came there at all, since a file it
   loaded was refused, so removed tests went unnoticed. The lab now has Vitest only read the
-  files (`--static-parse`): 24 seconds for both lists of the pilot app's 9,866 tests. The
-  count keeps to `checkTimeoutMinutes` too. What such a list does not show: a row taken out
-  of a `test.each` table goes unnoticed, and a test made conditional (`test.skipIf`) counts
-  as one test fewer.
+  files (`--static-parse`): 25 seconds for both lists of the pilot app's 9,852 tests. The
+  count keeps to `checkTimeoutMinutes` too. Two limits of such a list: a row taken out of a
+  `test.each` table goes unnoticed, and a file in which a function makes all the tests
+  cannot be read, so the lab leaves it out and names it.
 - An empty list no longer reads as no tests. When a Playwright spec does not load, the list
   holds no test at all; with such a spec on both sides, removed tests went unnoticed. Now
   the count fails and names the spec's error. The arguments of the mapped command, such as
-  `--config`, go along too. Copies of the project that a killed check left in `.lab/tmp/`
-  are neither counted nor run.
+  `--config`, go along too. Vitest neither counts nor runs copies of the project that a
+  killed check left in `.lab/tmp/`.
+- The diff-guard sees more ways to switch a test off: the option `{ skip: true }`, a
+  `skipIf` or `runIf` put on a test, an `if` around it, an early return on its first line,
+  and a test turned into a comment. It also looks at tests that several files share, in
+  whatever file they stand.
 - One `diff-guard ok` covers the count as well: `deleted-test` for a removed test, and
   `skip`, `todo` or `fixme` for one that no longer runs. The reply let the change through,
   but the count went on failing for the same tests, so a removal that Connor allowed could
@@ -28,17 +32,25 @@
   that `echo` or a here-document feeds to a shell. `npm exec wrangler deploy --dry-run` was
   allowed as a dry run, though npm keeps the option for itself there and the deploy is real.
   Of a PowerShell list it saw only the last file: `Remove-Item .lab, src` passed.
+- The guard reads a command that is held in a variable, when the line says what that holds:
+  `CMD="npm test"; $CMD`, `cmd=(git status); "${cmd[@]}"`, `for t in git gh; do $t
+  --version; done`, PowerShell `$exe = "npm"; & $exe test`. It refused them all as soon as
+  the line named git or said push, merge or deploy anywhere. What the line does not say is
+  still refused when it may be one of the guarded programs.
 - The guard reads scripts for node and python: the commands they start and the files they
-  change, also where a path is put together from parts. It only looked for names, and only
-  in inline code. So a script on the program's input could do anything (`python3 - <<EOF`),
-  while inline code that just read `.lab/rules.json`, or named git in a comment, was
-  refused. Inline code in other languages is still judged by the names in it.
+  change. It follows values through names, lists, loops, functions and paths put together
+  from parts. It only looked for names, and only in inline code. So a script on the
+  program's input could do anything (`python3 - <<EOF`), while inline code that just read
+  `.lab/rules.json`, or named git in a comment, was refused. Inline code in other languages
+  is still judged by the names in it.
 - The guard no longer refuses what is harmless: a word that is no command (`grep -rn git
   src`, `which claude`, `mkdir -p src/claude`, `npx vitest run claude`), a push with `2>&1`
   behind it, a question for help or a version (`npx wrangler deploy --help`), an install
   that names a program (`pnpm add -D wrangler`), and a copy of a protected file to another
-  place. Over 6,100 commands from real sessions, it refuses 4 more than 0.1.4 did, each
-  rightly, and 107 fewer.
+  place. Over 6,663 commands from real sessions, it refuses 4 more than 0.1.4 did, each
+  rightly, and 119 fewer.
+- No reply is offered where it would lift nothing: for `cp CLAUDE.md $DIR/`, whose target
+  may be another checkout, the denial asks for the path written out.
 - What the guard still cannot see, and the checks on the PR are for: what an npm script or a
   script file does, a path held in a variable, and names that only come up while the command
   runs, such as what `xargs` reads or a PowerShell pipeline passes on.
@@ -46,19 +58,22 @@
   code-widget, which report a session to his own relay, in the background, and only in a
   cloud session whose environment sets the widget's two variables. An app that has them
   already does not get them twice. `lab.mjs release` asks for a renewed block, and
-  uninstalling the kit takes the hooks out and says so. One order to keep: an app that runs
-  0.1.4 takes hooks it got by hand out first, in a PR of its own, since 0.1.4's gate judges
-  the update PR and expects them to stay beside the kit's.
+  uninstalling the kit takes the hooks out and says so.
 - A project's own hook stays when it shares a group with one of the kit's in
   `.claude/settings.json`. An update took the whole group out.
-- The installer reads the files it has a part in before it changes anything. A comment in
-  `.claude/settings.json` stopped it halfway, on a new branch with half the kit written; now
-  it names the file and stops on main. A byte order mark, which some Windows editors put in
-  front of a file, no longer matters. A branch left from an earlier run is named, with the
-  way out: a second `repair` died of git's own error.
+- The installer reads every file of the project that it needs before it changes anything. A
+  comment in `.claude/settings.json`, or a comma too many in `.lab/project.json`, stopped it
+  halfway, on a new branch with half the kit written; now it names the file and stops on
+  main. Whatever stops it later, the output has the commands that lead back. A byte order
+  mark, which some Windows editors put in front of a file, stops nothing. A branch left from
+  an earlier run is named, with the way out: a second `repair` died of git's own error.
 - Uninstalling no longer commits the lab's working files. The kit's lines in `.gitignore`
   kept `.lab/work/` and `.lab/tmp/` out of git, and uninstall takes those lines out before
   it commits. The files stay in the folder, and the output names them.
+- Before the update from 0.1.4: that version's gate judges the update PR by its own rules,
+  and refuses it where main has widget hooks added by hand, a hook of the project's own
+  inside one of the kit's groups in `.claude/settings.json`, or a byte order mark in that
+  file or in `package.json`. Put these right first, in a PR of its own.
 
 ## 0.1.4
 

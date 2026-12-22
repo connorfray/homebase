@@ -305,8 +305,9 @@ function checkCommand(rawTokens, active, context, scan = true) {
     if (denial) return denial;
   }
   if (tokens.length === 0) return active.has('GC1') && setsGitEnv('', [], env) ? deny('GC1', GIT_ENV_ELSEWHERE) : null;
-  // PowerShell runs the value of a variable or an expression only after a call operator.
-  if (isUnnamed(tokens[0]) && (named || context.dialect !== 'powershell')) {
+  // PowerShell runs the value of a variable or an expression only after a call operator, or
+  // when the variable was filled in before the line ran, as in `iex "$x push"`.
+  if (isUnnamed(tokens[0]) && (named || context.dialect !== 'powershell' || /^\$[{\w]/.test(tokens[0]))) {
     const spelled = (!context.isSpelledOut && spelledOut(tokens, context.variables ?? new Map(), context.dialect)) || [tokens];
     const known = spelled.filter(([program]) => !isUnnamed(program));
     const before = [...Object.entries(env).map(([name, value]) => `${name}=${value}`), ...(context.dialect === 'powershell' ? ['&'] : [])];

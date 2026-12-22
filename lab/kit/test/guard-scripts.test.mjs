@@ -74,6 +74,9 @@ test('python: the files a script writes', () => {
     ["for p in ['a']:\n    q = 'b'\n    open(q, 'w')\n    q = 'c'\n    open(q)", ['b']],
     // Paths put together.
     ["import os\nopen(os.path.join('a', 'b', 'c.md'), 'w')", ['a/b/c.md']],
+    ["import os\nopen('a' + os.sep + 'b', 'w'); open(os.path.sep.join(['a', 'c']), 'w'); open(f'a{os.sep}d', 'w')", ['a/b', 'a/c', 'a/d']],
+    ["from os import sep\nopen('a' + sep + 'b', 'w')", ['a/b']],
+    ["sep = '-'\nopen('a' + sep + 'b', 'w')", ['a-b']],
     ["import os\nfrom pathlib import Path\nopen(os.path.join('a', '') + 'b', 'w'); open(str(Path('a') / '') + 'b', 'w')", ['a/b', 'ab']],
     ["from pathlib import Path\n(Path('a') / 'b' / 'c.md').write_text('x')", ['a/b/c.md']],
     ["from pathlib import Path\nroot = Path('a')\nfor p in root.rglob('*.md'):\n    p.unlink()", ['a/*.md']],
@@ -116,6 +119,9 @@ test('node: the files a script writes', () => {
     ["fs.writeFileSync(path.join('a', '') + '.md', '')", ['a.md']],
     ["const at = (...parts) => path.join('d', ...parts); fs.writeFileSync(at('a', 'b'), ''); fs.readFileSync(at('c'))", ['d/a/b']],
     ["for (const f of ['a', 'b'].map((name) => `x/${name}`)) fs.rmSync(f)", ['x/a', 'x/b']], // eslint-disable-line no-template-curly-in-string
+    ["const { sep } = require('path'); fs.rmSync(['a', 'b'].join(sep)); fs.rmSync('c' + path.sep + 'd')", ['a/b', 'c/d']],
+    ["import { sep } from 'node:path'; fs.rmSync(`a${sep}b`)", ['a/b']], // eslint-disable-line no-template-curly-in-string
+    ['fs.rmSync(String.raw`.x\\settings.json`); fs.rmSync(`.x\\\\settings.json`)', ['.x\\settings.json', '.x\\settings.json']],
     ["const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'x-')); fs.writeFileSync(path.join(dir, 'a'), '')", ['/tmp/new/x-', '/tmp/new/x-new/a']],
     ["for (const [f, s] of Object.entries({ a: 1, 'b.md': 2 })) fs.writeFileSync(f, s)", ['a', 'b.md']],
     ["const save = (file, text) => fs.writeFileSync(file, text);\nsave('a', '1');\nsave('b', '2')", ['a', 'b']],
@@ -310,7 +316,9 @@ test('a script too deep or too wide to follow is judged by the names in it, and 
   const deep = (inner) => `node - <<'EOF'\n${'('.repeat(60_000)}${inner}\nEOF`;
   // Each round of the loop doubles the number of paths.
   const wide = (inner) => js("let p = 'a';", 'while (x) { p += p + (y ? 1 : 2); }', 'fs.rmSync(p);', inner);
-  for (const odd of [deep, wide]) check({ allow: [odd("fs.readFileSync('a')")], G7: [odd("fs.readFileSync('.lab/rules.json')")] });
+  // Each line has two values of the line before to add to.
+  const long = (inner) => py("p = 'a'", ...Array.from({ length: 40 }, (_, i) => `if x == ${i}: p = p + '/${i}'`), "open(p, 'w')", inner);
+  for (const odd of [deep, wide, long]) check({ allow: [odd("fs.readFileSync('a')")], G7: [odd("fs.readFileSync('.lab/rules.json')")] });
   // A long list is followed to its end.
   const many = (last) => py(`for p in [${Array.from({ length: 900 }, (_, i) => `'src/${i}.ts'`).join(', ')}, '${last}']:`, "    open(p, 'w')");
   check({ allow: [many('src/x.ts')], G7: [many('.lab/rules.json')] });

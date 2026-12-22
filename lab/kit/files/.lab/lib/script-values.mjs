@@ -481,6 +481,8 @@ export function makeReader(tokens, python, parser, { modules, taken, plain }, ar
     if (node.kind === 'name' && NOTHING.test(node.name)) return [];
     const next = (one) => strings(one, depth + 1);
     const found = node.name === '__dirname' ? null : follow(node, depth, next);
+    // os.sep, path.sep, or `sep` that the script takes from one of them.
+    if ((node.name ?? node.index?.value) === 'sep' && !found?.length) return ['/'];
     if (found) return found.every((one) => one === null) ? null : [...new Set(found.flatMap((one) => one ?? ['$']))];
     const both = (left, right, join) => (left === null && right === null ? null : pairs(left ?? ['$'], right ?? ['$'], join));
     const each = (one, change) => next(one)?.map(change) ?? null;
@@ -518,7 +520,7 @@ export function makeReader(tokens, python, parser, { modules, taken, plain }, ar
     if (/^(homedir|home)$/.test(name)) return ['~'];
     if (!python && /^mkdtemp(Sync)?$/.test(name)) return each(args[0], (path) => `${path}new`);
     if (/^(tmpdir|gettempdir|mkdtemp|TemporaryDirectory)$/.test(name)) return named.dir ? each(named.dir, (path) => joinPath(path, 'new')) : [TEMP];
-    if (/^(str|String|fspath|URL|fileURLToPath|normalize|normpath|abspath|realpath|realpathSync|expanduser)$/.test(name) && args[0]) return next(args[0]);
+    if (/^(str|String|raw|fspath|URL|fileURLToPath|normalize|normpath|abspath|realpath|realpathSync|expanduser)$/.test(name) && args[0]) return next(args[0]);
     if (name === 'dirname') return each(args[0], folderOf);
     if (of === undefined) return null;
     if (name === 'joinpath') return pathsOf([of, ...args]);

@@ -327,6 +327,10 @@ test('checkKitReceipt: merged commit, version not older, and every changed file 
   assert.match(withFile('package.json', pkgWith((p) => { p.devDependencies.vitest = '1.0.0'; p.devDependencies['@vitest/coverage-istanbul'] = '1.0.0'; })).reason, /changes more than/);
   assert.match(check({ changed: [...CHANGED, { path: 'apps/web/package.json', content: '{}' }] }).reason, /apps\/web\/package\.json: a kit PR does not add a package\.json/);
   assert.deepEqual(withFile('package.json', main['package.json']), { ok: true }, 'package.json left as it was');
+  // Some Windows editors put a byte order mark in front, which the installer leaves out.
+  const marked = (file) => (['package.json', '.claude/settings.json'].includes(file) ? `\uFEFF${main[file]}` : baseContent(file));
+  assert.deepEqual(check({ baseContent: marked }), { ok: true }, 'main has a byte order mark');
+  assert.match(withFile('package.json', '{ not json').reason, /package\.json: is not JSON/);
 
   assert.deepEqual(check({ lockVersion: null }), { ok: true }, 'a first install');
   assert.match(check({ source: { merged: false, release } }).reason, /not merged on homebase main/);
