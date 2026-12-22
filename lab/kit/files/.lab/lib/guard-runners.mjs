@@ -7,13 +7,13 @@
 // has rules for (checkCommand in guard.mjs), but not the programs that write files.
 
 import { programName } from './guard-util.mjs';
+import { PLACEHOLDER } from './shell.mjs';
 
 // Words that may stand before a command without changing which program runs.
 const KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!']);
+const SETS_VARIABLE = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=([\s\S]*)$/;
 // The pattern of a `case` branch, as in `case $x in a) git push`.
 const BRANCH = /^[^(]*\)$/;
-// What the shell reader leaves in place of a command substitution.
-const SUBSTITUTION = '$(...)';
 
 // Programs that run the words after their own as a command.
 //   values  their options that take the next word
@@ -146,7 +146,7 @@ export function unwrap(input, dialect) {
   while (tokens.length > 0) {
     const [first, ...rest] = tokens;
     const program = programName(first);
-    const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/.exec(first);
+    const assignment = SETS_VARIABLE.exec(first);
     const branch = first === 'case' ? tokens.findIndex((word) => BRANCH.test(word)) : BRANCH.test(first) ? 0 : -1;
     const run = throughRunner(program, rest);
     if (assignment) {
@@ -157,7 +157,7 @@ export function unwrap(input, dialect) {
       // "C:\\Program Files\\Git\\cmd\\git.exe".
       lines.push(tokens.join(' '));
       tokens = [];
-    } else if (afterEnv && first === SUBSTITUTION && rest.length > 0 && !/^(push|merge|deploy)$/.test(rest[0])) {
+    } else if (afterEnv && first === PLACEHOLDER && rest.length > 0 && !/^(push|merge|deploy)$/.test(rest[0])) {
       tokens = rest; // `env $(cat .env) npm test`: more variables
     } else if (branch >= 0) {
       tokens = tokens.slice(branch + 1);
@@ -166,8 +166,6 @@ export function unwrap(input, dialect) {
     } else if (dialect === 'powershell' && !named && (first === '&' || first === '.')) {
       named = true;
       tokens = rest;
-    } else if (dialect === 'powershell' && !named && /^\$\w+$/.test(first) && /^\+?=$/.test(rest[0] ?? '')) {
-      tokens = rest.slice(1); // `$out = git status`
     } else if (run) {
       named = true;
       afterEnv = program === 'env';
@@ -263,7 +261,7 @@ export function readsInput(program, args) {
   const plain = [];
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    if (arg === '>' || arg === '>>' || arg === '<' || LAUNCHER_VALUES.includes(arg) || (SHELLS[program] === 'bash' && /^-[a-z]*o$/.test(arg))) i += 1;
+    if (LAUNCHER_VALUES.includes(arg) || (SHELLS[program] === 'bash' && /^-[a-z]*o$/.test(arg))) i += 1;
     else if (SHELLS[program] === 'bash' && /^-[a-z]*s[a-z]*$/.test(arg)) return true;
     else if (arg === '-' || !arg.startsWith('-')) plain.push(arg);
   }
@@ -294,10 +292,10 @@ export function readScript(program, text) {
 
 // What a pipeline puts on the input of its last command, as far as the line shows it: its
 // here-documents and here-strings, and what `echo` and its like print.
-//   commands  the words of each command in the pipeline
+//   commands  each command in the pipeline, as readCommand() returns it
 export function inputTexts(documents, commands) {
-  const printed = commands.map((words) => {
-    if (words.length === 1 && /\s/.test(words[0])) return words[0]; // a PowerShell string
+  const printed = commands.map(({ words, text }) => {
+    if (text !== undefined) return text; // a PowerShell string
     if (!/^(echo|printf|write-output|write)$/.test(programName(words[0] ?? ''))) return '';
     return words.slice(1).filter((word) => !/^-[a-zA-Z]+$/.test(word)).join(' ').replace(/\\n/g, '\n');
   });

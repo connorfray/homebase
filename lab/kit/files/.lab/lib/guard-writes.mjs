@@ -307,6 +307,12 @@ function isHook(word, folders, context) {
   }
 }
 
+// The files that the redirects of one simple command write.
+export function checkOutputs(files, active, context) {
+  if (!active.has('G7') && !active.has('G8') && !active.has('G9')) return null;
+  return strictest(files.map((file) => classifyTarget(file, shellFolders(context), active, context)));
+}
+
 // command: {program, args, tokens, launcher, gitSpec} for one simple command, where tokens
 // are the words after any env prefix, `launcher` says the program runs text as code, and
 // `gitSpec` holds the folders a git command names ({dirs, workTree}).
@@ -327,9 +333,6 @@ export function checkWrites(command, active, context) {
   const folders = shellFolders(context);
   const targets = [];
   const denials = [];
-  tokens.forEach((token, i) => {
-    if (token === '>' || token === '>>') targets.push(tokens[i + 1]);
-  });
   if (WRITERS.has(program)) targets.push(...plainArgs(args));
   if (IN_PLACE[program] && args.some((arg) => IN_PLACE[program].test(arg))) targets.push(...plainArgs(args));
   if (DOWNLOADERS.has(program)) targets.push(...downloadTargets(program, args));
