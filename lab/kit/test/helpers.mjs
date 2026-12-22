@@ -14,7 +14,8 @@ const KIT_FILES = fileURLToPath(new URL('../files/', import.meta.url));
 export function makeRepo(t, { kit = false } = {}) {
   // The native form expands Windows short names (RUNNER~1), as git itself does.
   const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'lab-kit-repo-')));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  // Windows keeps a folder for as long as a program that is just ending still uses it.
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const root = path.join(base, 'repo');
   mkdirSync(root);
   const emptyConfig = path.join(base, 'gitconfig');

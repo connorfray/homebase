@@ -295,10 +295,17 @@ test('install and update ask GitHub whether homebase is up to date, and change n
 });
 
 test('homebase may be out of date when GitHub does not answer in time', async (t) => {
-  const homebase = homebaseClone(t);
   // The system takes the connection, and nothing ever comes back.
-  const silent = createServer().listen(0, '127.0.0.1');
-  t.after(() => silent.close());
+  const connections = [];
+  const silent = createServer((connection) => connections.push(connection)).listen(0, '127.0.0.1');
+  // On Windows the time limit ends the program that started git, not git itself. That one
+  // stays in the clone until its connection ends, so this comes before the clone is removed.
+  t.after(async () => {
+    await new Promise((resolve) => setImmediate(resolve));
+    for (const connection of connections) connection.destroy();
+    silent.close();
+  });
+  const homebase = homebaseClone(t);
   await once(silent, 'listening');
   homebase.git('remote', 'set-url', 'origin', `git://127.0.0.1:${silent.address().port}/homebase.git`);
   assert.match(outOfDate(homebase.root, homebase.env, 1), /^homebase may be out of date: GitHub could not be asked \(no answer in 1 seconds\)\. /);
