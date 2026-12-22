@@ -36,13 +36,14 @@ test('the session widget\'s hooks act only in a cloud session that is set up for
   // The kit is public: the address and the token come from the cloud environment.
   assert.doesNotMatch(command, /https?:|\.dev\b/);
 
-  // Claude Code runs them in Git Bash on Windows. `curl` here prints what it was asked.
+  // Claude Code runs them in Git Bash on Windows. `curl` here prints what it was asked. The
+  // script goes in as input, since Windows would change the quotes of an argument.
   const shell = process.platform === 'win32' ? 'C:\\Program Files\\Git\\bin\\sh.exe' : '/bin/sh';
   if (!existsSync(shell)) return t.skip(`no ${shell} here`);
   const run = (env) => {
-    const result = spawnSync(shell, ['-c', `curl() { printf '%s\\n' "$@"; return 7; }\n${command}`], {
+    const result = spawnSync(shell, ['-s'], {
       env: { PATH: process.env.PATH, ...env },
-      input: '{"hook_event_name":"Stop"}',
+      input: `curl() { printf '%s\\n' "$@"; return 7; }\n${command}\n`,
       encoding: 'utf8',
     });
     assert.deepEqual([result.status, result.stderr], [0, ''], 'it never fails, whatever curl does');

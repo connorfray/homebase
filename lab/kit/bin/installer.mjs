@@ -119,8 +119,10 @@ export function proposeCommands(packageJson, project = null) {
   return commands;
 }
 
-// Untracked files under the folders the kit's own .gitignore lines cover.
-const LAB_LEFTOVERS = /^\?\? "?(\.lab\/(work|tmp)|lab-repro|lab-reviews)\//;
+// The folders of the lab's working files, which the kit's own .gitignore lines cover.
+const WORK_FOLDERS = ['.lab/work', '.lab/tmp', 'lab-repro', 'lab-reviews'];
+// An untracked file in one of them, as `git status --porcelain` prints it.
+const isLeftover = (line) => WORK_FOLDERS.some((folder) => line.replace('"', '').startsWith(`?? ${folder}/`));
 
 // The commands a project.json may map, in the order the prompt asks about them.
 export const COMMAND_NAMES = ['typecheck', 'lint', 'depcruise', 'unit', 'build', 'migrations', 'e2e'];
@@ -250,7 +252,7 @@ export function installProblems({ project, homebase, mode, env = process.env, ki
     // Files the lab itself leaves behind (a doctor run's canary record, reports, repro
     // tests) are untracked on a main that does not have the kit's .gitignore lines yet,
     // as after an install that was abandoned. They do not count: the install ignores them.
-    const dirty = git(project, 'status', '--porcelain', '--untracked-files=all').split('\n').filter((line) => line !== '' && !LAB_LEFTOVERS.test(line));
+    const dirty = git(project, 'status', '--porcelain', '--untracked-files=all').split('\n').filter((line) => line !== '' && !isLeftover(line));
     if (dirty.length > 0) problems.push('the project has uncommitted changes');
     if (git(project, 'branch', '--show-current') !== 'main') problems.push('the project is not on main: run `git switch main; git pull`');
   } catch (error) {
@@ -375,14 +377,17 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
   if (mode === 'uninstall') {
     git(project, 'switch', '--quiet', '--create', 'lab/uninstall-kit');
     const result = removeKit({ project, kit });
-    git(project, 'add', '--all');
+    // With the kit's lines gone from .gitignore, `git add` would take the working files too.
+    git(project, 'add', '--all', '--', '.', ...WORK_FOLDERS.map((folder) => `:(exclude)${folder}`));
     git(project, 'commit', '--quiet', '--message', 'Uninstall the lab kit');
+    const left = WORK_FOLDERS.filter((folder) => existsSync(join(project, folder)));
     return {
       ok: true,
       branch: 'lab/uninstall-kit',
       lines: [
         `Lab kit removed on branch lab/uninstall-kit: ${result.removed.length} files deleted, ${result.unmerged.length} files unmerged.`,
         "Kept, since they are the project's own: .lab/project.json, .lab/quarantine.json, .dependency-cruiser.cjs and docs/lab/.",
+        ...(left.length > 0 ? [`The lab's working files stay in this folder and are not committed: ${left.map((folder) => `${folder}/`).join(', ')}. Delete them once you need none of them.`] : []),
         "The kit's hooks are gone, so cloud sessions on this app no longer show in the session widget. To keep them there, add code-widget's hooks to .claude/settings.json.",
         "Open the PR yourself (the lab script is gone from this branch) and merge it. Then remove the repo's ruleset if you no longer want it.",
       ],

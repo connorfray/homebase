@@ -394,13 +394,15 @@ const LOADS_HOOK = /\b(?:import|from|require)\b\s*\(?\s*['"`][^'"`\n]*\.lab[/\\]
 // every path it names when it changes any file: which one, the guard cannot tell.
 export function checkScript(program, { code, words, starts }, active, context) {
   const folders = shellFolders(context);
+  // Asked once: a long script has thousands of words.
+  const [loadsHook, writesFiles] = [LOADS_HOOK.test(code), WRITES_FILES.test(code)];
   const denied = (word) => {
-    if (active.has('G8') && (LOADS_HOOK.test(code) || (starts && isHook(word, folders, context)))) return deny('G8', HOOKS_BY_HAND);
-    if (!WRITES_FILES.test(code)) return null;
+    if (active.has('G8') && (loadsHook || (starts && isHook(word, folders, context)))) return deny('G8', HOOKS_BY_HAND);
+    if (!writesFiles) return null;
     // `{root}/.lab` in a Python f-string is as unreadable as `$ROOT/.lab`.
     return word.includes('{') ? classifyMention(word, `this script for ${program}`, active, context) : classifyTarget(word, folders, active, context);
   };
-  return strictest(words.map(denied));
+  return strictest([...new Set(words)].map(denied));
 }
 
 // A PowerShell command line that calls .NET directly, such as

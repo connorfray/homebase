@@ -3,13 +3,14 @@
 ## 0.1.5
 
 - Counting the tests takes seconds. The ratchet asks Vitest for a list of the tests, on the
-  base and on the change, and Vitest 4.1 runs every test file to make one. In the pilot app
-  that took as long as two more test runs and hit a fixed limit of 10 minutes, which failed
-  a good change. The lab now has Vitest read the files instead (`--static-parse`): 20
-  seconds for both lists of the pilot app's 9,866 tests. The count keeps to
-  `checkTimeoutMinutes` too. What such a list does not show: a row taken out of a
-  `test.each` table goes unnoticed, and a test made conditional (`test.skipIf`) counts as
-  one test fewer.
+  base and on the change, and Vitest 4.1 loads every test file, with all it imports, to
+  make one. In the pilot app that took minutes for each side and hit a fixed limit of 10,
+  which failed a good change. The base's list never came there at all, since a file it
+  loaded was refused, so removed tests went unnoticed. The lab now has Vitest only read the
+  files (`--static-parse`): 24 seconds for both lists of the pilot app's 9,866 tests. The
+  count keeps to `checkTimeoutMinutes` too. What such a list does not show: a row taken out
+  of a `test.each` table goes unnoticed, and a test made conditional (`test.skipIf`) counts
+  as one test fewer.
 - `diff-guard ok deleted-test` and `diff-guard ok skip` cover the count as well. They let
   the removal through, but the count went on failing for the same tests, so a removal that
   Connor allowed could not pass, and would have failed main's own run after the merge. That
@@ -31,6 +32,9 @@
   cloud session whose environment sets the widget's two variables. An app that has them
   already does not get them twice. `lab.mjs release` asks for a renewed block, and
   uninstalling the kit takes the hooks out and says so.
+- Uninstalling no longer commits the lab's working files. The kit's lines in `.gitignore`
+  kept `.lab/work/` and `.lab/tmp/` out of git, and uninstall takes those lines out before
+  it commits. The files stay in the folder, and the output names them.
 
 ## 0.1.4
 

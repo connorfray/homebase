@@ -127,11 +127,16 @@ test('uninstall removes the kit on its own branch and keeps what is the project\
   repo.git('merge', '-q', '--ff-only', `lab/install-kit-${kitVersion()}`);
   repo.write('docs/lab/standards.md', '# Standards\n\nOurs.\n');
   repo.commit('our notebook');
+  // The lab's working files, which only the kit's own lines in .gitignore keep out of git.
+  repo.write('.lab/work/lab-x/state.json', '{}\n');
+  repo.write('.lab/tmp/list.json', '[]\n');
+  assert.equal(repo.git('status', '--porcelain'), '');
 
   const result = runInstall({ project: repo.root, homebase: homebase.root, mode: 'uninstall', env });
   assert.equal(result.ok, true, result.lines.join('\n'));
   assert.deepEqual([result.branch, repo.git('log', '-1', '--format=%s')], ['lab/uninstall-kit', 'Uninstall the lab kit']);
-  assert.equal(repo.git('status', '--porcelain'), '');
+  assert.deepEqual(repo.git('status', '--porcelain', '--untracked-files=all').split('\n'), ['?? .lab/tmp/list.json', '?? .lab/work/canary.json', '?? .lab/work/lab-x/state.json'], 'they stay, and are not committed');
+  assert.match(result.lines.join('\n'), /stay in this folder and are not committed: \.lab\/work\/, \.lab\/tmp\/\./);
   // The merged files are back to what they were before the install.
   for (const [file, text] of Object.entries(before)) assert.equal(readFileSync(path.join(repo.root, file), 'utf8'), text, file);
   assert.equal(existsSync(path.join(repo.root, '.gitattributes')), false, 'it held only the kit\'s lines');

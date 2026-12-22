@@ -70,8 +70,8 @@ export function ratchetProblems(base, head) {
 export const NOT_PROJECT_TESTS = ' --exclude "**/lab-repro/**" --exclude "**/.claude/worktrees/**"';
 
 // The option that has Vitest read the test files to list their tests. It takes seconds, and
-// works in the base's checkout too, where running them can fail. Vitest 5 reads them by
-// itself; 4.1 runs every file unless it gets this option, which is an error before that.
+// works in the base's checkout too, where loading them can fail. Vitest 5 reads them by
+// itself; 4.1 loads every file unless it gets this option, which is an error before that.
 function readOnlyOption(root) {
   try {
     const { version } = createRequire(join(root, 'package.json'))('vitest/package.json');

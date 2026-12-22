@@ -306,3 +306,11 @@ test('code on the input of an interpreter: starting a program, and writing a pro
   ]);
   allowed(doc('python3 -', "open('.github/workflows/ci.yml', 'w').write('')"), { approvals: { gateChange: true } });
 });
+
+test('a very long script is judged long before the hook gives up', () => {
+  // The hook has 20 seconds, and refuses the command when they are over.
+  const lines = "print('a', 'b', open('c').read())\n".repeat(20_000);
+  const start = performance.now();
+  allowed(`python3 - <<'EOF'\n${lines}EOF`);
+  assert.ok(performance.now() - start < 5000);
+});

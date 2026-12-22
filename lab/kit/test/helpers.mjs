@@ -53,7 +53,7 @@ export const isWidgetGroup = (group) => JSON.stringify(group).includes('CODE_WID
 
 // A stand-in for the project's own Vitest, where `npx vitest` finds it. Its tests are the
 // lines of tests.txt in the folder it runs in, and they all pass. It lists them as the real
-// one does: 5.0 and later read the files, 4.1 does when asked to, and any other listing runs
+// one does: 5.0 and later read the files, 4.1 does when asked to, and any other listing loads
 // them, which fails in the base's checkout, as it does in the pilot app.
 const VITEST_CLI = `
 import { readFileSync, writeFileSync } from 'node:fs';
