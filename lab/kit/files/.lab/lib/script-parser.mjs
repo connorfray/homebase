@@ -1,5 +1,5 @@
 // Reads the text of a script for node or python into tokens and expressions, for
-// guard-scripts.mjs. It is no full parser: what it does not know, it skips.
+// script-values.mjs. It is no full parser: what it does not know, it skips.
 
 export const UNKNOWN = { kind: 'unknown' };
 
@@ -14,9 +14,12 @@ const LINE_END = /\n(?:[ \t]*(?:#[^\n]*)?\n)*([ \t]*)/y; // with the blank lines
 export const BEFORE_VALUE = /^(return|typeof|case|in|of|delete|void|throw|new|do|else|yield|await|and|or|not|if|elif|while|assert|lambda)$/;
 const at = (pattern, text, i) => ((pattern.lastIndex = i), pattern.exec(text));
 
-const ESCAPES = { n: '\n', t: '\t', r: '\r', '\n': '' };
-const unescape = (text) =>
-  text.replace(/\\(?:x([\da-f]{2})|u([\da-f]{4})|u\{(1?[\da-f]{1,5})\}|([\s\S]))/gi, (_, x, u, long, c) => (c === undefined ? String.fromCodePoint(parseInt(x ?? u ?? long, 16)) : (ESCAPES[c] ?? c)));
+const ESCAPES = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', '\n': '' };
+// Python leaves the backslash in front of any other letter: '.claude\settings.json'.
+const unescape = (text, python) =>
+  text.replace(/\\(?:x([\da-f]{2})|u([\da-f]{4})|u\{(1?[\da-f]{1,5})\}|([\s\S]))/gi, (all, x, u, long, c) =>
+    c === undefined ? String.fromCodePoint(parseInt(x ?? u ?? long, 16)) : (ESCAPES[c] ?? (python && !/[\\'"]/.test(c) ? all : c)),
+  );
 
 // Index of the `}` that closes the expression starting at `i` inside a string.
 function endOfInner(text, i) {
@@ -34,11 +37,11 @@ function endOfInner(text, i) {
 
 // Reads the string whose body starts at `i` and ends at `quote`: its parts, {text} or
 // {code}, and the index after it. `mark` opens the code inside it: "${" or "{".
-function readString(text, i, quote, { raw = false, mark = null } = {}) {
+function readString(text, i, quote, { raw = false, mark = null, python = false }) {
   const parts = [];
   let from = i;
   let k = i;
-  const flush = () => parts.push({ text: raw ? text.slice(from, k) : unescape(text.slice(from, k)) });
+  const flush = () => parts.push({ text: raw ? text.slice(from, k) : unescape(text.slice(from, k), python) });
   while (k < text.length && !text.startsWith(quote, k)) {
     if (text[k] === '\n' && quote.length === 1 && quote !== '`') break;
     if (text[k] === '\\' || (mark === '{' && /^(\{\{|\}\})/.test(text.slice(k, k + 2)))) k += 2;
@@ -57,9 +60,9 @@ function readString(text, i, quote, { raw = false, mark = null } = {}) {
   return { parts, end: text.startsWith(quote, k) ? k + quote.length : k };
 }
 
-// The words and signs of a script. Each knows the bracket around it (`up`), and an opening
-// bracket the one that closes it (`close`). A python line end carries the indentation of
-// the next line. Comments are left out.
+// The words and signs of a script. Each knows the bracket around it (`up`), an opening
+// bracket the one that closes it (`close`), and that one its opening bracket (`open`). A
+// python line end carries the indentation of the next line. Comments are left out.
 export function readTokens(source, python) {
   const tokens = [];
   const open = [];
@@ -67,7 +70,7 @@ export function readTokens(source, python) {
   const sign = (value, more) => {
     const start = /^[)\]}]$/.test(value) ? open.pop() : undefined;
     if (start !== undefined) tokens[start].close = tokens.length;
-    push('sign', value, more);
+    push('sign', value, { open: start, ...more });
     if (/^[([{]$/.test(value)) open.push(tokens.length - 1);
   };
   const afterValue = () => {
@@ -104,7 +107,7 @@ export function readTokens(source, python) {
       else if (c === '\\') m = ['  '];
       else if (python ? (m = at(PYTHON_STRING, text, i)) : /['"`]/.test(c)) {
         const prefix = python ? m[1].toLowerCase() : '';
-        const options = python ? { raw: prefix.includes('r'), mark: prefix.includes('f') ? '{' : null } : { mark: c === '`' ? '${' : null };
+        const options = python ? { python, raw: prefix.includes('r'), mark: prefix.includes('f') ? '{' : null } : { mark: c === '`' ? '${' : null };
         const { parts, end } = readString(text, i + (python ? m[0].length : 1), python ? m[2] : c, options);
         addString(parts);
         i = end;
@@ -143,39 +146,76 @@ export function makeParser(tokens, python) {
   // What stands between the brackets at `i`: its expressions in order, and those with a name.
   function inside(i) {
     const end = closeOf(i);
+    const isTable = is(i, '{');
     const list = [];
-    const named = {};
+    const named = Object.create(null);
     for (let k = i + 1; k < end; k += 1) {
-      const key = (isName(k) || tokens[k].type === 'text') && is(k + 1, is(i, '{') ? ':' : '=') ? tokens[k].value : null;
-      const { node, end: next } = expression(key === null ? k : k + 2);
+      // In python a key without quotes is a variable.
+      const isKey = tokens[k].type === 'text' || (isName(k) && !(python && isTable));
+      const key = isKey && is(k + 1, isTable ? ':' : '=') ? tokens[k].value : null;
+      let { node, end: next } = expression(key === null ? k : k + 2);
+      if (key === null && isTable && is(next, ':')) {
+        // {[key]: x}, and {key: x} in python
+        const value = expression(next + 1);
+        node = { kind: 'entry', key: !python && node.kind === 'list' ? (node.items[0] ?? UNKNOWN) : node, value: value.node };
+        next = value.end;
+      }
       if (key !== null) named[key] = node;
-      else list.push(node);
-      if (key === null && is(i, '{') && node.kind === 'name') named[node.name] = node; // {cwd}
-      // On to the comma: a comprehension or a type may stand before it.
+      else if (isTable && !python && node.kind === 'name') named[node.name] = node; // {cwd}
+      else if (isName(next, 'for')) {
+        const each = { kind: 'each', of: node, loop: next }; // [f(x) for x in list]
+        list.push(is(i, '(') ? { kind: 'list', items: [each] } : each);
+      } else list.push(node);
+      // On to the comma: a type may stand before it, or the end of a comprehension.
       for (k = Math.max(next, k); k < end && !is(k, ','); ) k = past(k);
     }
     return { list, named };
   }
 
-  // The parameters between the brackets at `i`, or the one name at `i`.
+  // The names in the pattern at `i`, such as `[a, { b: c }]`, each with `take`: what makes the
+  // expression for its value out of the one for the whole.
+  const namesAt = (i) => (isName(i) ? [{ name: tokens[i].value, take: (whole) => whole }] : is(i, '[', '(', '{') ? namesIn(i + 1, closeOf(i), is(i, '{')) : []);
+
+  // The same for the pattern between two tokens, such as the `a, (b, c)` of a python loop.
+  function namesIn(from, to, isTable = false) {
+    const found = [];
+    for (let k = from, n = 0; k < to; k = past(k)) {
+      if (is(k, ',')) n += 1;
+      if (k !== from && !is(k - 1, ',')) continue;
+      const rest = is(k, '...', '*');
+      const index = isTable ? { kind: 'text', value: tokens[k].value } : { kind: 'number', value: n };
+      const part = (of) => (rest ? (isTable ? UNKNOWN : { kind: 'slice', of, from: index.value }) : { kind: 'index', of, index });
+      found.push(...namesAt(rest ? k + 1 : isTable && is(k + 1, ':') ? k + 2 : k).map(({ name, take }) => ({ name, take: (whole) => take(part(whole)) })));
+    }
+    return found;
+  }
+
+  // The parameters between the brackets at `i`, or the one name at `i`: the names of each,
+  // whether it takes all the rest, and what it is when nothing is given.
   function parametersAt(i) {
-    if (!is(i, '(')) return [{ name: tokens[i]?.value }];
+    if (!is(i, '(')) return [{ names: namesAt(i) }];
     const list = [];
     for (let k = i + 1; k < closeOf(i); k += 1) {
       const rest = is(k, '...', '*');
       if (rest) k += 1;
-      const one = { name: isName(k) ? tokens[k].value : undefined, rest };
+      const one = { names: namesAt(k), rest };
       for (; k < closeOf(i) && !is(k, ','); k = past(k)) if (is(k, '=')) one.value = expression(k + 1).node;
       list.push(one);
     }
     return list;
   }
 
+  // `returns` holds the expressions that a function gives back.
   function addFunction(name, from, parameters, body) {
-    const it = { name, from, parameters: parametersAt(parameters), to: closeOf(body) };
+    const it = { name, from, parameters: parametersAt(parameters), to: closeOf(body), returns: [] };
     functions.push(it);
-    if (!is(body, '{')) it.to = expression(body).end;
-    return { node: { kind: 'function', it }, end: past(it.to - (is(body, '{') ? 0 : 1)) };
+    const isBlock = is(body, '{');
+    if (!isBlock) {
+      const { node, end } = expression(body);
+      it.to = end;
+      it.returns.push(node);
+    }
+    return { node: { kind: 'function', it }, end: isBlock ? past(body) : it.to };
   }
 
   function start(i) {
@@ -204,15 +244,15 @@ export function makeParser(tokens, python) {
     const end = past(i);
     if (is(i, '(') && is(end, '=>')) return addFunction(undefined, i, i, end + 1);
     const { list, named } = inside(i);
-    if (is(i, '{')) return { node: { kind: 'object', named }, end };
+    if (is(i, '{')) return { node: { kind: 'object', named, others: list }, end };
     return { node: is(i, '(') && list.length === 1 && !is(end - 2, ',') ? list[0] : { kind: 'list', items: list }, end };
   }
 
   function primary(i) {
     if (done.has(i)) return done.get(i);
     let { node, end } = start(i);
-    const call = (args, named = {}) => {
-      node = { kind: 'call', of: node, args, named, at: i };
+    const call = (args, named, to) => {
+      node = { kind: 'call', of: node, args, named, at: i, end: to };
       calls.push(node);
     };
     for (;;) {
@@ -222,12 +262,12 @@ export function makeParser(tokens, python) {
       } else if (isString(end) && (python ? /^(text|sum)$/ : /^(name|member)$/).test(node.kind)) {
         const next = start(end); // 'a' 'b' in python, and $`git push`
         if (python) node = { kind: 'sum', left: node, right: next.node };
-        else call([next.node]);
+        else call([next.node], {}, next.end);
         end = next.end;
       } else if (is(end, '(') && !/^(text|number)$/.test(node.kind)) {
         const { list, named } = inside(end);
-        call(list, named);
         end = past(end);
+        call(list, named, end);
       } else if (is(end, '[')) {
         const index = inside(end).list[0] ?? UNKNOWN;
         const cut = [end + 1, end + 2].find((k) => is(k, ':'));
@@ -274,5 +314,5 @@ export function makeParser(tokens, python) {
     }
   }
 
-  return { calls, functions, is, isName, closeOf, past, primary, expression, addFunction, parametersAt };
+  return { calls, functions, is, isName, closeOf, past, primary, expression, parametersAt, namesAt, namesIn };
 }

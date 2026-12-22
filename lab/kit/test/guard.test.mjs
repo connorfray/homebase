@@ -506,11 +506,11 @@ test('a command runner in front of a guarded program does not hide it', () => {
 
 test('GC3: a variable or a substitution as the program word', () => {
   for (const command of [
-    'G=git; $G push origin main',
-    'G=git; "${G}" push origin lab/x',
+    '$G push origin main',
+    '"${G}" push origin lab/x',
     '$(echo git) push origin main',
     '`echo git` push origin main',
-    'G=/usr/bin/git && "$G" status',
+    'G=$(command -v git) && "$G" status',
     '$TOOL pr merge 3',
     '"$RUN" deploy',
     'command $G push origin main',
@@ -518,7 +518,7 @@ test('GC3: a variable or a substitution as the program word', () => {
     deniedBy('GC3', command);
   }
   for (const command of [
-    '$g = "git"; & $g push origin main',
+    '& $g push origin main',
     '& $env:TOOL pr merge 3',
     '& (Get-Command git) push origin main',
     '& "$tool" deploy',

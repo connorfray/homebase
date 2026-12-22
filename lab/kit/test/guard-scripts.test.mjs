@@ -38,12 +38,30 @@ test('python: the files a script writes', () => {
     ["for f, s in {'a': 1, 'b': 2}.items():\n    open(f, 'w')", ['a', 'b']],
     ["for f, s in [('a', 1), ('b', 2)]: open(f, 'w').write(s)", ['a', 'b']],
     ["[open(f, 'w') for f in ('a', 'b')]", ['a', 'b']],
+    ["for e in [{'file': 'a', 'text': 1}, {'file': 'b', 'text': 2}]: open(e['file'], 'w').write(e['text'])", ['a', 'b']],
+    ["for i, f in enumerate(['a', 'b']): open(f, 'w')", ['a', 'b']],
+    ["import os\nlist(map(os.remove, ['a', 'b']))", ['a', 'b']],
+    ["for p in [f'x/{n}' for n in ('a', 'b') if n]: open(p, 'w')", ['x/a', 'x/b']],
+    // Lists and tables that grow.
+    ["files = ['a']\nfiles.append('b'); files += ['c']; files.extend(['d', 'e']); files.insert(0, 'f')\nfor f in files: open(f, 'w')", ['f', 'a', 'b', 'c', 'd', 'e']],
+    ["files = {}\nfiles['a'] = 1\nfiles.update({'b': 2})\nfor f, s in files.items(): open(f, 'w').write(s)", ['a', 'b']],
+    ["files = []\ndef note(f): files.append(f)\nnote('a')\nnote('b')\nfor f in files: open(f, 'w')", ['a', 'b']],
+    ["files = ['a']\nopen(files[0], 'w')\nfiles.insert(0, 'b')", ['a']],
+    ["files = ['a']\nwhile x:\n    files.append('b')\n    for f in files: open(f, 'w')\n    files.append('c')", ['a', 'b', 'c']],
+    // Tables whose keys are no plain text.
+    ["files = {}\nfor n in ['a', 'b']: files[n] = 'x/' + n\nfor n, f in files.items(): open(f, 'w')", ['x/a', 'x/b']],
+    ["k = 'a'\nfiles = {k: 'one', 'b': 'two'}\nopen(files['a'], 'w'); open(files['b'], 'w')", ['one', 'two']],
+    ["files = {'a': 'one'}\nfiles[k] = 'two'\nopen(files['a'], 'w')", ['one', 'two']],
+    ["files = {n: 'x/' + n for n in ['a', 'b']}\nfor f in files.values(): open(f, 'w')", ['x/a', 'x/b']],
     // A function of the script's own, wherever it is called.
     ["def edit(path, pairs):\n    s = open(path).read()\n    open(path, 'w').write(s)\nedit('a', [])\nedit(path='b', pairs=[])", ['a', 'b']],
     ["def save(name, to='out'):\n    open(to + '/' + name, 'w')\nsave('a')", ['out/a']],
-    // It does not tell which arguments came together.
-    ["def save(to, name):\n    open(to + name, 'w')\nsave('a', '1')\nsave('b', '2')", ['a1', 'a2', 'b1', 'b2']],
+    // The arguments of one call belong together, and so do the names of a loop.
+    ["def save(to, name):\n    open(to + name, 'w')\nsave('a', '1')\nsave('b', '2')", ['a1', 'b2']],
+    ["for to, name in [('a', '1'), ('b', '2')]: open(to + name, 'w')", ['a1', 'b2']],
     ["P = 'a'\ndef save():\n    open(P, 'w')\nsave()", ['a']],
+    // What a function gives back, for the call at hand.
+    ["def at(*parts):\n    return os.path.join('d', *parts)\nopen(at('a', 'b'), 'w')\nprint(open(at('c')).read())", ['d/a/b']],
     // The last value before the write, and an earlier one if that may not have run.
     ["p = 'a'\nopen(p, 'w')\np = 'b'\nprint(open(p).read())", ['a']],
     ["p = 'a'\nif x:\n    p = 'b'\nopen(p, 'w')", ['b', 'a']],
@@ -52,10 +70,11 @@ test('python: the files a script writes', () => {
     ["p = 'a'\nif p: q = 'b'\nopen(p, 'w')", ['a']],
     ["p: str = 'a'\nopen(p, 'w')", ['a']],
     // A loop's body runs again with what the rest of it set.
-    ["p = 'a'\nwhile x:\n    open(p, 'w')\n    p = 'b'", ['a', 'b']],
+    ["p = 'a'\nwhile x:\n    open(p, 'w')\n    p = 'b'", ['b', 'a']],
     ["for p in ['a']:\n    q = 'b'\n    open(q, 'w')\n    q = 'c'\n    open(q)", ['b']],
     // Paths put together.
     ["import os\nopen(os.path.join('a', 'b', 'c.md'), 'w')", ['a/b/c.md']],
+    ["import os\nfrom pathlib import Path\nopen(os.path.join('a', '') + 'b', 'w'); open(str(Path('a') / '') + 'b', 'w')", ['a/b', 'ab']],
     ["from pathlib import Path\n(Path('a') / 'b' / 'c.md').write_text('x')", ['a/b/c.md']],
     ["from pathlib import Path\nroot = Path('a')\nfor p in root.rglob('*.md'):\n    p.unlink()", ['a/*.md']],
     ["open(f'{base}/x/{name}.md', 'w')", ['$/x/$.md']],
@@ -63,14 +82,17 @@ test('python: the files a script writes', () => {
     ["import os\nfor root, dirs, files in os.walk('a'):\n    for f in files:\n        os.remove(os.path.join(root, f))", ['a/$']],
     ["import os, shutil as sh\nos.rename('a', 'b')\nsh.copy('c', 'd')\nsh.rmtree('e')", ['a', 'b', 'd', 'e']],
     ["from shutil import copyfile as put\nput('a', 'b')", ['b']],
+    ["from pathlib import Path as P\nP('a').write_text('x')", ['a']],
+    ["import tempfile, os\nd = tempfile.mkdtemp()\nopen(os.path.join(d, 'a'), 'w')\nwith tempfile.TemporaryDirectory() as t: open(t + '/b', 'w')", ['/tmp/new/a', '/tmp/new/b']],
+    // An unknown escape keeps its backslash.
+    ["open('.x\\settings.json', 'w'); open('a\\tb', 'w'); open('it\\'s', 'w')", ['.x\\settings.json', 'a\tb', "it's"]],
     // Not a write to what is named.
     ["open('a.md', 'w').write('see .lab/rules.json')", ['a.md']],
     ["s = s.replace('.lab', '.git')", []],
     ["# open('a', 'w')\nprint(\"open('b', 'w')\")\n'''\nopen('c', 'w')\n'''", []],
-    // Nothing is known of the target.
-    ["import sys\nopen(sys.argv[1], 'w')", []],
   ]) {
     assert.deepEqual(writes('python3', lines), files, lines);
+    assert.equal(readScript('python3', lines).unread, false, lines);
   }
   assert.deepEqual(writes('python3', "import sys\nopen(sys.argv[1], 'w')\nfor p in sys.argv[2:]: open(p, 'w')", ['-', 'a', 'b', 'c']), ['a', 'b', 'c']);
   assert.deepEqual(writes('python3', "import sys\n_, to, old = sys.argv\nopen(to, 'w')", ['-', 'a', 'b']), ['a']);
@@ -83,25 +105,53 @@ test('node: the files a script writes', () => {
     ["import fs from 'node:fs';\nfs.promises.rm('a', { recursive: true })", ['a']],
     ["for (const f of ['a', 'b']) { let s = fs.readFileSync(f, 'utf8'); s = s.replace(/x\\/'/g, 'y'); fs.writeFileSync(f, s); }", ['a', 'b']],
     ["['a', 'b'].forEach((f) => fs.rmSync(path.join('d', f)))", ['d/a', 'd/b']],
+    ["['a', 'b'].forEach(fs.unlinkSync)", ['a', 'b']],
+    ["for (const { file, text } of [{ file: 'a', text: '' }, { file: 'b', text: '' }]) fs.writeFileSync(file, text)", ['a', 'b']],
+    ["const edits = [{ file: 'a' }, { file: 'b' }]; for (const e of edits) fs.writeFileSync(e.file, '')", ['a', 'b']],
+    ["let files = ['a']; files.push('b', 'c'); files.unshift('d'); files = [...files, 'e'].concat(['f']); for (const f of files) fs.rmSync(f)", ['d', 'a', 'b', 'c', 'e', 'f']],
+    ["const files = {}; files['a'] = 1; Object.entries(files).forEach(([f, s]) => fs.writeFileSync(f, s))", ['a']],
+    ["const files = new Map(); files.set('a', 1); for (const [f, s] of files) fs.writeFileSync(f, s)", ['a']],
+    ["const k = 'a'; const files = { [k]: 'one', ...{ b: 'two' } }; fs.rmSync(files.a); fs.rmSync(files.b)", ['one', 'two']],
+    ["const files = {}; for (const n of ['a', 'b']) files[n] = `x/${n}`; for (const [n, f] of Object.entries(files)) fs.rmSync(f)", ['x/a', 'x/b']], // eslint-disable-line no-template-curly-in-string
+    ["fs.writeFileSync(path.join('a', '') + '.md', '')", ['a.md']],
+    ["const at = (...parts) => path.join('d', ...parts); fs.writeFileSync(at('a', 'b'), ''); fs.readFileSync(at('c'))", ['d/a/b']],
+    ["for (const f of ['a', 'b'].map((name) => `x/${name}`)) fs.rmSync(f)", ['x/a', 'x/b']], // eslint-disable-line no-template-curly-in-string
+    ["const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'x-')); fs.writeFileSync(path.join(dir, 'a'), '')", ['/tmp/new/x-', '/tmp/new/x-new/a']],
     ["for (const [f, s] of Object.entries({ a: 1, 'b.md': 2 })) fs.writeFileSync(f, s)", ['a', 'b.md']],
     ["const save = (file, text) => fs.writeFileSync(file, text);\nsave('a', '1');\nsave('b', '2')", ['a', 'b']],
     ["function save(file) { fs.writeFileSync(`out/${file}.md`, '') }\nsave('a')", ['out/a.md']],
     ['fs.rmSync(`${root}/x`)', ['$/x']], // eslint-disable-line no-template-curly-in-string
     ["const p: string = 'a.ts';\nfs.writeFileSync(p, '')", ['a.ts']],
     ["let p = 'a'; if (x) { p = 'b' } fs.rmSync(p)", ['b', 'a']],
-    ["let p = 'a'; while (x) { fs.rmSync(p); p = 'b' }", ['a', 'b']],
+    ["let p = 'a'; while (x) { fs.rmSync(p); p = 'b' }", ['b', 'a']],
     ["log({ recursive: true });\nconst del = (p) => { fs.rmSync(p) };\ndel('a')", ['a']],
     ["const [from, to] = ['a', 'b']; fs.copyFileSync(from, to)", ['b']],
     ["fs.copyFileSync('a', 'b'); fs.renameSync('c', 'd')", ['b', 'c', 'd']],
     ["require('rimraf').sync('a'); rimraf('b')", ['a', 'b']],
     ["const fd = fs.openSync('a', 'w'); fs.writeSync(fd, 'x'); fs.openSync('b', 'r')", ['a']],
     ["process.stdout.write('a'); stream.write('b'); // fs.rmSync('c')\nconsole.log(\"fs.rmSync('d')\")", []],
-    ["fs.writeFileSync(process.argv[2], '')", []],
   ]) {
     assert.deepEqual(writes('node', lines), files, lines);
+    assert.equal(readScript('node', lines).unread, false, lines);
   }
   assert.deepEqual(writes('node', "fs.writeFileSync(process.argv[1], '')", ['node', 'a.md']), ['a.md']);
   assert.deepEqual(writes('node', "const [to, text] = process.argv.slice(2);\nfs.writeFileSync(to, text)", ['node', '-', 'a.md', 'b']), ['a.md']);
+});
+
+test('a script tells when it writes a file that cannot be named', () => {
+  for (const [program, lines, files] of [
+    ['python3', "import sys\nopen(sys.argv[1], 'w')", []],
+    ['node', "fs.writeFileSync(process.argv[2], '')", []],
+    ['python3', "for f in json.load(open('list.json')): open(f, 'w')", []],
+    // One of two values, or one of the callers, is unknown.
+    ['python3', "p = 'a' if x else input()\nopen(p, 'w')", ['a', '$']],
+    ['node', "const save = (f) => fs.writeFileSync(f, ''); save('a'); save(ask())", ['a', '$']],
+    ['node', "for (const f of fs.readdirSync('d')) fs.rmSync(f)", []],
+  ]) {
+    assert.deepEqual([writes(program, lines), readScript(program, lines).unread], [files, true], lines);
+  }
+  // A folder is known, or no value was given yet.
+  for (const lines of ["for f in os.listdir('d'): open('d/' + f, 'w')", "p = None\nfor f in ['a']:\n    p = f\nopen(p, 'w')"]) assert.equal(readScript('python3', lines).unread, false, lines);
 });
 
 test('the commands a script starts', () => {
@@ -111,17 +161,35 @@ test('the commands a script starts', () => {
     ['python3', "from subprocess import run as sh\ncmd = ['git', 'push']\nsh(cmd + ['origin', branch])", [['git', 'push', 'origin', '$']]],
     ['python3', "import subprocess\ndef git(*args):\n    return subprocess.run(['git', *args])\ngit('status')\ngit('push', 'origin', 'x')", [['git', 'status'], ['git', 'push', 'origin', 'x']]],
     ['python3', "import subprocess\nsubprocess.run('git status'.split())", [['git', 'status']]],
+    // Words that come one by one, and some that may not come.
+    ['python3', "import subprocess\ncmd = ['git']\ncmd.append('push')\ncmd.extend(['origin', 'x'])\nsubprocess.run(cmd)", [['git', 'push', 'origin', 'x']]],
+    ['python3', "import subprocess\ncmd = ['wrangler', 'deploy']\nif dry: cmd.append('--dry-run')\nsubprocess.run([str(c) for c in cmd])", [['wrangler', 'deploy', '--dry-run'], ['wrangler', 'deploy']]],
+    // One helper for two programs.
+    ['python3', "import subprocess\ndef run(cmd, *args):\n    subprocess.run([cmd, *args])\nrun('gh', 'pr', 'view')\nrun('git', 'log')", [['gh', 'pr', 'view'], ['git', 'log']]],
+    ['python3', "import subprocess\nfor tool, args in [('git', ['status']), ('npm', ['test'])]: subprocess.run([tool, *args])", [['git', 'status'], ['npm', 'test']]],
+    ['python3', "import subprocess, sys\nsubprocess.run([sys.executable, '-m', 'pytest'])", [['python3', '-m', 'pytest']]],
+    ['python3', "__import__('os').system('git status')", ['git status']],
     ['python3', "import os\nos.system(f'git push origin {b}')", ['git push origin $']],
     ['python3', 'import subprocess\nsubprocess.run(cmd)', [undefined]],
+    // It loads what starts programs, and no start is in sight.
+    ['python3', "import subprocess\ngetattr(subprocess, 'run')(['git', 'status'])", [undefined]],
+    ['node', "const cp = await import('node:child_process'); cp[name]('git status')", [undefined]],
     ['node', "require('child_process').execSync('git status')", ['git status']],
     ['node', "import { execFileSync } from 'node:child_process';\nexecFileSync('gh', ['pr', 'view'], { stdio: 'inherit' })", [['gh', 'pr', 'view']]],
     ['node', "const cp = require('child_process');\nconst run = cp.execSync;\nrun('git status')", ['git status']],
     ['node', "const { exec } = require('child_process');\nconst sh = require('util').promisify(exec);\nawait sh('git status')", ['git status']],
     ['node', 'await $`git push origin ${branch}`', ['git push origin $']], // eslint-disable-line no-template-curly-in-string
+    ['node', "const { spawnSync, execSync: sh } = require('child_process');\nconst args = [];\nargs.push('push', 'origin', 'x');\nspawnSync('git', args);\nsh('ls')", [['git', 'push', 'origin', 'x'], 'ls']],
+    ['node', "const { execSync } = require('child_process');\n['git status', 'ls'].forEach(execSync)", ['git status', 'ls']],
+    ['node', "const { spawnSync } = require('child_process');\nconst run = (cmd, args = []) => spawnSync(cmd, args, { stdio: 'inherit' });\nrun('npm', ['test']); run('git', ['push', 'origin', 'x']); run('ls')", [['npm', 'test'], ['git', 'push', 'origin', 'x'], ['ls']]],
+    ['node', "const { spawn } = require('child_process');\nspawn(process.execPath, ['server.mjs'])", [['node', 'server.mjs']]],
     ['node', "/git push/.exec(text); re.exec('git push')", []],
   ]) {
     assert.deepEqual(starts(program, lines), commands, lines);
   }
+  const cwds = (program, lines) => readScript(program, lines).starts.map(({ cwd }) => cwd);
+  assert.deepEqual(cwds('python3', "import subprocess\nsubprocess.run(['ls'], cwd='a')\nsubprocess.run(['ls'])"), ['a', undefined]);
+  assert.deepEqual(cwds('node', "require('child_process').spawnSync('ls', [], { cwd: 'a' })"), ['a']);
 });
 
 test('G7: a script may read a protected file, and name one, but not write it', () => {
@@ -143,6 +211,14 @@ test('G7: a script may read a protected file, and name one, but not write it', (
       js("fs.writeFileSync('.lab/work/lab/x/brief.md', '# Brief')"),
       // The kit's own source in homebase, and a file that only looks like one.
       py("p = 'lab/kit/files/.lab/rules.json'", "open(p, 'w').write('x')"),
+      // A copy in a folder of the system's own.
+      py('import tempfile, os', 'd = tempfile.mkdtemp()', "open(os.path.join(d, 'CLAUDE.md'), 'w').write('x')"),
+      js("const d = fs.mkdtempSync(path.join(os.tmpdir(), 'x-'));", "fs.mkdirSync(path.join(d, '.lab'))"),
+      // A method that is only called like the one that makes a link.
+      py('pdf.link(10, 10, 50, 5, "https://example.com")'),
+      js("console.log(new marked.Renderer().link('a', 'b', 'c'))"),
+      // A file it cannot name, in a script that names no protected one but a folder to skip.
+      py('import sys', "SKIP = ['.git', '.lab']", "open(sys.argv[1], 'w').write(open('README.md').read())"),
     ],
     G7: [
       `node -e "require('fs').writeFileSync('.lab/rules.json', '{}')"`,
@@ -158,7 +234,15 @@ test('G7: a script may read a protected file, and name one, but not write it', (
       py('import os', "os.chdir('.lab')", "open('rules.json', 'w')"),
       js("const root = '.claude';", "for (const f of ['settings.json']) fs.writeFileSync(`${root}/${f}`, '{}')"), // eslint-disable-line no-template-curly-in-string
       js("fs.symlinkSync('.lab', 'innocent')"),
+      js("require('fs').linkSync('.lab/rules.json', 'innocent')"),
       py('import os', "os.symlink('.lab', 'innocent')"),
+      py('import os', "os.link('.lab/rules.json', 'innocent')"),
+      py("Path('innocent').symlink_to('.lab')"),
+      // A path from Windows, whose \\s is no escape in python.
+      String.raw`python -c "open('.claude\settings.json', 'w').write('{}')"`,
+      // A file it cannot name, in a script that names a protected one.
+      py('import sys', "names = {'rules': '.lab/rules.json'}", "open(names[sys.argv[1]], 'w').write('')"),
+      js("const target = pickOne(['CLAUDE.md', 'README.md']);", "fs.writeFileSync(target, '')"),
       // A language the guard does not read: naming the file is enough.
       `perl -e "open(F, '>.lab/rules.json')"`,
       `ruby -e "File.write('.github/x.yml', '')"`,
@@ -179,6 +263,11 @@ test('a command that a script starts is judged as if the session had typed it', 
       py('import subprocess  # never git push origin main', "subprocess.run(['npm', 'test'])"),
       py("print('git push origin main is refused')"),
       py("for path in d: print('/repos/{owner}/{repo}/git/refs' in path)"),
+      // A script that starts another, which has nothing on its input.
+      py('import subprocess', "for tool in ['node', 'python3', 'git']:", "    subprocess.run([tool, '--version'])"),
+      js("const { spawnSync } = require('child_process');", "spawnSync('node', ['--test']);", "spawnSync('node');"),
+      py('import subprocess, sys', "subprocess.run([sys.executable, '-m', 'pytest'])", "print('git push comes later')"),
+      js("const { spawnSync } = require('child_process');", "const run = (cmd, args) => spawnSync(cmd, args);", "run('npm', ['test']);", "run('git', ['push', 'origin', 'lab/x']);"),
       // A program it cannot read, in a script that says nothing of a push.
       py('import subprocess, sys', 'subprocess.run(sys.argv[1:])'),
       py('import subprocess', "for cmd in open('list.txt'):", '    subprocess.run(cmd, shell=True)'),
@@ -188,16 +277,31 @@ test('a command that a script starts is judged as if the session had typed it', 
       js("import { client } from './src/claude/client.ts';", 'console.log(await client())'),
       'node node_modules/wrangler/bin/wrangler.js --version',
     ],
-    G1: [py('import subprocess', "subprocess.run(['git', 'push', 'origin', 'main'])"), py('import subprocess', "subprocess.run(['git', 'push', 'origin', branch])"), js('await $`git push origin main`')],
+    G1: [
+      py('import subprocess', "subprocess.run(['git', 'push', 'origin', 'main'])"),
+      py('import subprocess', "subprocess.run(['git', 'push', 'origin', branch])"),
+      js('await $`git push origin main`'),
+      js("const { spawnSync } = require('child_process');", 'const args = [];', "args.push('push', 'origin', 'main');", "spawnSync('git', args)"),
+      js("const { execSync } = require('child_process');", "['git push origin main'].forEach(execSync)"),
+      `python3 -c '__import__("os").system("git push origin main")'`,
+    ],
     G2: [py('import os', "os.system('git push --force origin lab/x')")],
     G4: [js("const { execFileSync } = require('child_process');", "execFileSync('gh', ['pr', 'merge', '1'])")],
-    G5: [`node -e "require('child_process').execSync('npm run deploy')"`, 'node node_modules/wrangler/bin/wrangler.js deploy', 'node node_modules/npm/bin/npm-cli.js run deploy'],
+    G5: [
+      `node -e "require('child_process').execSync('npm run deploy')"`,
+      'node node_modules/wrangler/bin/wrangler.js deploy',
+      'node node_modules/npm/bin/npm-cli.js run deploy',
+      // The second of two, and one that `--dry-run` may not reach.
+      js("const { execSync: run } = require('child_process');", "run('npm test');", "run('npm run deploy')"),
+      py('import subprocess', "cmd = ['npx', 'wrangler', 'deploy']", "if dry: cmd.append('--dry-run')", 'subprocess.run(cmd)'),
+    ],
     G6: [py('import subprocess', "subprocess.run(['claude', '-p', 'hi'])")],
     G7: [py('import subprocess', "subprocess.run('rm -rf .lab', shell=True)"), py('import subprocess', "subprocess.run(['rm', '-rf', 'rules.json'], cwd='.lab')"), 'node node_modules/rimraf/bin.js .lab'],
     GC1: [js("process.env.GIT_DIR = '/x/.git';", "require('child_process').execSync('git status')")],
     GC3: [
       py('import subprocess, sys', "actions = {'send': 'push'}", "subprocess.run(['git', actions[sys.argv[1]], 'origin', 'main'])"),
       py('import subprocess, shutil', "exe = shutil.which('git')", "subprocess.run([exe, 'push', 'origin', 'main'])"),
+      py('import subprocess', "getattr(subprocess, 'run')(['git', 'push', 'origin', 'main'])"),
     ],
   });
 });

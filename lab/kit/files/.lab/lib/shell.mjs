@@ -296,15 +296,22 @@ function operatorAt(text, i, dialect) {
 
 // Words after which a command starts: a group or a test behind them is no argument.
 const BEFORE_COMMAND = /^(?:(?:then|do|else|elif|if|while|until|time(?:\s+-p)?|coproc(?:\s+\w+)?|!)(?:\s+|$))*$/;
+// The pattern of a `case` branch, behind which one starts too: `case $x in a)`, `*.ts)`.
+const BRANCH = /^(?:case\s[\s\S]*\sin\s+)?(?:\$\(\.\.\.\)|[^()\s][^()]*\))$/;
+const mayStart = (before) => BEFORE_COMMAND.test(before) || (before.endsWith(')') && BRANCH.test(before));
 // The words before the body of a function, or of a `for ((...))`.
 const BEFORE_BODY = /^(?:function\s+\S+(?:\s+\$\(\.\.\.\))?|[^\s$]+\s+\$\(\.\.\.\)|for)$/;
 // The PowerShell words after whose brackets a new statement may start on the same line.
 const OPENS_BLOCK = /^(?:if|elseif|else|foreach|for|while|switch|do|until|try|catch|finally|trap|function|filter|begin|process|end)(?![\w-])/i;
 const OPENS_PARAMETERS = /(?:^|[\s\]])param$/i;
-// The start of an array, as in `files=(` or `declare -a files+=(`.
-const ARRAY = /(?:^|\s)[A-Za-z_]\w*(?:\[[^\]\s]*\])?\+?=$/;
+// The start of a list that a name gets: `files=(` or `declare -a files+=(`, and in PowerShell
+// `$files = @(` or `foreach ($f in @(`.
+const LIST = {
+  bash: /(?:^|\s)([A-Za-z_]\w*)(?:\[[^\]\s]*\])?(\+?)=$/,
+  powershell: /\$\{?(?:\w+:)?(\w+)\}?\s*(?:(\+?)=|(\sin))\s*$/i,
+};
 
-// `out` is {commands, pipes}, as parseCommands() returns them.
+// `out` is {commands, pipes, lists}, as parseCommands() returns them.
 function scan(text, dialect, out) {
   const escape = ESCAPE[dialect];
   const bash = dialect === 'bash';
@@ -327,6 +334,12 @@ function scan(text, dialect, out) {
     wordStart = true;
   };
   const nest = (inner) => scan(inner, dialect, out);
+  // Notes the list between the brackets `from` and `end` when a name gets it.
+  const list = (from, end) => {
+    const [, name, plus, loop] = LIST[dialect]?.exec(cur.slice(-200)) ?? [];
+    if (name !== undefined) out.lists.push({ name, text: text.slice(from + 1, end - 1), isAdded: plus === '+', isLoop: loop !== undefined });
+    return name !== undefined;
+  };
   // Takes the text up to `end` into the current word.
   const take = (end) => {
     cur += text.slice(i, end);
@@ -368,16 +381,19 @@ function scan(text, dialect, out) {
       take(end);
     } else if (hasSubstitutions(dialect) && (((c === '$' || c === '@') && next === '(') || (c === '`' && bash))) {
       const nested = [];
-      i = Math.min(endOfSubstitution(text, i, dialect, nested), text.length);
+      const end = endOfSubstitution(text, i, dialect, nested);
+      if (c === '@') list(i + 1, end);
       nested.forEach(nest);
       cur += PLACEHOLDER;
+      i = Math.min(end, text.length);
       wordStart = false;
-    } else if (bash && c === '(' && ARRAY.test(cur.slice(-200))) {
+    } else if (bash && c === '(' && LIST.bash.test(cur.slice(-200))) {
       const end = endOfGroup(text, i, dialect);
+      list(i, end);
       substitutionsIn(text.slice(i + 1, end - 1), dialect, true).forEach(nest);
       cur += '()';
       i = Math.min(end, text.length);
-    } else if (c === '(' || (c === '{' && (powershell || (wordStart && /\s/.test(next ?? '') && (BEFORE_COMMAND.test(cur.trim()) || BEFORE_BODY.test(cur.trim())))))) {
+    } else if (c === '(' || (c === '{' && (powershell || (wordStart && /\s/.test(next ?? '') && (mayStart(cur.trim()) || BEFORE_BODY.test(cur.trim())))))) {
       // Arithmetic, or a subshell, a group or a script block, whose commands are reported on
       // their own. Where a command may start they leave no word behind, nor does a script
       // block that a call operator runs (`& { ... }`).
@@ -388,13 +404,14 @@ function scan(text, dialect, out) {
         end = endOfGroup(text, i, dialect);
         nested.push(text.slice(i + 1, end - 1));
       }
+      if (powershell && c === '(') list(i, end);
       nested.forEach(nest);
-      const leavesNothing = bash ? BEFORE_COMMAND.test(before) || before === 'for' : before === '' || (c === '{' && powershell && (before === '&' || before === '.'));
+      const leavesNothing = bash ? mayStart(before) || before === 'for' : before === '' || (c === '{' && powershell && (before === '&' || before === '.'));
       cur += leavesNothing ? ' ' : ` ${PLACEHOLDER} `;
       wordStart = true; // so the body of `f(){ ls; }` is a group too
       if (powershell && (c === '{' ? OPENS_BLOCK.test(before) : OPENS_PARAMETERS.test(before))) flush();
       i = Math.min(end, text.length);
-    } else if (bash && wordStart && c === '[' && next === '[' && BEFORE_COMMAND.test(cur.trim())) {
+    } else if (bash && wordStart && c === '[' && next === '[' && mayStart(cur.trim())) {
       const nested = [];
       const end = endOfExpression(text, i, nested);
       nested.forEach(nest);
@@ -446,10 +463,12 @@ function known(dialect) {
 // Every simple command in a command line, nested ones included, and whether a quote,
 // bracket or here-document never closed. `pipes` holds the pipeline of each command, the
 // same object for commands joined by `|`: {documents}, the texts of its here-documents and
-// of its PowerShell here-strings, each of which leaves the word HERE_STRING.
+// of its PowerShell here-strings, each of which leaves the word HERE_STRING. `lists` holds
+// the lists in brackets that the line gives to a name: {name, text}, with `isAdded` for
+// `name+=(...)` and `isLoop` for one that a PowerShell loop goes through.
 export function parseCommands(text, dialect) {
   known(dialect);
-  const out = { commands: [], pipes: [] };
+  const out = { commands: [], pipes: [], lists: [] };
   unterminated = false;
   scan(String(text).replace(/\r\n/g, '\n'), dialect, out);
   return { ...out, unbalanced: unterminated };
@@ -461,11 +480,12 @@ export function splitCommands(text, dialect) {
 
 const ANSI_ESCAPES = { n: '\n', t: '\t', r: '\r' };
 
-// The word that starts at `start`, quotes removed, and where it ends.
-function readWord(command, start, dialect) {
+// The word that starts at `start`, quotes removed, and where it ends: at a space, or at what
+// `ends` matches.
+function readWord(command, start, dialect, ends = /\s/) {
   let word = '';
   let i = start;
-  while (i < command.length && !/\s/.test(command[i]) && operatorAt(command, i, dialect) === '') {
+  while (i < command.length && !ends.test(command[i]) && operatorAt(command, i, dialect) === '') {
     const c = command[i];
     const ansi = dialect === 'bash' && c === '$' && command[i + 1] === "'";
     if (c === ESCAPE[dialect] && i + 1 < command.length) {
@@ -516,18 +536,21 @@ const VALUE = /^\s*(?:["'$@![]|-(?:not|bnot)\b|\d[\d.]*(?:[kmgt]b)?(?![\w]))/i;
 //   words    its words, quotes removed and redirects left out
 //   outputs  the files its redirects write
 //   inputs   the texts of its here-strings (`<<< "text"`)
-//   sets     PowerShell: what it assigns to, such as `$env:CI`
-//   text     PowerShell: the text of a statement that is one string. A statement that is a
-//            value runs no command, so it has no words
+//   sets     PowerShell: what it assigns to, such as `$env:CI`, or, with `isLoop`, the
+//            variable of a loop, as in `foreach ($file in $files)`
+//   values   PowerShell: the words of a statement that is a value, such as 'a', 'b'. It runs
+//            no command, so it has no `words`
+//   text     PowerShell: what a statement prints that is one string, or strings in a list
 export function readCommand(command, dialect) {
   known(dialect);
-  const read = { words: [], outputs: [], inputs: [], sets: [], text: undefined };
+  const read = { words: [], outputs: [], inputs: [], sets: [], isLoop: false, values: undefined, text: undefined };
   let i = 0;
   let isValue = false;
   if (dialect === 'powershell') {
     for (let more = true; more; ) {
-      const m = ASSIGNMENT.exec(command.slice(i)) ?? /^\s*(?:return|\$\w+\s+in)\s+(?=\S)/i.exec(command.slice(i));
+      const m = ASSIGNMENT.exec(command.slice(i)) ?? /^\s*(?:return|(\$\w+)(\s+in))\s+(?=\S)/i.exec(command.slice(i));
       if (m?.[1]) read.sets.push(m[1]);
+      if (m?.[2]) read.isLoop = true;
       i += m?.[0].length ?? 0;
       more = Boolean(m);
     }
@@ -538,14 +561,17 @@ export function readCommand(command, dialect) {
       i += call[0].length;
     }
   }
+  let commas = 0;
   while (i < command.length) {
-    if (/\s/.test(command[i])) {
+    const isComma = isValue && command[i] === ',';
+    if (isComma || /\s/.test(command[i])) {
+      if (isComma) commas += 1;
       i += 1;
       continue;
     }
     const redirect = redirectAt(command, i, dialect);
     if (redirect === null) {
-      const { word, end } = readWord(command, i, dialect);
+      const { word, end } = readWord(command, i, dialect, isValue ? /[\s,]/ : undefined);
       read.words.push(word);
       i = Math.max(end, i + 1);
       continue;
@@ -560,7 +586,8 @@ export function readCommand(command, dialect) {
     else if (operator !== '<' && operator !== '<<' && operator !== '<&' && !(operator === '>&' && /^(\d+-?|-)$/.test(word)) && word !== '') read.outputs.push(word);
   }
   if (isValue) {
-    if (read.words.length === 1) read.text = read.words[0];
+    read.values = read.words;
+    if (read.words.length === commas + 1) read.text = read.words.join('\n');
     read.words = [];
   }
   return read;

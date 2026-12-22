@@ -131,15 +131,18 @@ test('GC3: a program in a variable is refused when it may be a guarded one', () 
       '"$TOOLS/gitleaks" dir --redact .claude; git status',
       // The last part of a path is the program.
       '"$HOME/bin/git" status',
+      'G=$(which node); $G x.mjs; git status',
     ],
     G1: ['run(){ "$@"; }; run git push origin main', '"$HOME/bin/git" push origin main'],
-    GC3: ['cmd=(git push origin main); "${cmd[@]}"', '${G:-/usr/bin/git} status', '$(which git) status', 'G=git\n$G status'],
+    GC3: ['$(which git) status', 'G=$(which git)\n$G status', 'G="$(which git)"; "$G" status', '$G push origin lab/x'],
   });
   check(
     {
-      allow: ['& "$env:ProgramFiles\\Git\\cmd\\git.exe" status', '$tool = "vitest"; & $tool run; git status'],
+      allow: ['& "$env:ProgramFiles\\Git\\cmd\\git.exe" status', '$n = (Get-Command node).Source; & $n x.mjs; git status', 'ls *.ps1 | % { & $_.FullName }; git status'],
       G1: ['& "$env:ProgramFiles\\Git\\cmd\\git.exe" push origin main'],
-      GC3: ['$g = "git"; & $g status'],
+      // A folder's name may have a space in it.
+      G4: ['& "$env:ProgramFiles\\GitHub CLI\\gh.exe" pr close 5', '& "C:\\Program Files\\GitHub CLI\\gh.exe" pr close 5'],
+      GC3: ['$g = (Get-Command git).Source; & $g status', '"claude" | ForEach-Object { & $_ -p hi }'],
     },
     'PowerShell',
   );

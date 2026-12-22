@@ -229,10 +229,11 @@ export function unwrap(input, dialect) {
     if (assignment) {
       env[assignment[1]] = assignment[2];
       tokens = rest;
-    } else if (named && /\s/.test(first) && !/^([a-z]:)?[\\/]/i.test(first)) {
-      // One word with a space in it is a command line, unless it is a full path, such as
-      // "C:\\Program Files\\Git\\cmd\\git.exe".
+    } else if (named && /\s/.test(first)) {
+      // One word with a space in it is a command line, or a path, such as
+      // "C:\\Program Files\\Git\\cmd\\git.exe" or "$env:ProgramFiles\\GitHub CLI\\gh.exe".
       lines.push(tokens.join(' '));
+      if (/^(?:[a-z]:|~|\.{1,2}|\$[^\\/\s]*)?[\\/]/i.test(first)) break;
       tokens = [];
     } else if (afterEnv && first === PLACEHOLDER && rest.length > 0 && !/^(push|merge|deploy)$/.test(rest[0])) {
       tokens = rest; // `env $(cat .env) npm test`: more variables

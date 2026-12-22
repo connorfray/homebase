@@ -199,12 +199,14 @@ test('G7: an archive or another commit written over a whole checkout', () => {
   for (const command of ['git restore .', 'git checkout -- .', 'git checkout .', 'git checkout HEAD -- .', 'git restore --staged .', 'git checkout -b lab/y main', 'git checkout main -- src', 'cd src && git checkout main -- .']) allowed(command, 'Bash', others);
 });
 
-test('G7: after `gate change`, a path the guard cannot place may be in another checkout', () => {
+test('G7: a path the guard cannot place may be in another checkout, so no reply is offered for it', () => {
   const others = { ...gateChange, resolvePath: fakeResolver({ others: ['/repo-session'] }) };
-  for (const command of ['echo x > $W/.github/workflows/ci.yml', 'rm "$W"/.lab/rules.json', 'rm ../*/.github/workflows/ci.yml', 'cp x ../$W/CLAUDE.md']) {
-    const result = run(command, 'Bash', others);
-    assert.deepEqual([result.rule, result.reply], ['G7', undefined], command);
-    assert.match(result.reason, /holds only for this one/, command);
+  for (const command of ['echo x > $W/.github/workflows/ci.yml', 'rm "$W"/.lab/rules.json', 'rm ../*/.github/workflows/ci.yml', 'cp x ../$W/CLAUDE.md', 'cp CLAUDE.md $W', 'echo x > $TMPDIR_2/CLAUDE.md']) {
+    for (const extra of [others, { ...others, approvals: {} }, { ...others, approvals: {}, changeOpen: false }]) {
+      const result = run(command, 'Bash', extra);
+      assert.deepEqual([result.rule, result.reply], ['G7', undefined], command);
+      assert.match(result.reason, /without variables or wildcards/, command);
+    }
   }
   for (const command of ['rm .github/workflows/*.yml', 'rm /repo/.lab/ru*', 'rm .lab/$NAME.json', 'rm "$TMPDIR/x"']) allowed(command, 'Bash', others);
 });
@@ -294,6 +296,13 @@ test('G7: reads and unrelated writes are allowed', () => {
   allowed('[IO.File]::ReadAllText("README.md")', 'PowerShell');
 });
 
+test('G7: the folder for temporary files is outside every checkout', () => {
+  for (const command of ['cp CLAUDE.md $TMPDIR/', 'cp CLAUDE.md "${TMPDIR}"', 'cp -r .lab "$TMPDIR/lab"', 'rm -rf $TMPDIR/.lab', 'echo x > $RUNNER_TEMP/.github/x.yml']) allowed(command);
+  for (const command of ['Copy-Item CLAUDE.md $env:TEMP', 'Copy-Item .lab "$env:TMP\\lab" -Recurse', 'Copy-Item CLAUDE.md ${env:TEMP}\\x']) allowed(command, 'PowerShell');
+  deniedBy('G7', 'mv CLAUDE.md $TMPDIR/');
+  deniedBy('G7', 'cp $TMPDIR/CLAUDE.md .');
+});
+
 test('G7: a copy changes its target, and a move its sources too', () => {
   for (const command of [
     'cp .lab/rules.json /tmp/rules.json',
@@ -336,6 +345,10 @@ test('G7: a copy changes its target, and a move its sources too', () => {
     'Move-Item src,.lab C:\\tmp',
     'robocopy C:\\x .lab a.json /mir',
     'robocopy .lab C:\\x /move',
+    // The value of an option that every cmdlet takes is no path.
+    'Copy-Item new.json .lab\\rules.json -ErrorAction Stop',
+    'Copy-Item ci.yml .github/workflows/ci.yml -Force -ErrorAction SilentlyContinue',
+    'cp a.json .claude/settings.json -EA 0 -OutVariable x',
     'Remove-Item src, .lab -Recurse',
     "Remove-Item 'src','.lab/rules.json'",
   ]) {

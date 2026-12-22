@@ -72,9 +72,22 @@ test('the branches of a case close no bracket', () => {
   assert.deepEqual(run(`(ls; (case $x in a) ls;; b) ${PUSH};; esac); pwd)`), ['ls', 'case $x in a) ls', `b) ${PUSH}`, 'esac', 'pwd']);
 });
 
+test('a group, a test or arithmetic may follow the pattern of a case', () => {
+  assert.deepEqual(squeeze(run(`case $x in a) (ls);; *.ts) { pwd; } ;; esac; ${PUSH}`)), ['ls', 'case $x in a)', 'pwd', '*.ts)', 'esac', PUSH]);
+  assert.deepEqual(squeeze(run(`case $x in a) ((n++)) ;; b) [[ $n > 1 ]] && ls;; esac; ${PUSH}`)), ['case $x in a)', 'b) [[ ]]', 'ls', 'esac', PUSH]);
+});
+
 test('an expansion is read to its end', () => {
   assert.deepEqual(run(`echo \${x:-$(${PUSH})} \${#list[@]} \${line%% #*} "\${y:-it's}"; ls`), [PUSH, `echo \${x:-$(${PUSH})} \${#list[@]} \${line%% #*} \${y:-it's}`, 'ls']);
   assert.deepEqual(run('x=$(echo ${#list[@]}); ls'), ['echo ${#list[@]}', 'x=$(...)', 'ls']);
+});
+
+test('the lists that a line gives a name', () => {
+  const lists = (text, dialect = 'bash') => parseCommands(text, dialect).lists.map(({ name, text: inside, isAdded, isLoop }) => [name, inside, isAdded, isLoop]);
+  assert.deepEqual(lists("a=(x 'y z'); declare -a b+=(c)"), [['a', "x 'y z'", false, false], ['b', 'c', true, false]]);
+  assert.deepEqual(lists("$a = @('x', 'y'); $a += @('z')", 'powershell'), [['a', "'x', 'y'", false, false], ['a', "'z'", true, false]]);
+  assert.deepEqual(lists("foreach ($f in @('x')) { ls $f }", 'powershell'), [['f', "'x'", false, true]]);
+  assert.deepEqual(lists('ls (x); f(1)', 'powershell'), []);
 });
 
 test('PowerShell script blocks and the call operator', () => {
@@ -107,6 +120,10 @@ test('PowerShell: a value is no command, and what is assigned is', () => {
   assert.deepEqual(run(`foreach ($f in ${PUSH}) { ls $f }`, 'powershell'), [PUSH, 'ls $f', 'foreach $(...) $(...)']);
   assert.deepEqual(readCommand('$env:GIT_DIR = "x"', 'powershell').sets, ['$env:GIT_DIR']);
   assert.equal(readCommand('"git push"', 'powershell').text, 'git push');
+  assert.deepEqual(readCommand('$x = "a b", \'c\'', 'powershell').values, ['a b', 'c']);
+  assert.equal(readCommand("'a b','c'", 'powershell').text, 'a b\nc');
+  const loop = readCommand('$f in "a", "b"', 'powershell');
+  assert.deepEqual([loop.sets, loop.isLoop, loop.values], [['$f'], true, ['a', 'b']]);
   // In bash these are programs.
   assert.deepEqual(run('"git" push; $x y'), ['git push', '$x y']);
 });

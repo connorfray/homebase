@@ -29,7 +29,7 @@ const COPIERS = new Set(['cp', 'rsync', 'copy-item', 'cpi', 'copy', 'xcopy', 'ro
 const MOVERS = new Set(['mv', 'move-item', 'mi', 'move']);
 // Their options whose value is no path that they write.
 const COPY_VALUES = /^(-S|-[a-zA-Z]*e|--(suffix|(ex|in)clude(-from)?|filter|files-from|rsh|rsync-path|bwlimit|timeout|port|chmod|chown|(max|min)-size|out-format|(compare|copy|link)-dest))$/;
-const CMDLET_VALUES = /^-(exc|inc|fil|cred|fromsession|tosession)[a-z]*$/i;
+const CMDLET_VALUES = /^-((exc|inc|fil|cred|fromsession|tosession|errora|errorv|warninga|warningv|informationa|informationv|progressa|outv|outb|pipelinev)[a-z]*|ea|ev|wa|wv|infa|iv|proga|ov|ob|pv)$/i;
 // Download tools: they write the file an output option names, or a file named after the
 // URL in the current folder.
 const DOWNLOADERS = new Set(['curl', 'wget', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod', 'start-bitstransfer']);
@@ -53,6 +53,8 @@ const RUNTIMES = new Set([...INTERPRETERS, ...Object.keys(SHELLS)]);
 const GIT_PATH_WRITERS = new Set(['checkout', 'restore', 'mv', 'rm']);
 
 const SPECIAL = /[*?$%[`]/;
+// The variables that hold the folder for temporary files.
+const TEMP_FOLDER = /^(?:\$\{?(?:env:)?(?:TMPDIR|TEMP|TMP|RUNNER_TEMP)\}?|%(?:TEMP|TMP)%)(?=[\\/]|$)/i;
 const PROTECTED_NAME =
   /(^|[\s'"`=(,:>/\\])\.(lab|claude|github)(?=[/\\'"\s,)]|$)|\.mcp\.json|(^|[\s'"`=(,>/\\])(CLAUDE(\.local)?|AGENTS)\.md/i;
 const USER_CLAUDE = /(~|HOME\}?|USERPROFILE\}?)[/\\]+\.claude/i;
@@ -140,20 +142,20 @@ function classifyTarget(target, folders, active, context) {
   return strictest(choices.map((choice) => classifyOne(choice, folders, active, context)));
 }
 
-function classifyOne(target, folders, active, context) {
+function classifyOne(shown, folders, active, context) {
+  const target = shown.replace(TEMP_FOLDER, '/tmp');
   if (target === '') return null;
-  if (!SPECIAL.test(target)) return classifyPlain(target, target, folders, active, context);
-  const mention = classifyMention(target, target, active, context);
+  if (!SPECIAL.test(target)) return classifyPlain(target, shown, folders, active, context);
   // From inside .claude/worktrees/<name>, `../../settings.*` names nothing protected.
   const start = knownStart(target);
   const known = start === null ? null : classifyPlain(start, target, folders, active, context);
-  return strictest([mention, known, classifyUnplaced(target, start, folders, active, context)]);
+  return strictest([classifyUnplaced(target, start, folders, active, context), classifyMention(target, target, active, context), known]);
 }
 
 // `gate change` holds for the session's own checkout. A protected name that comes after a
-// part the guard cannot read, as in `$DIR/.github/x.yml`, may lie in another one.
+// part the guard cannot read, as in `$DIR/.github/x.yml`, may lie in another one, or outside
+// of any: the reply would change nothing, so it is not offered.
 function classifyUnplaced(target, start, folders, active, context) {
-  if (!context.approvals?.gateChange) return null; // classifyMention() has denied it
   if (classifyMention(target, target, active, { ...context, approvals: undefined })?.rule !== 'G7') return null;
   if (start !== null) {
     if (PROTECTED_NAME.test(start)) return null;
@@ -163,7 +165,7 @@ function classifyUnplaced(target, start, folders, active, context) {
       // classifyPlain() has denied it
     }
   }
-  return deny('G7', `the guard cannot see which checkout ${target} is in, and \`gate change\` holds only for this one: write the path without variables or wildcards`);
+  return deny('G7', `the guard cannot see where ${target} is, and it may be a kit, workflow or Claude settings file: write the path without variables or wildcards`);
 }
 
 function classifyPlain(target, shown, folders, active, context) {
@@ -435,13 +437,19 @@ export function checkCode(text, active, context) {
 
 // What a script for node or python does to files, as readScript() in guard-scripts.mjs
 // tells it.
-export function checkScriptFiles({ writes, links, loads }, active, context) {
+export function checkScriptFiles({ writes, unread, texts, links, loads }, active, context) {
   const folders = shellFolders(context);
   if (active.has('G8') && loads.some((name) => /hooks/i.test(name) && isHook(name, folders, context))) return deny('G8', HOOKS_BY_HAND);
   if (active.has('G7') && links) return deny('G7', LINK);
   const denied = (file) =>
     LOCAL_SETTINGS.test(file) ? classifyMention(file, `${file}, which this script writes,`, active, context) : classifyTarget(file, folders, active, context);
-  return strictest([...new Set(writes)].map(denied));
+  const denial = strictest([...new Set(writes)].map(denied));
+  if (denial || !unread) return denial;
+  // It writes a file whose name cannot be told: each path that it names may be that one. A
+  // folder's bare name is not counted, as it stands in many a list of folders to skip.
+  const named = new Set(texts.filter((text) => /^[^\s]*[./\\][^\s]*$/.test(text) && !/^(\.[/\\])?\.(git|lab|claude|github)[/\\]?$/.test(text)));
+  const possible = strictest([...named].map(denied));
+  return possible && { ...possible, reason: `${possible.reason} (this script writes a file whose name the guard cannot tell, so every path in it counts)` };
 }
 
 // A PowerShell command line that calls .NET directly, such as

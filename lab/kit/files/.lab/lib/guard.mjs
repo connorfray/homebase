@@ -30,6 +30,7 @@ import { commandText, inputTexts, INTERPRETERS, scriptAt, scriptOf, SHELLS, star
 import { behindXargs, findRuns, packagedProgram, TAKES_LINES, unwrap } from './guard-runners.mjs';
 import { readScript } from './guard-scripts.mjs';
 import { checkProgram, mentionedPrograms } from './guard-tools.mjs';
+import { linesBehind, readVariables, spelledOut } from './guard-variables.mjs';
 import { canNameProgram, isProjectPath, startsCommand, WORDS_ONLY } from './guard-words.mjs';
 import { changedDir, checkCode, checkDotNet, checkOutputs, checkScriptFiles, checkWrites } from './guard-writes.mjs';
 import { beforeDashes, deny, denyUntil, hasShortFlag, isOption, own, programName, strictest } from './guard-util.mjs';
@@ -43,6 +44,7 @@ const SHELL_DIALECTS = {
 };
 const KNOWN_RULES = new Set(['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'G9', 'G10', 'G11', 'G12', 'G13', 'G14', 'GC1', 'GC2', 'GC3', 'GC4', 'GC5']);
 const ALLOW = Object.freeze({ decision: 'allow' });
+const MOST_LINES = 50; // the most command lines that one inside the other are read
 
 // Programs that run text as code. Git or gh inside that text is out of the guard's sight.
 const LAUNCHERS = new Set([...Object.keys(SHELLS), ...INTERPRETERS, ...STARTERS, 'invoke-command', 'icm', 'xargs']);
@@ -280,7 +282,8 @@ const isUnnamed = (word) => /[$`]/.test(programName(word.replace(/\$\([^)]*\)|\$
 function mayBeGuarded(word, rest, line) {
   if (ACTION_VERB.test(rest.join(' ')) || mentionedPrograms(word).length > 0) return true;
   const name = /^\$\{?(?:env:)?([\w@*]+)/i.exec(word)?.[1];
-  if (name === undefined) return mentionedPrograms(line).length > 0 || ACTION_VERB.test(line); // a substitution
+  // A substitution, or what a PowerShell pipe hands on.
+  if (name === undefined || /^\$(_|psitem)$/i.test(word)) return mentionedPrograms(line).length > 0 || ACTION_VERB.test(line);
   if (!/^\w+$/.test(name)) return false;
   const values = line.matchAll(new RegExp(`(?:^|[\\s;&|(:$])${name}\\s*=([^\\n;&|]*)`, 'gi'));
   return [...values].some(([, value]) => mentionedPrograms(value).length > 0);
@@ -303,8 +306,14 @@ function checkCommand(rawTokens, active, context, scan = true) {
   }
   if (tokens.length === 0) return active.has('GC1') && setsGitEnv('', [], env) ? deny('GC1', GIT_ENV_ELSEWHERE) : null;
   // PowerShell runs the value of a variable or an expression only after a call operator.
-  if (active.has('GC3') && isUnnamed(tokens[0]) && (named || context.dialect !== 'powershell') && mayBeGuarded(tokens[0], tokens.slice(1), context.line ?? '')) {
-    return deny('GC3', `the guard cannot tell which program "${tokens[0]}" runs: write the program's name out`);
+  if (isUnnamed(tokens[0]) && (named || context.dialect !== 'powershell')) {
+    const spelled = (!context.isSpelledOut && spelledOut(tokens, context.variables ?? new Map(), context.dialect)) || [tokens];
+    const known = spelled.filter(([program]) => !isUnnamed(program));
+    const before = [...Object.entries(env).map(([name, value]) => `${name}=${value}`), ...(context.dialect === 'powershell' ? ['&'] : [])];
+    const denial = strictest(known.map((words) => within(checkCommand([...before, ...words], active, { ...context, isSpelledOut: true }), `what ${tokens[0]} stands for: "${words.slice(0, 6).join(' ')}"`)));
+    if (denial || known.length === spelled.length) return denial;
+    const isGuarded = spelled.some(([program, ...rest]) => isUnnamed(program) && mayBeGuarded(tokens[0], rest, context.line ?? ''));
+    if (active.has('GC3') && isGuarded) return deny('GC3', `the guard cannot tell which program "${tokens[0]}" runs: write the program's name out`);
   }
   let program = programName(tokens[0]);
   let args = tokens.slice(1);
@@ -369,14 +378,18 @@ function checkLauncher(program, args, active, context) {
   if (active.has('GC3') && /^(powershell|pwsh)$/.test(program) && args.some((arg) => /^[-/]e(c|n[a-z]*)?$/i.test(arg))) {
     return deny('GC3', 'an encoded command cannot be read');
   }
-  const line = STARTERS.has(program) ? startedLine(args, context.line) : commandText(program, args);
-  const denial = checkHidden(shell ? line : args.filter((arg) => !isProjectPath(arg)).join(' '), program, active);
-  if (denial) return denial;
-  // Windows takes a line apart as cmd does: a backslash is part of a path.
-  const inner = line && within(checkLine(line, shell ?? 'cmd', active, context), `the command ${program} runs: "${line.slice(0, 60)}"`);
-  if (inner) return inner;
+  const given = STARTERS.has(program) ? startedLine(args, context.line) : commandText(program, args);
+  const variables = context.variables ?? new Map();
+  for (const line of linesBehind(given, variables, context.dialect)) {
+    const denial = checkHidden(shell ? line : args.filter((arg) => !isProjectPath(arg)).join(' '), program, active);
+    if (denial) return denial;
+    // Windows takes a line apart as cmd does: a backslash is part of a path.
+    const inner = line && within(checkLine(line, shell ?? 'cmd', active, context), `the command ${program} runs: "${line.slice(0, 60)}"`);
+    if (inner) return inner;
+  }
   if (!shell || (scriptAt(program, args) >= 0 && !args.includes(HERE_STRING))) return null;
-  return strictest(inputTexts(context.pipe).map((text) => within(checkLine(text, shell, active, context), `the input of ${program}`)));
+  const inputs = inputTexts(context.pipe).flatMap((text) => linesBehind(text, variables, context.dialect));
+  return strictest(inputs.map((text) => within(checkLine(text, shell, active, context), `the input of ${program}`)));
 }
 
 // An interpreter: the code among its words, or on its input, or a package's own program.
@@ -401,7 +414,8 @@ function checkScript(program, text, argv, active, context) {
   }
   if (script === null) return checkHidden(text, program, active) ?? checkCode(text, active, context);
   if (active.has('GC1') && script.starts.length > 0 && GIT_ENV.test(text)) return deny('GC1', GIT_ENV_ELSEWHERE);
-  const inside = { ...context, dirs: [...(context.dirs ?? []), ...script.dirs], dialect: 'bash' };
+  // What stands on this script's own input is not there for a command that it starts.
+  const inside = { ...context, pipe: undefined, dirs: [...(context.dirs ?? []), ...script.dirs], dialect: 'bash' };
   for (const start of script.starts) {
     const denial = checkStart(start, script.texts, program, active, inside);
     if (denial) return denial;
@@ -411,7 +425,8 @@ function checkScript(program, text, argv, active, context) {
 
 // A command that a script starts is judged as if the session had typed it. When its program,
 // or git's own command, cannot be read, the script may not speak of a push, merge or deploy.
-function checkStart({ line, words }, texts, program, active, context) {
+function checkStart({ line, words, cwd }, texts, program, active, outside) {
+  const context = cwd === undefined ? outside : { ...outside, dirs: [...outside.dirs, cwd] };
   const shown = line ?? words?.join(' ') ?? '';
   const [name, ...args] = words ?? [];
   const verb = /^(git|git\.exe)$/.test(name) ? readGit(args, {}).sub : name === 'gh' ? args.find((arg) => !arg.startsWith('-')) : '';
@@ -438,13 +453,19 @@ function checkText(text, active, context) {
 
 // Every command of a command line written in `dialect`.
 function checkLine(text, dialect, active, context) {
-  const { commands, pipes, unbalanced } = parseCommands(text, dialect);
+  // Such as `A='eval "$A"'; eval "$A"`. The hook refuses what the guard cannot decide.
+  const depth = (context.depth ?? 0) + 1;
+  if (depth > MOST_LINES) throw new Error('the command lines in this command run one another without end');
+  const parsed = parseCommands(text, dialect);
+  const { commands, pipes, unbalanced } = parsed;
   if (unbalanced && active.has('GC4') && mentionedPrograms(text).length > 0) {
     return deny('GC4', 'this command has an unclosed quote or bracket, so the guard cannot read it');
   }
   const read = commands.map((command) => readCommand(command, dialect));
-  // `dirs` collects the folders that `cd` commands in this line move to.
-  const scoped = { ...context, dirs: [...(context.dirs ?? [])], dialect, line: text };
+  // `dirs` collects the folders that `cd` commands in this line move to, and `variables` holds
+  // what it gives to its variables.
+  const variables = readVariables(read, parsed, dialect, context.variables);
+  const scoped = { ...context, dirs: [...(context.dirs ?? [])], dialect, line: text, variables, isSpelledOut: false, depth };
   for (const [i, { words, outputs, sets }] of read.entries()) {
     if (active.has('GC1') && sets.some((name) => GIT_ENV.test(name))) return deny('GC1', GIT_ENV_ELSEWHERE);
     const inPipe = read.filter((_, n) => pipes[n] === pipes[i]);
