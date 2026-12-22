@@ -86,6 +86,64 @@ test('npm keeps the options before `--` for itself, so that rehearsal is a real 
   allowed(['npm exec -- wrangler deploy --dry-run', 'npm exec wrangler -- deploy --dry-run', 'npx wrangler deploy --dry-run']);
 });
 
+test('the value of an option is not the command', () => {
+  deniedBy('G5', [
+    'npm exec -p wrangler deploy',
+    'npm x -p wrangler deploy',
+    'npx -p wrangler wrangler deploy',
+    'npm --loglevel error exec wrangler deploy',
+    'pnpm dlx --package wrangler wrangler deploy',
+    'npm --loglevel error run deploy',
+    'npm run --loglevel silent deploy',
+    'npm run --loglevel silent lab -- deploy',
+    'npm --cache /tmp/c run deploy',
+    'npm --yes true run deploy',
+    'npm -w api run deploy',
+    'npm run deploy -w api',
+    'npm urn deploy',
+    'pnpm -F api deploy',
+    'pnpm --filter api run deploy',
+    'yarn workspace api deploy',
+    'yarn workspace api wrangler deploy',
+    'yarn workspaces foreach -A run deploy',
+  ]);
+  deniedBy('G7', ['npm --loglevel error exec rimraf .lab', 'pnpm dlx --package shx shx rm -rf .lab', 'yarn workspace api exec rm -rf .lab']);
+  allowed([
+    'npm run build --loglevel silent',
+    'npm run test -- deploy',
+    'npm -w api run build',
+    'yarn workspace api build',
+    'npm install --save-dev git-cliff',
+  ]);
+});
+
+test('G5: a task runner that is told to run a deploy', () => {
+  deniedBy('G5', [
+    'npx run-s build deploy',
+    'npx npm-run-all --parallel build deploy:prod',
+    'npx run-s "lab -- deploy"',
+    'npx concurrently "npm:build" "npm:deploy"',
+    'npx turbo run deploy',
+    'turbo run build web#deploy',
+    'npx nx deploy app',
+    'npx nx run app:deploy',
+    'npx nx run-many --target=deploy',
+    'npx lerna run deploy',
+    'make -C app deploy',
+    "tmux new -d -s x 'npm run deploy'",
+  ]);
+  allowed([
+    'npx turbo run build --filter deploy-page',
+    'npx run-s build test',
+    'npx run-p "dev:*"',
+    'npx concurrently "npm:dev:*" "npm:api"',
+    'npx nx run-many -t build',
+    'make -f deploy.mk check',
+    'node scripts/bench.mjs --run deploy',
+    'node scripts/bench.mjs --run=deploy',
+  ]);
+});
+
 test('a command line given as text is read like one that was typed', () => {
   deniedBy('G1', [
     'npx -c "git push origin main"',
@@ -206,6 +264,22 @@ test('find: the commands it runs, and what it deletes', () => {
     'find .lab -name "*.json" -exec rm -f {} \\;',
     'find src .github -type f -exec sed -i s/a/b/ {} +',
     'find . -name x -exec rm -rf .lab \\;',
+  ]);
+  // What -name and -path say of the files counts, on every way to the command.
+  deniedBy('G7', [
+    "find . -name CLAUDE.md -exec sed -i 's/a/b/' {} +",
+    'find . -iname claude.md -delete',
+    "find . -path './.github/*' -name '*.yml' -exec sed -i 's/v4/v5/' {} +",
+    'find . -type d -name .lab -exec rm -rf {} +',
+    "find . \\( -name CLAUDE.md -o -name '*.txt' \\) -delete",
+    "find . -name '*.txt' -o -name CLAUDE.md -delete",
+  ]);
+  allowed([
+    "find . -name '*.ts' -not -path './node_modules/*' -exec sed -i 's/a/b/' {} +",
+    'find . -name node_modules -prune -exec rm -rf {} +',
+    "find . -path ./.lab -prune -o -name '*.log' -delete",
+    "find . ! -name CLAUDE.md -name '*.txt' -delete",
+    "find . \\( -name CLAUDE.md -o -name '*.txt' \\) -exec cat {} +",
   ]);
   allowed([
     'find . -name "*.orig" -delete',

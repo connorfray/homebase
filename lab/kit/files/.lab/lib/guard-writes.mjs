@@ -4,26 +4,32 @@
 // .lab/hooks/ script by hand.
 //
 // A shell can spell a write in more ways than a matcher can list (section 7 says so), so
-// this errs toward denying: every plain argument of a writing program counts as a target,
-// its source included.
+// this errs toward denying: every plain argument of a writing program counts as a target.
+// Only a program that copies is known to leave its sources alone.
 
 import { classifyPath, denyGateFile, isUnder, placesOf } from './guard-files.mjs';
-import { INTERPRETERS, scriptWords, SHELLS } from './guard-runners.mjs';
-import { deny, denyUntil, isOption, strictest } from './guard-util.mjs';
+import { INTERPRETERS, scriptWords, SHELLS } from './guard-launchers.mjs';
+import { deny, denyUntil, isOption, own, strictest } from './guard-util.mjs';
 
 // Programs whose arguments are files they create, change, move or delete.
 const WRITERS = new Set([
   // POSIX
-  'cp', 'mv', 'rm', 'rmdir', 'mkdir', 'touch', 'tee', 'truncate', 'chmod', 'chown', 'install',
-  'rsync', 'dd', 'patch', 'unlink', 'shred',
+  'rm', 'rmdir', 'mkdir', 'touch', 'tee', 'sponge', 'truncate', 'chmod', 'chown', 'install', 'dd',
+  'patch', 'unlink', 'shred',
   // npm packages that delete
   'rimraf', 'del-cli',
   // PowerShell cmdlets and their aliases, and cmd.exe commands
-  'set-content', 'add-content', 'clear-content', 'out-file', 'tee-object', 'copy-item',
-  'move-item', 'remove-item', 'rename-item', 'new-item', 'set-item', 'set-itemproperty',
-  'export-csv', 'export-clixml', 'sc', 'ac', 'clc', 'copy', 'cpi', 'move', 'mi', 'del', 'erase',
-  'rd', 'ri', 'ren', 'rni', 'ni', 'md', 'xcopy', 'robocopy',
+  'set-content', 'add-content', 'clear-content', 'out-file', 'tee-object', 'remove-item',
+  'rename-item', 'new-item', 'set-item', 'set-itemproperty', 'export-csv', 'export-clixml', 'sc',
+  'ac', 'clc', 'del', 'erase', 'rd', 'ri', 'ren', 'rni', 'ni', 'md',
 ]);
+// Programs that copy or move the paths they name into the last of them, or into the folder
+// that an option names. A move changes its sources too.
+const COPIERS = new Set(['cp', 'rsync', 'copy-item', 'cpi', 'copy', 'xcopy', 'robocopy']);
+const MOVERS = new Set(['mv', 'move-item', 'mi', 'move']);
+// Their options whose value is no path that they write.
+const COPY_VALUES = /^(-S|-[a-zA-Z]*e|--(suffix|(ex|in)clude(-from)?|filter|files-from|rsh|rsync-path|bwlimit|timeout|port|chmod|chown|(max|min)-size|out-format|(compare|copy|link)-dest))$/;
+const CMDLET_VALUES = /^-(exc|inc|fil|cred|fromsession|tosession)[a-z]*$/i;
 // Download tools: they write the file an output option names, or a file named after the
 // URL in the current folder.
 const DOWNLOADERS = new Set(['curl', 'wget', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod', 'start-bitstransfer']);
@@ -41,7 +47,7 @@ const CMDLET_OUTPUTS = ['outfile', 'destination'];
 const ATTACHED_VALUE = { tar: 'C', bsdtar: 'C', unzip: 'd', '7z': 'o', '7za': 'o', '7zr': 'o', patch: 'd' };
 const URL_ARG = /^[a-z][a-z0-9+.-]*:\/\//i;
 // Editors that write only with an in-place flag.
-const IN_PLACE = { sed: /^(-[a-zA-Z]*i|--in-place)/, perl: /^-[a-zA-Z]*i/, awk: /^-i$/, gawk: /^-i$/, ruby: /^-[a-zA-Z]*i/ };
+const IN_PLACE = { sed: /^(-[a-zA-Z]*i|--in-place)/, yq: /^(-[a-zA-Z]*i|--inplace)/, perl: /^-[a-zA-Z]*i/, awk: /^-i$/, gawk: /^-i$/, ruby: /^-[a-zA-Z]*i/ };
 const LINKERS = new Set(['ln', 'mklink']);
 const RUNTIMES = new Set([...INTERPRETERS, ...Object.keys(SHELLS)]);
 const GIT_PATH_WRITERS = new Set(['checkout', 'restore', 'mv', 'rm']);
@@ -234,6 +240,56 @@ export function changedDir(program, args) {
   return dir === undefined || SPECIAL.test(dir) ? null : dir;
 }
 
+// PowerShell reads `a, b` as one list, whatever spaces stand in it.
+function joinLists(args) {
+  const joined = [];
+  for (const arg of args) {
+    if (joined.at(-1)?.endsWith(',') || (arg.startsWith(',') && joined.length > 0)) joined.push(joined.pop() + arg);
+    else joined.push(arg);
+  }
+  return joined;
+}
+
+// Where a program that copies writes. In a folder, that is the place its sources get there:
+// `cp ../other/CLAUDE.md .` writes ./CLAUDE.md. A program that moves changes its sources too.
+function copyTargets(program, args, dialect) {
+  const windows = dialect === 'cmd' || program === 'xcopy' || program === 'robocopy';
+  let sources = [];
+  let into;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    const folder =
+      dialect === 'powershell' ? /^-des[a-z]*(?::(.*))?$/i.exec(arg) : program === 'rsync' ? null : /^(?:--target[a-z-]*(?:=(.*))?|-[a-zA-Z]*?t(.*))$/s.exec(arg);
+    if (folder) into = folder[1] || folder[2] || args[(i += 1)];
+    else if ((dialect === 'powershell' ? CMDLET_VALUES : COPY_VALUES).test(arg)) i += 1;
+    else if (!windows || !/^\/{1,2}[a-z][\w:+-]*$/i.test(arg)) sources.push(...plainArgs([arg]));
+  }
+  into ??= sources.length < 2 ? '.' : program === 'robocopy' ? sources.splice(1, 1)[0] : sources.pop();
+  if (dialect === 'powershell') sources = sources.flatMap((source) => source.split(','));
+  const moves = MOVERS.has(program) || args.some((arg) => /^(\/{1,2}move?|--remove-source-files)$/i.test(arg));
+  // With an ending, the target is a file, which takes one source under its own name.
+  const isFile = sources.length === 1 && /[^\\/.][^\\/]*\.\w+$/.test(into);
+  const names = sources
+    .filter((source) => program !== 'rsync' || !source.endsWith('/')) // rsync copies what is in `src/`
+    .map((source) => source.replace(/[\\/]+$/, '').split(/[\\/]/).pop())
+    .filter((name) => !/^\.{0,2}$/.test(name));
+  return [into, ...(isFile ? [] : names.map((name) => `${into.replace(/[\\/]+$/, '')}/${name}`)), ...(moves ? sources : [])];
+}
+
+// The files among the words of `sed`: its script is none.
+function sedFiles(args) {
+  const files = [];
+  let given = false; // the script, by an option
+  for (let i = 0; i < args.length; i += 1) {
+    if (/^(-[a-zA-Z]*[ef]|--expression|--file)$/.test(args[i])) {
+      given = true;
+      i += 1;
+    } else if (/^--(expression|file)=/.test(args[i])) given = true;
+    else if (args[i] !== '' && !args[i].startsWith('-')) files.push(args[i]);
+  }
+  return given ? files : files.slice(1);
+}
+
 // The plain arguments of a command: not options, and the value of a PowerShell
 // `-Name:value` or a dd `of=value` argument.
 function plainArgs(args) {
@@ -253,7 +309,7 @@ function plainArgs(args) {
 // everything unpacked into it.
 function folderTargets(program, args) {
   const targets = [...plainArgs(args), '.'];
-  const letters = ATTACHED_VALUE[program];
+  const letters = own(ATTACHED_VALUE, program);
   const attached = letters ? new RegExp(`^-[A-Za-z]*[${letters}](.+)$`) : null;
   for (const arg of args) {
     const value = /^--[A-Za-z-]+=(.+)$/.exec(arg) ?? (arg.startsWith('--') ? null : attached?.exec(arg));
@@ -266,7 +322,7 @@ function folderTargets(program, args) {
 // named after the URL, that name in the current folder.
 function downloadTargets(program, args) {
   const targets = [];
-  const spec = DOWNLOAD_OUTPUTS[program];
+  const spec = own(DOWNLOAD_OUTPUTS, program);
   const short = spec ? new RegExp(`^-[A-Za-z#]*?[${spec.short}](.*)$`) : null;
   args.forEach((arg, i) => {
     const long = /^--([A-Za-z-]+)(?:=(.*))?$/.exec(arg);
@@ -317,14 +373,16 @@ export function checkOutputs(files, active, context) {
 // ({dirs, workTree}).
 export function checkWrites(command, active, context) {
   if (!active.has('G7') && !active.has('G8') && !active.has('G9')) return null;
-  const { program, args, tokens, gitSpec } = command;
+  const { program, tokens, gitSpec } = command;
+  const powershell = context.dialect === 'powershell';
+  const args = powershell ? joinLists(command.args) : command.args;
 
   // Links: a link can make a protected file reachable under an innocent name.
   const itemType = args.findIndex((arg) => /^-(itemtype|type)$/i.test(arg));
   const newItemLink =
     (program === 'new-item' || program === 'ni') &&
     args.some((arg, i) => (i === itemType + 1 && itemType >= 0 ? /^(symboliclink|junction|hardlink)$/i.test(arg) : /^-(itemtype|type):(symboliclink|junction|hardlink)$/i.test(arg)));
-  const copyLink = program === 'cp' && args.some((arg) => /^-[a-zA-Z]*[sl]/.test(arg) || isOption(arg, '--symbolic-link') || isOption(arg, '--link'));
+  const copyLink = program === 'cp' && !powershell && args.some((arg) => /^-[a-zA-Z]*[sl]/.test(arg) || isOption(arg, '--symbolic-link') || isOption(arg, '--link'));
   if (active.has('G7') && (LINKERS.has(program) || args.includes('mklink') || newItemLink || copyLink)) {
     return deny('G7', LINK);
   }
@@ -332,8 +390,9 @@ export function checkWrites(command, active, context) {
   const folders = shellFolders(context);
   const targets = [];
   const denials = [];
-  if (WRITERS.has(program)) targets.push(...plainArgs(args));
-  if (IN_PLACE[program] && args.some((arg) => IN_PLACE[program].test(arg))) targets.push(...plainArgs(args));
+  if (WRITERS.has(program)) targets.push(...plainArgs(args).flatMap((arg) => (powershell ? arg.split(',') : [arg])));
+  if (COPIERS.has(program) || MOVERS.has(program)) targets.push(...copyTargets(program, args, context.dialect));
+  if (args.some((arg) => own(IN_PLACE, program)?.test(arg))) targets.push(...(program === 'sed' ? sedFiles(args) : plainArgs(args)));
   if (DOWNLOADERS.has(program)) targets.push(...downloadTargets(program, args));
   if (EXTRACTORS.has(program)) {
     targets.push(...folderTargets(program, args));

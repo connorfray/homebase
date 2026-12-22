@@ -1,12 +1,14 @@
 // Commands inside commands (PROTOCOL.md section 12). `timeout 60 git push`, `npx cross-env
 // A=1 git push` and `npx concurrently "git push"` push as `git push` does, so the guard
-// judges the command that runs in the end. This module tells which words that command is.
+// judges the command that runs in the end. This module tells which words that command is,
+// and which scripts of package.json a command runs.
 //
-// The options were read from each tool's own help and, for npx and npm exec, from npm
-// 10.9.9. Behind a runner that is not listed here, the guard still finds the programs it
-// has rules for (checkCommand in guard.mjs), but not the programs that write files.
+// The options were read from each tool's own help and, for npm and npx, from the source of
+// npm 10.9.9. Behind a runner that is not listed here, the guard still finds the programs
+// it has rules for (checkCommand in guard.mjs), but not the programs that write files.
 
-import { programName } from './guard-util.mjs';
+import { scriptAt } from './guard-launchers.mjs';
+import { afterOwnWords, own, programName } from './guard-util.mjs';
 import { PLACEHOLDER } from './shell.mjs';
 
 // Words that may stand before a command without changing which program runs.
@@ -26,6 +28,7 @@ const RUNNERS = {
   nohup: {},
   setsid: {},
   winpty: {},
+  corepack: {},
   shx: {},
   'cross-env': {},
   'cross-env-shell': {},
@@ -52,20 +55,55 @@ const XARGS = {
   values: ['-a', '--arg-file', '-d', '--delimiter', '-E', '-I', '-L', '--max-lines', '-n', '--max-args', '-P', '--max-procs', '-s', '--max-chars', '--process-slot-var'],
 };
 
-// npx and its like take options up to the first other word, which names a package.
-const NPM_OPTIONS = {
-  values: ['-p', '--package', '-w', '--workspace', '-C', '--prefix', '--cache', '--userconfig', '--registry', '--loglevel', '--script-shell', '--shell', '--node-options'],
-  lines: ['-c', '--call'],
-};
+const long = (names) => names.trim().split(/\s+/).map((name) => `--${name}`);
+
+// npm's options that take the next word.
+const NPM_VALUES = [
+  '-C', '-w', '-L', '-m', '--reg',
+  ...long(`_auth access also audit-level auth-type before ca cache cache-max cache-min cafile cert cidr cpu depth diff
+    diff-dst-prefix diff-src-prefix diff-unified editor expect-result-count fetch-retries fetch-retry-factor
+    fetch-retry-maxtimeout fetch-retry-mintimeout fetch-timeout git globalconfig heading https-proxy include
+    init-author-email init-author-name init-author-url init-license init-module init-version install-strategy key libc
+    local-address location lockfile-version loglevel logs-dir logs-max maxsockets message node-options noproxy omit only os
+    otp package pack-destination prefix preid provenance-file proxy registry replace-registry-host save-prefix sbom-format
+    sbom-type scope script-shell searchexclude searchlimit searchopts searchstaleness shell tag tag-version-prefix umask
+    user-agent userconfig viewer which workspace`),
+];
+const NPM_LINES = ['-c', '--call'];
+const NPM = { values: NPM_VALUES, lines: NPM_LINES, given: /^(true|false|always)$/ };
+// npx reads `-p` as the package to fetch, where it is a flag of npm's. Its options stop at
+// the first other word, which names a package.
+const NPX = { values: [...NPM_VALUES, '-p'], lines: NPM_LINES };
 const PACKAGE_RUNNERS = new Set(['npx', 'pnpx', 'bunx']);
+
+// The other package managers. Their verbs that run a command, with the words before it.
+const MANAGER_VERBS = { npm: { exec: 0, x: 0, explore: 1 }, pnpm: { exec: 0, dlx: 0 }, yarn: { exec: 0, dlx: 0 }, bun: { x: 0 } };
+const MANAGER_VALUES = [
+  '-C', '-F', '-j',
+  ...long('prefix dir filter filter-prod cwd package loglevel reporter config env-file jobs from include exclude'),
+];
+const RUN_VERBS = new Set(['run', 'run-script', 'rum', 'urn']);
+// Task runners, which are told by name which scripts or tasks to run, and their options
+// that take the next word.
+const TASK_RUNNERS = {
+  'run-s': [],
+  'run-p': ['--max-parallel'],
+  'npm-run-all': ['--max-parallel'],
+  'npm-run-all2': ['--max-parallel'],
+  turbo: ['-F', ...long('filter cwd concurrency cache-dir log-order output-logs ui team token api')],
+  nx: ['-p', '-c', ...long('projects configuration exclude parallel base head files runner output-style')],
+  lerna: long('scope ignore concurrency since loglevel'),
+  make: ['-C', '-f', '-I', '-o', '-W', ...long('directory file makefile include-dir')],
+  just: ['-f', '-d', ...long('justfile working-directory')],
+  gulp: ['-f', ...long('gulpfile cwd')],
+  grunt: long('gruntfile base'),
+};
+
 // Programs that are given whole command lines, each as one word.
 export const TAKES_LINES = new Set([
   'concurrently', 'conc', 'start-server-and-test', 'server-test', 'start-test', 'nodemon', 'chokidar', 'onchange', 'hyperfine', 'watch',
-  'parallel', 'script', 'su', 'trap',
+  'parallel', 'script', 'su', 'trap', 'tmux', 'screen',
 ]);
-// The verbs with which a package manager runs a command, and the words before it.
-const MANAGER_VERBS = { npm: { exec: 0, x: 0, explore: 1 }, pnpm: { exec: 0, dlx: 0 }, yarn: { exec: 0, dlx: 0 }, bun: { x: 0 } };
-const MANAGER_OPTIONS = { values: ['--prefix', '-C', '--dir', '--filter', '--cwd'] };
 
 // A package's name as a program, without its version: wrangler@4 is wrangler.
 function packageName(token) {
@@ -81,60 +119,80 @@ export function packagedProgram(file = '') {
   return found && packageName(found[1]);
 }
 
-// Reads a runner's own words off the front of `args`. Returns the words after them and the
-// command lines among them. An option not listed counts as one without a value: its value
-// is then taken for the command, behind which the guard still looks.
-function afterOwnWords(args, { values = [], lines: lineOptions = [], words = 0 }) {
-  const lines = [];
-  let left = words;
-  let i = 0;
-  for (; i < args.length; i += 1) {
-    const arg = args[i];
-    if (!arg.startsWith('-')) {
-      if (left === 0) break;
-      left -= 1;
-      continue;
-    }
-    const [name, inline] = arg.startsWith('--') && arg.includes('=') ? arg.split(/=(.*)/s) : [arg];
-    const attached = lineOptions.find((option) => /^-\w$/.test(option) && arg.startsWith(option) && arg !== option);
-    if (attached) lines.push(arg.slice(2));
-    else if (lineOptions.includes(name)) lines.push(inline ?? args[(i += 1)] ?? '');
-    else if (values.includes(name) && inline === undefined) i += 1;
-  }
-  return { rest: args.slice(i), lines };
+// The words of a package manager's command without the options, wherever they stand. What
+// yarn says about the workspaces to run in is left out too.
+function managerWords(program, args) {
+  const options = program === 'npm' ? NPM : { values: MANAGER_VALUES };
+  const { skipped, lines } = afterOwnWords(args, { ...options, words: Infinity });
+  return { plain: inWorkspace(skipped), lines };
+}
+
+// `yarn workspace <name>` and `yarn workspaces foreach` say where the words after them run.
+function inWorkspace(words) {
+  if (words[0] === 'workspace') return words.slice(2);
+  if (words[0] === 'workspaces') return words.slice(words[1] === 'foreach' ? 2 : 1);
+  return words;
 }
 
 // The words of `npm exec` and its like: the package to run and its arguments, or null.
 function managerRun(program, args) {
   const verbs = MANAGER_VERBS[program];
   if (program !== 'npm') {
-    const [verb, ...own] = afterOwnWords(args, MANAGER_OPTIONS).rest;
-    return Object.hasOwn(verbs, verb ?? '') ? afterOwnWords(own, { words: verbs[verb] }) : null;
+    let words = afterOwnWords(args, { values: MANAGER_VALUES }).rest;
+    if (/^workspaces?$/.test(words[0] ?? '')) words = afterOwnWords(inWorkspace(words), { values: MANAGER_VALUES }).rest;
+    const [verb, ...rest] = words;
+    return own(verbs, verb) === undefined ? null : afterOwnWords(rest, { values: [...MANAGER_VALUES, '-p'], words: verbs[verb] });
   }
   // npm keeps every option before a bare `--` for itself, wherever it stands: `npm exec
   // wrangler deploy --dry-run` deploys.
   const dashes = args.indexOf('--');
-  const lines = [];
-  const plain = [];
-  let left = dashes < 0 ? args : args.slice(0, dashes);
-  while (left.length > 0) {
-    const next = afterOwnWords(left, NPM_OPTIONS);
-    lines.push(...next.lines);
-    plain.push(...next.rest.slice(0, 1));
-    left = next.rest.slice(1);
-  }
+  const { plain, lines } = managerWords(program, dashes < 0 ? args : args.slice(0, dashes));
   const [verb, ...words] = plain;
-  if (!Object.hasOwn(verbs, verb ?? '')) return null;
+  if (own(verbs, verb) === undefined) return null;
   return { rest: [...words, ...(dashes < 0 ? [] : args.slice(dashes + 1))].slice(verbs[verb]), lines };
 }
 
 function throughRunner(program, args) {
   if (program === 'command' && /^-p?[vV]$/.test(args[0] ?? '')) return null; // it only looks a program up
-  if (Object.hasOwn(RUNNERS, program)) return afterOwnWords(args, RUNNERS[program]);
-  const run = PACKAGE_RUNNERS.has(program) ? afterOwnWords(args, NPM_OPTIONS) : Object.hasOwn(MANAGER_VERBS, program) ? managerRun(program, args) : null;
+  const runner = own(RUNNERS, program);
+  if (runner) return afterOwnWords(args, runner);
+  const run = PACKAGE_RUNNERS.has(program) ? afterOwnWords(args, NPX) : own(MANAGER_VERBS, program) ? managerRun(program, args) : null;
   if (run === null || run.rest.length === 0) return run;
   const [name, ...rest] = run.rest;
   return { ...run, rest: [/\s/.test(name) ? name : packageName(name), ...rest] };
+}
+
+// The scripts of package.json, and tasks called like one, that a command runs: each as its
+// name and the words it is given.
+export function scriptRuns(program, args) {
+  if (program === 'node') return nodeRun(args);
+  if (own(MANAGER_VERBS, program)) {
+    const { plain } = managerWords(program, args);
+    if (RUN_VERBS.has(plain[0])) return [plain.slice(1)];
+    return program === 'npm' ? [] : [plain]; // the others also run a script that is named directly
+  }
+  const values = own(TASK_RUNNERS, program);
+  if (!values) return [];
+  const runs = [];
+  const end = args.indexOf('--');
+  for (let i = 0; i < (end < 0 ? args.length : end); i += 1) {
+    const targets = /^--targets?=(.+)$/.exec(args[i]);
+    if (values.includes(args[i])) i += 1;
+    else if (targets) runs.push(...targets[1].split(',').map((name) => [name]));
+    // run-s takes a script with its words as one: "lab -- deploy".
+    else if (!args[i].startsWith('-')) runs.push(args[i].split(/\s+/).filter((word) => word !== '--'));
+  }
+  // A task may name its package: `turbo run app#deploy`, `nx run app:deploy`.
+  const prefix = { turbo: /^.+?#/, nx: /^.+?:/ }[program];
+  return prefix ? runs.map(([name, ...rest]) => [name.replace(prefix, ''), ...rest]) : runs;
+}
+
+// `node --run <script>` runs a script of package.json too.
+function nodeRun(args) {
+  const script = scriptAt('node', args);
+  const at = args.findIndex((arg) => /^--run(=|$)/.test(arg));
+  if (at < 0 || (script >= 0 && script < at)) return [];
+  return [[args[at].split('=')[1], ...args.slice(at + 1)].filter((arg) => arg !== undefined && arg !== '--')];
 }
 
 // The command that `input`, the words of one simple command, runs in the end:
@@ -188,126 +246,68 @@ export function unwrap(input, dialect) {
 // The command xargs runs. It gets more words from xargs' input, which the guard cannot see.
 export const behindXargs = (args) => afterOwnWords(args, XARGS).rest;
 
-// The commands a `find` runs: those of -exec and its kind, with a file in a folder it
-// starts from for `{}`, and `rm` of those folders for -delete.
+// What a `find` does with the files it finds: for each -exec and its kind, and each -delete,
+// the patterns of -name and -path that a file has passed by then, one entry per way there.
+//   ways  [{name?, path?}]
+//   run   the words of the command, or null for -delete
+function findActions(expression) {
+  const actions = [];
+  const distinct = (ways) => [...new Map(ways.map((way) => [`${way.name}\n${way.path}`, way])).values()].slice(0, 200);
+  // Reads up to the bracket that closes, and returns the ways past it.
+  const read = (from, start) => {
+    const past = [];
+    let ways = start;
+    let not = false;
+    let at = from;
+    while (at < expression.length && expression[at] !== ')') {
+      const word = expression[at];
+      at += 1;
+      const test = /^-i?(name|path|wholename)$/.exec(word);
+      if (word === '!' || word === '-not') {
+        not = true;
+        continue;
+      }
+      if (word === '(') {
+        const inner = read(at, ways);
+        at = inner.at + 1;
+        if (!not) ways = inner.ways;
+      } else if (/^(-o|-or|,)$/.test(word)) {
+        past.push(...ways);
+        ways = start;
+      } else if (test) {
+        if (!not) ways = distinct(ways.map((way) => ({ ...way, [test[1] === 'name' ? 'name' : 'path']: expression[at] })));
+        at += 1;
+      } else if (word === '-delete') {
+        actions.push({ ways, run: null });
+      } else if (/^-(exec|execdir|ok|okdir)$/.test(word)) {
+        const stop = expression.findIndex((end, n) => n >= at && (end === ';' || (end === '+' && expression[n - 1] === '{}')));
+        actions.push({ ways, run: expression.slice(at, stop < 0 ? undefined : stop) });
+        at = stop < 0 ? expression.length : stop + 1;
+      }
+      not = false;
+    }
+    return { ways: distinct([...past, ...ways]), at };
+  };
+  read(0, [{}]);
+  return actions;
+}
+
+// The commands a `find` runs: those of -exec and its kind, and `rm` for -delete, with what
+// the guard knows of the files in place of `{}`. A file whose name no test gives is called
+// "x"; -delete without a test deletes the folder that `find` starts from.
 export function findRuns(args) {
   let from = 0;
   while (/^-([HLP]|O\d*)$/.test(args[from] ?? '')) from += 1;
   const end = args.findIndex((arg, i) => i >= from && /^[-(!]/.test(arg));
-  const expression = end < 0 ? [] : args.slice(end);
   const folders = args.slice(from, end < 0 ? args.length : end);
   if (folders.length === 0) folders.push('.');
-  const runs = [];
-  expression.forEach((arg, i) => {
-    if (arg === '-delete') runs.push(['rm', ...folders]);
-    if (!/^-(exec|execdir|ok|okdir)$/.test(arg)) return;
-    const words = expression.slice(i + 1);
-    const stop = words.findIndex((word, n) => word === ';' || (word === '+' && words[n - 1] === '{}'));
-    for (const folder of folders) runs.push((stop < 0 ? words : words.slice(0, stop)).map((word) => word.replaceAll('{}', `${folder}/x`)));
-  });
-  return runs;
-}
-
-// Programs whose words are never a command: they search, print, list, change files, fetch,
-// test or lint. A `git` or a `claude` among those words is only a word.
-export const WORDS_ONLY = new Set([
-  // text and files
-  'grep', 'egrep', 'fgrep', 'rg', 'ag', 'sed', 'awk', 'gawk', 'jq', 'yq', 'cat', 'bat', 'head', 'tail', 'less', 'more', 'wc', 'sort',
-  'uniq', 'cut', 'tr', 'diff', 'cmp', 'comm', 'ls', 'tree', 'file', 'stat', 'du', 'df', 'basename', 'dirname', 'realpath', 'readlink',
-  'cp', 'mv', 'rm', 'rmdir', 'mkdir', 'touch', 'tee', 'truncate', 'chmod', 'chown', 'rimraf', 'del-cli', 'curl', 'wget',
-  // the shell itself
-  'echo', 'printf', 'test', '[', '[[', 'true', 'false', 'cd', 'pushd', 'popd', 'pwd', 'export', 'local', 'declare', 'readonly', 'unset',
-  'set', 'return', 'exit', 'which', 'where', 'type', 'command', 'sleep', 'date', 'seq', 'for', 'select',
-  // PowerShell cmdlets and their aliases
-  'select-string', 'sls', 'get-content', 'gc', 'get-childitem', 'gci', 'dir', 'get-item', 'gi', 'test-path', 'resolve-path', 'join-path',
-  'split-path', 'get-command', 'gcm', 'get-help', 'write-output', 'write-host', 'write-error', 'write-warning', 'write', 'out-string',
-  'select-object', 'sort-object', 'measure-object', 'set-location', 'sl', 'push-location', 'pop-location', 'set-content', 'add-content',
-  'out-file', 'copy-item', 'move-item', 'remove-item', 'rename-item', 'new-item', 'throw',
-  // test runners, linters and formatters
-  'vitest', 'playwright', 'jest', 'mocha', 'eslint', 'prettier', 'biome', 'tsc',
-]);
-
-// True for a word that can name a program: a bare name, or a path into a folder of
-// programs. `src/git` is a folder of the project's.
-export const canNameProgram = (word) => !/[\\/]/.test(word) || /(^|[\\/])(\.?bin|sbin|cmd)[\\/][^\\/]+$|\.(exe|cmd|bat)$/i.test(word);
-
-// True for the path of a file or folder of the project's own, such as src/git/log.mjs: a
-// folder in it may be called after a program.
-export const isProjectPath = (word) => /^[\w@.~+:-]*([\\/][\w@.~+-]*)+$/.test(word) && !canNameProgram(word) && !/(^|[\\/])node_modules[\\/]/.test(word);
-
-// Shells, with the dialect they read, and interpreters, which run code in a language.
-export const SHELLS = {
-  bash: 'bash', sh: 'bash', zsh: 'bash', dash: 'bash', ksh: 'bash', wsl: 'bash', cmd: 'bash', eval: 'bash',
-  powershell: 'powershell', pwsh: 'powershell', iex: 'powershell', 'invoke-expression': 'powershell',
-};
-export const INTERPRETERS = new Set(['node', 'deno', 'bun', 'tsx', 'ts-node', 'vite-node', 'zx', 'python', 'python3', 'py', 'perl', 'ruby']);
-const LAUNCHER_VALUES = [
-  '-o', '-O', '--rcfile', '--init-file', // bash
-  '-r', '--require', '--import', '--loader', '--experimental-loader', '--env-file', '--input-type', '-C', '--conditions', // node
-  '-W', '-X', // python
-  '-ExecutionPolicy', '-Version', // PowerShell
-];
-
-// The command line that a shell is given among its arguments, or ''. All but bash and its
-// like join the words up: `cmd /c rd /s x` (`//c` in Git Bash), `wsl rm x`, `eval rm x`.
-export function commandText(program, args) {
-  if (!Object.hasOwn(SHELLS, program)) return '';
-  if (/^(eval|iex|invoke-expression|wsl)$/.test(program)) return afterOwnWords(args, { values: ['-d', '--distribution', '-u', '--user', '--cd'] }).rest.join(' ');
-  const joins = program === 'cmd' || SHELLS[program] === 'powershell';
-  const option = program === 'cmd' ? /^\/{1,2}[ck]$/i : joins ? /^-c(om\w*)?$/i : /^-[a-z]*c[a-z]*$/;
-  const at = args.findIndex((arg) => option.test(arg));
-  if (at < 0) return '';
-  const words = args.slice(at + 1);
-  return joins ? words.join(' ') : (words.find((word) => !word.startsWith('-')) ?? '');
-}
-
-// Index of the word that names the script a shell or an interpreter runs, or -1 when it
-// reads one from its input: none is named, or `-` stands in its place, or a shell has `-s`.
-export function scriptAt(program, args) {
-  const bash = SHELLS[program] === 'bash';
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (LAUNCHER_VALUES.includes(arg) || (bash && /^-[a-z]*o$/.test(arg))) i += 1;
-    else if (/^(-|\/dev\/stdin)$/.test(arg) || (bash && /^-[a-z]*s[a-z]*$/.test(arg))) return -1;
-    else if (!arg.startsWith('-') && !(arg === 'run' && /^(deno|bun)$/.test(program))) return i;
-  }
-  return -1;
-}
-
-// What an interpreter runs: {code} given among its arguments, {file}, or neither when it
-// reads its input. `argv` holds the words the script gets, numbered as its own list
-// (process.argv, sys.argv) numbers them.
-export function scriptOf(program, args) {
-  const python = /^py/.test(program);
-  const at = scriptAt(program, args);
-  const option = python ? /^-[a-zA-Z]*?c([\s\S]*)$/ : /^(?:-[a-zA-Z0-9]*[eEp]|--eval|--print)(?:=([\s\S]*))?$/;
-  const inline = args.findIndex((arg, i) => (at < 0 || i < at) && option.test(arg));
-  const first = python ? [] : [program];
-  if (inline >= 0 || (program === 'deno' && args[at] === 'eval')) {
-    const attached = inline < 0 ? '' : option.exec(args[inline])[1];
-    const from = attached ? inline : inline < 0 ? args.findIndex((arg, i) => i > at && !arg.startsWith('-')) : at;
-    return { code: attached || (args[from] ?? ''), argv: [...first, ...(python ? ['-c'] : []), ...args.slice(from + 1)] };
-  }
-  if (at >= 0) return { file: args[at], argv: [...first, ...args.slice(at)] };
-  const dash = args.findIndex((arg) => arg === '-' || arg === '/dev/stdin');
-  return { argv: [...first, '-', ...(dash < 0 ? [] : args.slice(dash + 1))] };
-}
-
-// The words with which a shell or an interpreter is told what to run: the script's name and
-// the options before it, but neither code nor the script's own words.
-export function scriptWords(program, args) {
-  const isCode = INTERPRETERS.has(program) ? scriptOf(program, args).code !== undefined : commandText(program, args) !== '';
-  return args.slice(0, scriptAt(program, args) + (isCode ? 0 : 1));
-}
-
-// What a pipeline puts on the input of its last command, as far as the line shows it: its
-// here-documents and here-strings, and what `echo` and its like print.
-//   commands  each command in the pipeline, as readCommand() returns it
-export function inputTexts({ documents, commands } = { documents: [], commands: [] }) {
-  const printed = commands.map(({ words, text }) => {
-    if (text !== undefined) return text; // a PowerShell string
-    if (!/^(echo|printf|write-output|write)$/.test(programName(words[0] ?? ''))) return '';
-    return words.slice(1).filter((word) => !/^-[a-zA-Z]+$/.test(word)).join(' ').replace(/\\n/g, '\n');
-  });
-  return [...documents, ...printed].filter((text) => text.trim() !== '');
+  return findActions(end < 0 ? [] : args.slice(end)).flatMap(({ ways, run }) =>
+    folders.flatMap((folder) =>
+      ways.flatMap(({ name, path }) => {
+        const files = [path, name && `${folder}/${name}`].filter(Boolean);
+        if (files.length === 0) files.push(run ? `${folder}/x` : folder);
+        return files.map((file) => (run ? run.map((word) => word.replaceAll('{}', file)) : ['rm', file]));
+      }),
+    ),
+  );
 }

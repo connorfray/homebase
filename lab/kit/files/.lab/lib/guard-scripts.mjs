@@ -188,7 +188,8 @@ function readBindings(tokens, python, parser) {
     }
     if (!is(k, '=')) return;
     while (isName(k + 1) && is(k + 2, '=')) k += 2; // a = b = 'x'
-    let { node, end } = expression(k + 1);
+    const { node, end: valueEnd } = expression(k + 1);
+    let end = valueEnd;
     if (node.kind === 'function') node.it.name ??= token.value;
     // a, b = 'x', 'y'
     const names = [token.value];

@@ -294,6 +294,72 @@ test('G7: reads and unrelated writes are allowed', () => {
   allowed('[IO.File]::ReadAllText("README.md")', 'PowerShell');
 });
 
+test('G7: a copy changes its target, and a move its sources too', () => {
+  for (const command of [
+    'cp .lab/rules.json /tmp/rules.json',
+    'cp -r .github /tmp/gh',
+    'cp $KIT/files/.lab/prices.json /tmp/prices.json',
+    'cp CLAUDE.md docs/claude-notes.md',
+    'rsync -a .lab/ /tmp/lab/',
+    'rsync -av --exclude .git ./ /tmp/copy/',
+  ]) {
+    allowed(command);
+  }
+  for (const command of [
+    'Copy-Item .lab\\rules.json C:\\tmp\\r.json',
+    'Copy-Item -Path .lab\\rules.json -Destination C:\\tmp\\',
+    'Copy-Item . C:\\tmp\\copy -Recurse -Exclude .git, .lab',
+    'cp src dst -Recurse',
+    'robocopy .github C:\\tmp\\gh /e',
+  ]) {
+    allowed(command, 'PowerShell');
+  }
+  for (const command of [
+    'cp -t .lab x',
+    'cp -rt .lab x y',
+    'cp --target-directory=.lab x',
+    // In a folder, a copy keeps its name.
+    'cp ../other/CLAUDE.md .',
+    'cp ../other/CLAUDE.md docs',
+    'cp -r ../other/.lab .',
+    'mv .lab/x /tmp/',
+    'mv /tmp/x/.lab .',
+    'rsync -a ../other/.github/ .github/',
+    'rsync -a ../other/.github .',
+    'rsync -a --remove-source-files .github/ /tmp/x/',
+  ]) {
+    deniedBy('G7', command);
+  }
+  for (const command of [
+    'Copy-Item C:\\tmp\\.lab . -Recurse',
+    'Copy-Item src, C:\\tmp\\CLAUDE.md docs',
+    'Move-Item src,.lab C:\\tmp',
+    'robocopy C:\\x .lab a.json /mir',
+    'robocopy .lab C:\\x /move',
+    'Remove-Item src, .lab -Recurse',
+    "Remove-Item 'src','.lab/rules.json'",
+  ]) {
+    deniedBy('G7', command, 'PowerShell');
+  }
+});
+
+test('G7: an edit in place changes the files, not what its script names', () => {
+  allowed("sed -i 's/CLAUDE.md/AGENTS.md/' README.md");
+  allowed("sed -i -e 's/x/CLAUDE.md/' -e 's/y/AGENTS.md/' README.md");
+  allowed("yq '.x' .github/workflows/ci.yml");
+  for (const command of [
+    "sed -i 's/a/b/' README.md CLAUDE.md",
+    "sed -i '' 's/a/b/' CLAUDE.md",
+    "sed -i CLAUDE.md -e 's/a/b/'",
+    "sed --in-place=.bak --expression='s/a/b/' CLAUDE.md",
+    "yq -i '.x=1' .github/workflows/ci.yml",
+    "yq eval '.x=1' -i .github/workflows/ci.yml",
+    'jq . .claude/settings.json | sponge .claude/settings.json',
+  ]) {
+    deniedBy('G7', command);
+  }
+});
+
 test('G8: lab state and hand-run hooks', () => {
   for (const command of [
     'echo x > .lab/work/lab/x/state.json',

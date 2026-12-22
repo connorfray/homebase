@@ -50,3 +50,38 @@ export function hasShortFlag(args, flag, valueFlags, attachedFlags = []) {
   }
   return false;
 }
+
+// The entry of a table for a word from outside: `constructor` and its like, which every
+// object has, are no entries.
+export const own = (table, key) => (key !== undefined && Object.hasOwn(table, key) ? table[key] : undefined);
+
+// Reads a program's own words off the front of `args`, up to the command behind them.
+//   values  its options that take the next word
+//   lines   its options whose value is a command line
+//   words   how many words of its own come before the command
+//   given   what a flag may be given as a word too, such as `--yes true`
+// Returns the words after them as `rest`, its own words among them that are no options as
+// `skipped`, and the command lines among them as `lines`. An option not listed counts as one
+// without a value: its value is then taken for the command, behind which the guard still
+// looks.
+export function afterOwnWords(args, { values = [], lines: lineOptions = [], words = 0, given }) {
+  const lines = [];
+  const skipped = [];
+  let left = words;
+  let i = 0;
+  for (; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!arg.startsWith('-')) {
+      if (left === 0) break;
+      left -= 1;
+      skipped.push(arg);
+      continue;
+    }
+    const [name, inline] = arg.startsWith('--') && arg.includes('=') ? arg.split(/=(.*)/s) : [arg];
+    const attached = lineOptions.find((option) => /^-\w$/.test(option) && arg.startsWith(option) && arg !== option);
+    if (attached) lines.push(arg.slice(2));
+    else if (lineOptions.includes(name)) lines.push(inline ?? args[(i += 1)] ?? '');
+    else if (inline === undefined && (values.includes(name) || given?.test(args[i + 1] ?? ''))) i += 1;
+  }
+  return { rest: args.slice(i), skipped, lines };
+}

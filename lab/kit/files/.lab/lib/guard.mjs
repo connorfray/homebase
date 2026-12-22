@@ -26,26 +26,13 @@ import {
   WEB_TOOLS,
 } from './guard-agents.mjs';
 import { decideFileTool, FILE_TOOLS } from './guard-files.mjs';
-import {
-  behindXargs,
-  canNameProgram,
-  commandText,
-  findRuns,
-  inputTexts,
-  INTERPRETERS,
-  isProjectPath,
-  packagedProgram,
-  scriptAt,
-  scriptOf,
-  SHELLS,
-  TAKES_LINES,
-  unwrap,
-  WORDS_ONLY,
-} from './guard-runners.mjs';
+import { commandText, inputTexts, INTERPRETERS, scriptAt, scriptOf, SHELLS, startedLine, STARTERS } from './guard-launchers.mjs';
+import { behindXargs, findRuns, packagedProgram, TAKES_LINES, unwrap } from './guard-runners.mjs';
 import { readScript } from './guard-scripts.mjs';
 import { checkProgram, mentionedPrograms } from './guard-tools.mjs';
+import { canNameProgram, isProjectPath, startsCommand, WORDS_ONLY } from './guard-words.mjs';
 import { changedDir, checkCode, checkDotNet, checkOutputs, checkScriptFiles, checkWrites } from './guard-writes.mjs';
-import { beforeDashes, deny, denyUntil, hasShortFlag, isOption, programName, strictest } from './guard-util.mjs';
+import { beforeDashes, deny, denyUntil, hasShortFlag, isOption, own, programName, strictest } from './guard-util.mjs';
 import { overCeiling } from './meter.mjs';
 import { HERE_STRING, parseCommands, readCommand } from './shell.mjs';
 
@@ -58,9 +45,7 @@ const KNOWN_RULES = new Set(['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'G9
 const ALLOW = Object.freeze({ decision: 'allow' });
 
 // Programs that run text as code. Git or gh inside that text is out of the guard's sight.
-const LAUNCHERS = new Set([
-  ...Object.keys(SHELLS), ...INTERPRETERS, 'start-process', 'saps', 'start', 'invoke-command', 'icm', 'xargs',
-]);
+const LAUNCHERS = new Set([...Object.keys(SHELLS), ...INTERPRETERS, ...STARTERS, 'invoke-command', 'icm', 'xargs']);
 const GUARDED = new Set(['git', 'gh', 'wrangler', 'cf', 'claude', 'npx', 'npm']);
 const GIT_ENV = /(^|[^A-Za-z0-9_])GIT_(DIR|WORK_TREE|CONFIG(_[A-Z0-9_]+)?)(?![A-Za-z0-9_])/;
 const GIT_ENV_ELSEWHERE = 'GIT_DIR, GIT_WORK_TREE and GIT_CONFIG_* may only be set in front of one git command';
@@ -228,6 +213,8 @@ function checkGit(git, env, active, context) {
   if (!GIT_BUILTINS.has(sub)) {
     return active.has('GC2') ? deny('GC2', `"git ${sub}" is not a built-in git command`) : null;
   }
+  // Git only shows its help then, whatever comes after `--help`.
+  if (subArgs[0] === '--help' || (subArgs.length === 1 && subArgs[0] === '-h')) return null;
   const options = beforeDashes(subArgs);
   let repo;
   const branchOf = () => {
@@ -311,7 +298,7 @@ const within = (denial, how) => (denial && !denial.reason.includes(' (read as ')
 function checkCommand(rawTokens, active, context, scan = true) {
   const { tokens, env, named, lines } = unwrap(rawTokens, context.dialect);
   for (const line of lines) {
-    const denial = checkLine(line, 'bash', active, context);
+    const denial = checkText(line, active, context);
     if (denial) return denial;
   }
   if (tokens.length === 0) return active.has('GC1') && setsGitEnv('', [], env) ? deny('GC1', GIT_ENV_ELSEWHERE) : null;
@@ -321,8 +308,8 @@ function checkCommand(rawTokens, active, context, scan = true) {
   }
   let program = programName(tokens[0]);
   let args = tokens.slice(1);
-  if (/^git-[a-z][a-z-]*$/.test(program)) {
-    args = [program.slice(4), ...args]; // dashed form: git-push is `git push`
+  if (isDashedGit(program)) {
+    args = [program.slice(4), ...args];
     program = 'git';
   }
   const git = program === 'git' ? readGit(args, env) : null;
@@ -354,38 +341,42 @@ function checkCommand(rawTokens, active, context, scan = true) {
     // guarded program or launcher on are checked as a command too.
     for (let i = 1; i < tokens.length; i += 1) {
       const name = programName(tokens[i]);
-      if (!GUARDED.has(name) && !LAUNCHERS.has(name) && !/^git-[a-z][a-z-]*$/.test(name)) continue;
-      if (!canNameProgram(tokens[i])) continue;
+      if (!GUARDED.has(name) && !LAUNCHERS.has(name) && !isDashedGit(name)) continue;
+      const rest = tokens.slice(i + 1);
+      if (!canNameProgram(tokens[i]) || !(name === 'git' ? GIT_BUILTINS.has(readGit(rest, {}).sub) : startsCommand(name, rest))) continue;
       const inner = checkCommand(tokens.slice(i), active, context, false);
       if (inner) return within(inner, `the command ${program} runs: "${tokens.slice(i, i + 4).join(' ')}"`);
     }
   }
   if (TAKES_LINES.has(program)) {
-    for (const text of args.filter((arg) => /\s/.test(arg))) {
-      const inner = checkLine(text.replace(/^--?[\w-]+=/, ''), 'bash', active, context);
+    for (const text of args) {
+      // concurrently also takes the name of a script, as "npm:build".
+      const line = text.replace(/^--?[\w-]+=/, '').replace(/^(?:npm|yarn|pnpm|bun|node|deno):(?=\S)/, 'npm run ');
+      const inner = /\s/.test(line) ? checkText(line, active, context) : null;
       if (inner) return within(inner, `a command that ${program} is given: "${text.slice(0, 60)}"`);
     }
   }
   return writes();
 }
 
+// git-push is `git push`; git-cliff is a program of its own.
+const isDashedGit = (program) => program.startsWith('git-') && GIT_BUILTINS.has(program.slice(4));
+
 // A program that runs text as code: the text among its words, and what its input holds.
 function checkLauncher(program, args, active, context) {
   if (INTERPRETERS.has(program)) return checkInterpreter(program, args, active, context);
-  const isShell = Object.hasOwn(SHELLS, program);
-  if (active.has('GC3')) {
-    const isPowerShell = program === 'powershell' || program === 'pwsh';
-    if (isPowerShell && args.some((arg) => /^[-/]e(c|n[a-z]*)?$/i.test(arg))) {
-      return deny('GC3', 'an encoded command cannot be read');
-    }
+  const shell = own(SHELLS, program);
+  if (active.has('GC3') && /^(powershell|pwsh)$/.test(program) && args.some((arg) => /^[-/]e(c|n[a-z]*)?$/i.test(arg))) {
+    return deny('GC3', 'an encoded command cannot be read');
   }
-  const line = commandText(program, args);
-  const denial = checkHidden(isShell ? line : args.filter((arg) => !isProjectPath(arg)).join(' '), program, active);
+  const line = STARTERS.has(program) ? startedLine(args, context.line) : commandText(program, args);
+  const denial = checkHidden(shell ? line : args.filter((arg) => !isProjectPath(arg)).join(' '), program, active);
   if (denial) return denial;
-  const inner = line && within(checkLine(line, SHELLS[program], active, context), `the command ${program} runs: "${line.slice(0, 60)}"`);
+  // Windows takes a line apart as cmd does: a backslash is part of a path.
+  const inner = line && within(checkLine(line, shell ?? 'cmd', active, context), `the command ${program} runs: "${line.slice(0, 60)}"`);
   if (inner) return inner;
-  if (!isShell || (scriptAt(program, args) >= 0 && !args.includes(HERE_STRING))) return null;
-  return strictest(inputTexts(context.pipe).map((text) => within(checkLine(text, SHELLS[program], active, context), `the input of ${program}`)));
+  if (!shell || (scriptAt(program, args) >= 0 && !args.includes(HERE_STRING))) return null;
+  return strictest(inputTexts(context.pipe).map((text) => within(checkLine(text, shell, active, context), `the input of ${program}`)));
 }
 
 // An interpreter: the code among its words, or on its input, or a package's own program.
@@ -428,13 +419,21 @@ function checkStart({ line, words }, texts, program, active, context) {
     const all = texts.join('\n');
     return ACTION_VERB.test(all) ? checkHidden(all, program, active) : null;
   }
-  const denial = line === undefined ? checkCommand(words, active, { ...context, line: shown }) : checkLine(line, 'bash', active, context);
+  const denial = line === undefined ? checkCommand(words, active, { ...context, line: shown }) : checkText(line, active, context);
   return within(denial, `a command this script starts: "${shown.slice(0, 60)}"`);
 }
 
 function checkHidden(text, program, active) {
   const hidden = mentionedPrograms(text).find((mention) => active.has(mention.rule));
   return hidden ? deny(hidden.rule, `${hidden.program} may not be run through ${program}: run it directly`) : null;
+}
+
+// A command line for the system's own shell, given to a program as text. On Windows that is
+// cmd, for which a backslash is part of a path, so its paths are read that way too.
+function checkText(text, active, context) {
+  const denial = checkLine(text, 'bash', active, context);
+  if (denial || !text.includes('\\')) return denial;
+  return checkLine(text, 'cmd', new Set([...active].filter((rule) => /^G[789]$/.test(rule))), context);
 }
 
 // Every command of a command line written in `dialect`.
