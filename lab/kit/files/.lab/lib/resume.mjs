@@ -8,7 +8,10 @@ import { dirname } from 'node:path';
 
 import { briefPath } from './brief.mjs';
 import { notesPath, readNotes } from './flow.mjs';
-import { currentBranch, resolveCommit, tryGit } from './git.mjs';
+import { changedFiles, currentBranch, resolveCommit, tryGit } from './git.mjs';
+import { LAB_CHECKS, refusal } from './github.mjs';
+import { mergeRule } from './merge-rule.mjs';
+import { whyUnreliable } from './meter.mjs';
 import { readRecord } from './receipt.mjs';
 import { leftMainAt, nextTaskLine } from './start.mjs';
 import { loadSchema, readState, writeState } from './state.mjs';
@@ -56,12 +59,40 @@ export function splitBody(body) {
   return { brief: `${text.slice(0, spend).trim()}\n`, notes: noteLines.length > 0 ? `${noteLines.join('\n')}\n` : '' };
 }
 
+// The run that speaks for each workflow at a commit: its newest, but not one that was skipped
+// while another ran. The runs of a draft are skipped, and an edited PR body starts the gate
+// again, which cancels its run before.
+function standingRuns(runs) {
+  const standing = new Map();
+  for (const run of runs) {
+    const workflow = `${run.name} ${run.event}`;
+    const held = standing.get(workflow);
+    if (held === undefined || (held.conclusion === 'skipped' && run.conclusion !== 'skipped')) standing.set(workflow, run);
+  }
+  return [...standing.values()];
+}
+
 // What CI did for a commit: "pending", "green" or "red", with the failed runs' names.
+//   runs  the commit's workflow runs, newest first: [{name, event, status, conclusion}]
 export function ciStatus(runs) {
-  if (runs.length === 0) return { status: 'pending', failed: [] };
-  const failed = runs.filter((run) => run.status === 'completed' && FAILED.has(run.conclusion)).map((run) => run.name);
+  const standing = standingRuns(runs);
+  if (standing.length === 0) return { status: 'pending', failed: [] };
+  const failed = standing.filter((run) => run.status === 'completed' && FAILED.has(run.conclusion)).map((run) => run.name);
   if (failed.length > 0) return { status: 'red', failed };
-  return { status: runs.every((run) => run.status === 'completed') ? 'green' : 'pending', failed: [] };
+  return { status: standing.every((run) => run.status === 'completed') ? 'green' : 'pending', failed: [] };
+}
+
+// Merges a change whose checks are green, for a PR that GitHub does not merge by itself: its
+// auto-merge was refused, or main requires no checks. The lab's own two must have passed at
+// this head; a skipped run, as a draft has, is not a pass. Returns null when the PR is
+// merged, else why not.
+export function finishMerge({ pr, runs, api }) {
+  const standing = standingRuns(runs);
+  const missing = LAB_CHECKS.filter((name) => !standing.some((run) => run.name === name && run.conclusion === 'success'));
+  if (missing.length > 0) return `${missing.join(' and ')} did not pass at this commit`;
+  const why = refusal(() => api.merge(pr.number, pr.headSha));
+  // GitHub's own auto-merge may have been quicker.
+  return why === null || api.getPrByNumber(pr.number)?.merged ? null : why;
 }
 
 // The latest handoff note of the change, or null.
@@ -98,7 +129,7 @@ function stateFromPr({ root, branch, pr, project }) {
     checks: receipt?.checks ?? [],
     acceptance: receipt?.acceptance ?? [],
     reviews: receipt?.reviews ?? [],
-    meter: { reliable: false, contextPeak: 0, transcripts: {} },
+    meter: { reliable: false, why: 'the spend before this session was read from the PR', contextPeak: 0, transcripts: {} },
     budget: { ceilingUsd: project.budgets[lane].ceilingUsd, prSpendUsd: receipt?.usage.pr ?? 0, raisesUsd: [] },
     canaries: {},
     outsideText: [],
@@ -123,13 +154,14 @@ function isPrOf(root, branch, state, pr) {
 
 // Resumes a change.
 //   number    the PR number Connor gave, or undefined for the current branch's PR
-//   api       {getPrByNumber(n), findPr(branch), lastPr(branch), mainRuns(sha)}; a PR is
-//             {number, url, headRef, headSha, body, merged, state}
+//   api       {getPrByNumber(n), findPr(branch), lastPr(branch), mainRuns(sha),
+//             markReady(n), merge(n, headSha)}; a PR is
+//             {number, url, headRef, headSha, body, draft, conflicts, merged, state}
 //   checkout  (branch) => void: fetches and switches to the PR's branch
 //   fetchMain () => void: updates origin/main from GitHub
 //   waiting   the title of a new task that waits for this change, or null
-// Returns {branch, lines, merged, phase?}: what to print, whether the PR is merged and, when
-// it changed, the new phase of the change on that branch.
+// Returns {branch, lines, merged, phase?, base?}: what to print, whether the PR is merged and,
+// when they changed, the new phase of the change on that branch and what it is compared with.
 export function resumeChange({ root, number, api, project, checkout, fetchMain = () => {}, waiting = null }) {
   let pr;
   if (number !== undefined) {
@@ -189,8 +221,28 @@ function resumePr({ root, branch, pr, api, project, fetchMain, waiting }) {
   if (resolveCommit(root, 'HEAD') !== pr.headSha) {
     return { lines: [...lines, 'This folder is not at the PR head. Run `git pull` on this branch, then `npm run lab -- resume` again.'] };
   }
-  const ci = ciStatus(api.mainRuns(pr.headSha));
-  if (ci.status === 'pending') return { lines: [...lines, 'CI is still running. Type `/lab-resume` again when it has finished.'] };
+  const again = 'Type `/lab-resume` again when its checks have finished.';
+  // The list of a branch's PRs does not say whether one conflicts with main.
+  const { conflicts, draft } = api.getPrByNumber(pr.number) ?? pr;
+  if (conflicts) {
+    fetchMain();
+    return {
+      lines: [
+        ...lines,
+        'The PR conflicts with main, so GitHub starts no checks for it.',
+        'Run `git merge origin/main`, keep what both sides meant, and commit. Then run `npm run lab -- check`.',
+      ],
+      phase: 'check',
+      base: resolveCommit(root, 'origin/main'),
+    };
+  }
+  if (draft) {
+    const notReady = refusal(() => api.markReady(pr.number));
+    return { lines: [...lines, notReady === null ? `The PR was still a draft. It is ready now, and its checks are starting. ${again}` : `NEEDS CONNOR: GitHub does not take the PR out of draft (${notReady}). He opens ${pr.url} and clicks "Ready for review".`] };
+  }
+  const runs = api.mainRuns(pr.headSha);
+  const ci = ciStatus(runs);
+  if (ci.status === 'pending') return { lines: [...lines, `CI is still running, so the PR is not merged yet. ${again}`] };
   if (ci.status === 'red') {
     const red = [...lines, `CI failed: ${ci.failed.join(', ')}.`, 'Read the failing run with `gh run view <id> --log-failed`, fix the cause, commit, then run `npm run lab -- check`.'];
     // Escalation (section 2): two red lab-checks heads in a row add one review seat.
@@ -205,7 +257,12 @@ function resumePr({ root, branch, pr, api, project, fetchMain, waiting }) {
     }
     return { lines: red, phase: 'check' };
   }
-  return { lines: [...lines, 'CI is green and the PR is open.', `SHIPPED ${pr.url}`, 'It merges by itself if auto-merge is on; otherwise it is ready for Connor to merge.'] };
+  const paths = changedFiles(root, state.base, 'HEAD').map((file) => file.path);
+  const rule = mergeRule({ approvals: state.approvals, project, lane: state.lane.effective, paths });
+  if (!rule.auto) return { lines: [...lines, 'CI is green. The PR is not merged: Connor has not been asked yet. Run `npm run lab -- next`.'], phase: 'receipt' };
+  const why = finishMerge({ pr, runs, api });
+  if (why === null) return { merged: true, lines: [`PR #${pr.number} on \`${branch}\` is merged.`, nextTaskLine(waiting), `SHIPPED ${pr.url}`], phase: 'shipped' };
+  return { lines: [...lines, `NEEDS CONNOR: CI is green, and GitHub does not merge the PR (${why}).`, `The PR: ${pr.url}`] };
 }
 
 // `lab status`: where the current change stands. No GitHub calls.
@@ -217,7 +274,7 @@ export function statusLines({ branch, state, notes, waiting = null }) {
   const ceiling = budget.ceilingUsd + budget.raisesUsd.reduce((a, b) => a + b, 0);
   const lines = [
     `Branch \`${branch}\`, lane ${lane.effective}, step ${state.phase}.`,
-    `Spend: PR $${budget.prSpendUsd.toFixed(2)} of a $${ceiling.toFixed(2)} ceiling${meter.reliable ? '' : ' (the meter is not reliable: compare with /usage)'}.`,
+    `Spend: PR $${budget.prSpendUsd.toFixed(2)} of a $${ceiling.toFixed(2)} ceiling${meter.reliable ? '' : ` (the meter is not reliable, compare with /usage: ${whyUnreliable(meter)})`}.`,
     `Checks recorded: ${state.checks.length}. Review seats: ${state.reviews.length}. Replies from Connor: ${state.approvals.length}.`,
   ];
   if (state.pendingCard) lines.push(`Waiting for Connor: ${state.pendingCard.replies.map((r) => `\`${r}\``).join(', ')}`);

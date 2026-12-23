@@ -26,7 +26,8 @@ const project = {
   },
   deploy: { mode: 'none' },
 };
-const run = (name, status, conclusion = null) => ({ name, status, conclusion });
+const run = (name, status, conclusion = null, event = 'pull_request') => ({ name, event, status, conclusion });
+const GREEN = [run('lab-gate', 'completed', 'success', 'pull_request_target'), run('lab-checks', 'completed', 'success')];
 
 // A change whose PR is ready: the state, the brief, the notes and a PR body with receipt.
 function shipped(t) {
@@ -68,21 +69,23 @@ function shipped(t) {
   repo.git('switch', '-q', 'lab/x');
   repo.git('branch', '-q', '-f', 'main', lagging);
   //   found  whether the branch has an open PR;  last  its newest PR, open or not
-  const resume = ({ runs = [run('lab-checks', 'completed', 'success')], prOverrides = {}, number, found = true, last = null, branchRuns, waiting, checkout } = {}) => {
+  //   merge  what GitHub answers to a merge;  ready  to taking the PR out of draft
+  const resume = ({ runs = GREEN, prOverrides = {}, number, found = true, last = null, branchRuns, waiting, checkout, merge = () => {}, ready = () => {} } = {}) => {
     const switched = [];
+    const asked = [];
     const result = resumeChange({
       root: repo.root,
       number,
       project,
       waiting,
       fetchMain: () => repo.git('update-ref', 'refs/remotes/origin/main', base),
-      api: { getPrByNumber: (n) => (n === 12 ? pr(prOverrides) : null), findPr: () => (found ? pr(prOverrides) : null), lastPr: () => last && pr(last), mainRuns: () => runs, ...(branchRuns ? { branchRuns } : {}) },
+      api: { getPrByNumber: (n) => (n === 12 ? pr(prOverrides) : null), findPr: () => (found ? pr(prOverrides) : null), lastPr: () => last && pr(last), mainRuns: () => runs, merge: (...args) => { asked.push(['merge', ...args]); merge(); }, markReady: (n) => { asked.push(['markReady', n]); ready(); }, ...(branchRuns ? { branchRuns } : {}) },
       checkout: checkout ?? ((branch) => {
         switched.push(branch);
         repo.git('switch', '-q', branch);
       }),
     });
-    return { ...result, switched, text: result.lines.join('\n') };
+    return { ...result, switched, asked, text: result.lines.join('\n') };
   };
   return { repo, head, state, body, briefText, resume };
 }
@@ -104,16 +107,71 @@ test('ciStatus: pending until every run is done, red on any failure', () => {
   assert.equal(ciStatus([run('lab-checks', 'completed', 'success'), run('lab-gate', 'completed', 'skipped')]).status, 'green');
   assert.deepEqual(ciStatus([run('lab-checks', 'completed', 'failure'), run('lab-gate', 'in_progress')]), { status: 'red', failed: ['lab-checks'] });
   assert.equal(ciStatus([run('lab-checks', 'completed', 'cancelled')]).status, 'red');
+  // The newest run of a workflow speaks for it. An edited PR body starts the gate again.
+  assert.equal(ciStatus([run('lab-gate', 'completed', 'success'), run('lab-gate', 'completed', 'cancelled')]).status, 'green');
+  assert.equal(ciStatus([run('lab-gate', 'completed', 'failure'), run('lab-gate', 'completed', 'success')]).status, 'red');
+  assert.equal(ciStatus([run('lab-gate', 'queued'), run('lab-gate', 'completed', 'failure')]).status, 'pending');
+  // One that was skipped says nothing while another ran, whichever GitHub lists first.
+  assert.equal(ciStatus([run('CI', 'completed', 'skipped'), run('CI', 'completed', 'failure')]).status, 'red');
+  // The same workflow for a push and for the PR: both count.
+  assert.equal(ciStatus([run('CI', 'completed', 'success', 'push'), run('CI', 'completed', 'failure')]).status, 'red');
 });
 
-test('green CI on an open PR is SHIPPED; a merged PR is SHIPPED and the change is done', (t) => {
-  const { resume } = shipped(t);
-  const green = resume();
-  assert.match(green.text, /^PR #12 on `lab\/x`, lane quick\.\nHandoff: \S+ \[handoff [0-9a-f]{40}\] done: total\. next: wait for CI\nCI is green and the PR is open\.\nSHIPPED https:\/\/github\.com\/o\/r\/pull\/12\n/);
-  assert.equal(green.phase, undefined);
+test('an open PR whose checks are green is merged, at the head that was checked', (t) => {
+  const { head, resume } = shipped(t);
+  const green = resume({ waiting: 'Add a map' });
+  assert.deepEqual(green.asked, [['merge', 12, head]]);
+  assert.match(green.text, /^PR #12 on `lab\/x` is merged\.\nA new task is waiting: "Add a map"\. .*\nSHIPPED https:\/\/github\.com\/o\/r\/pull\/12$/);
+  assert.deepEqual([green.phase, green.merged], ['shipped', true]);
+  // GitHub had merged it already: there is nothing left to ask for.
   const merged = resume({ prOverrides: { merged: true, state: 'closed' } });
   assert.match(merged.text, /SHIPPED https:\/\/github\.com\/o\/r\/pull\/12$/);
-  assert.equal(merged.phase, 'shipped');
+  assert.deepEqual([merged.phase, merged.asked], ['shipped', []]);
+});
+
+test('SHIPPED means merged: what keeps a green PR open is named', (t) => {
+  const { repo, state, resume } = shipped(t);
+  const refused = (text) => () => { throw Object.assign(new Error('Command failed'), { stderr: `gh: ${text} (HTTP 405)\n` }); };
+  const held = resume({ merge: refused('Required status check "CI result" is expected.') });
+  assert.match(held.text, /NEEDS CONNOR: CI is green, and GitHub does not merge the PR \(gh: Required status check "CI result" is expected\. \(HTTP 405\)\)\.\nThe PR: https:\/\/github\.com\/o\/r\/pull\/12$/);
+  assert.deepEqual([held.phase, held.merged], [undefined, false]);
+  // GitHub's own auto-merge was quicker than this one: it is merged all the same.
+  const race = {};
+  const quicker = resume({ prOverrides: race, merge: () => { race.merged = true; refused('Pull Request is not mergeable')(); } });
+  assert.match(quicker.text, /SHIPPED/);
+  // Without a pass of both lab checks at this head there is no merge. A skipped run, as a
+  // draft has, is not one.
+  for (const [runs, name] of [
+    [[run('CI', 'completed', 'success'), run('lab-checks', 'completed', 'success')], 'lab-gate'],
+    [[GREEN[0], run('lab-checks', 'completed', 'skipped')], 'lab-checks'],
+  ]) {
+    const missing = resume({ runs });
+    assert.deepEqual(missing.asked, []);
+    assert.match(missing.text, new RegExp(`GitHub does not merge the PR \\(${name} did not pass at this commit\\)`));
+  }
+  // A change he was never asked about, whose PR an earlier kit opened: he is asked now.
+  writeState(repo.root, 'lab/x', { ...state, lane: { ...state.lane, effective: 'standard' } });
+  const unasked = resume();
+  assert.deepEqual([unasked.asked, unasked.phase], [[], 'receipt']);
+  assert.match(unasked.text, /The PR is not merged: Connor has not been asked yet\. Run `npm run lab -- next`\.$/);
+  writeState(repo.root, 'lab/x', { ...state, lane: { ...state.lane, effective: 'standard' }, approvals: [{ kind: 'merge', value: 'merge', promptSha256: SHA256, at: ISO }] });
+  assert.match(resume().text, /SHIPPED/);
+});
+
+test('a PR that conflicts with main goes back to the checks, compared with today\'s main', (t) => {
+  const { state, resume } = shipped(t);
+  const stuck = resume({ prOverrides: { conflicts: true }, runs: [GREEN[0]] });
+  assert.match(stuck.text, /conflicts with main, so GitHub starts no checks for it\.\nRun `git merge origin\/main`, keep what both sides meant, and commit\. Then run `npm run lab -- check`\.$/);
+  assert.deepEqual([stuck.phase, stuck.base, stuck.asked], ['check', state.base, []]);
+});
+
+test('a PR that is still a draft is taken out of draft, and its checks start', (t) => {
+  const { resume } = shipped(t);
+  const draft = resume({ prOverrides: { draft: true }, runs: [] });
+  assert.deepEqual([draft.asked, draft.phase], [[['markReady', 12]], undefined]);
+  assert.match(draft.text, /It is ready now, and its checks are starting\. Type `\/lab-resume` again when its checks have finished\.$/);
+  const kept = resume({ prOverrides: { draft: true }, runs: [], ready: () => { throw new Error('HTTP 403'); } });
+  assert.match(kept.text, /NEEDS CONNOR: GitHub does not take the PR out of draft \(HTTP 403\)\. He opens https:\/\/github\.com\/o\/r\/pull\/12 and clicks "Ready for review"\.$/);
 });
 
 test('a PR that GitHub merged by itself is found, though its branch is gone', (t) => {
@@ -169,7 +227,7 @@ test('a merged PR marks a change as done only when it is that change\'s own', (t
 
 test('pending CI says to come back; red CI sends the change back to the checks', (t) => {
   const { resume } = shipped(t);
-  assert.match(resume({ runs: [run('lab-checks', 'queued')] }).text, /CI is still running\. Type `\/lab-resume` again when it has finished\.$/);
+  assert.match(resume({ runs: [run('lab-checks', 'queued')] }).text, /CI is still running, so the PR is not merged yet\. Type `\/lab-resume` again when its checks have finished\.$/);
   const red = resume({ runs: [run('lab-checks', 'completed', 'failure'), run('lab-gate', 'completed', 'success')] });
   assert.match(red.text, /CI failed: lab-checks\.\nRead the failing run/);
   assert.equal(red.phase, 'check');
@@ -255,9 +313,8 @@ test('a lost container loses nothing: the state, the brief and the notes come ba
   const notes = readNotes(repo.root, 'lab/x');
   rmSync(path.join(repo.root, '.lab', 'work'), { recursive: true, force: true });
   assert.equal(readState(repo.root, 'lab/x'), null);
-  const result = resume();
-  assert.match(result.text, /^PR #12 on `lab\/x`, lane quick \(state rebuilt from the PR\)\.\nHandoff: /);
-  assert.match(result.text, /SHIPPED/);
+  const result = resume({ runs: [run('lab-checks', 'queued')] });
+  assert.match(result.text, /^PR #12 on `lab\/x`, lane quick \(state rebuilt from the PR\)\.\nHandoff: .*\nCI is still running/);
   const rebuilt = readState(repo.root, 'lab/x');
   assert.deepEqual(validate(loadSchema('state'), rebuilt), []);
   assert.deepEqual(
@@ -299,7 +356,7 @@ test('status: the branch, the lane, the step, the spend and what is waiting', (t
   assert.equal(lines[1], 'Spend: PR $1.25 of a $8.00 ceiling.');
   assert.match(lines[3], /^Waiting for Connor: `go`, `stop`$/);
   assert.match(lines[4], /^Last handoff: \S+ \[handoff /);
-  assert.match(statusLines({ branch: 'lab/x', state: { ...state, meter: { ...state.meter, reliable: false } }, notes: '' })[1], /the meter is not reliable: compare with \/usage/);
+  assert.match(statusLines({ branch: 'lab/x', state: { ...state, meter: { ...state.meter, reliable: false, why: 'a response has no id' } }, notes: '' })[1], /the meter is not reliable, compare with \/usage: a response has no id\)\.$/);
   assert.deepEqual(statusLines({ branch: 'main', state: null, notes: '' }), ['No change is in progress on `main`.']);
   // A task that waits: `/lab` starts it, but not while another change is in progress here.
   const waiting = (now) => statusLines({ branch: 'lab/x', state: now, notes: '', waiting: 'Add a map' }).at(-1);

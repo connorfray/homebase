@@ -10,6 +10,9 @@ import { assertValid } from './schema.mjs';
 
 // Where the kit is released from.
 export const KIT_REPO = 'connorfray/homebase';
+// The lab's own two checks. A change merges by itself only behind both.
+export const LAB_CHECKS = ['lab-checks', 'lab-gate'];
+const IN_CLOUD = process.env.CLAUDE_CODE_REMOTE === 'true';
 
 function gh(args, { input } = {}) {
   return execFileSync('gh', ['api', ...args], {
@@ -20,10 +23,9 @@ function gh(args, { input } = {}) {
   });
 }
 
-// Runs one GitHub step that may be refused. Marking a PR ready and turning on auto-merge
-// go through GraphQL, which the cloud proxy rejects, and GitHub refuses auto-merge where
-// the repository or the PR does not allow it. The branch is pushed by then, so the caller
-// goes on and tells Connor the step that is left to him.
+// Runs one GitHub step that may be refused: GitHub refuses auto-merge where the repository
+// or the PR does not allow it, and a merge while something it needs is missing. The branch
+// is pushed by then, so the caller goes on and says what is left.
 // Returns null when the step worked, else the reason on one line.
 export function refusal(step) {
   try {
@@ -40,6 +42,15 @@ const getJson = (path) => JSON.parse(gh([path]));
 // Every page of a list endpoint, as one array.
 const getAll = (path) => JSON.parse(gh(['--paginate', '--slurp', path])).flat();
 
+// Opens the PR of a branch, or brings the one that is there up to date and takes it out of
+// draft. Returns {pr, notReady}: why it is still a draft, or null.
+export function openPr({ api, branch, title, body }) {
+  const pr = api.findPr(branch);
+  if (pr === null) return { pr: api.createPr({ title, body, head: branch, draft: false }), notReady: null };
+  api.updateBody(pr.number, body);
+  return { pr, notReady: pr.draft ? refusal(() => api.markReady(pr.number)) : null };
+}
+
 // A pull request, as the lab's scripts use it.
 const prOf = (pr) => ({
   number: pr.number,
@@ -51,6 +62,8 @@ const prOf = (pr) => ({
   merged: pr.merged === true || Boolean(pr.merged_at),
   state: pr.state ?? 'open',
   endedAt: pr.merged_at ?? pr.closed_at ?? null,
+  // Only the answer for a single PR says it, and only once GitHub has worked it out.
+  conflicts: pr.mergeable_state === 'dirty',
 });
 
 // The api object gate-run.mjs uses, for one repository ("owner/name").
@@ -105,22 +118,41 @@ export function githubApi(repo, { releaseSchema } = {}) {
         return null;
       }
     },
-    createDraft({ title, body, head }) {
-      const input = JSON.stringify({ title, body, head, base: 'main', draft: true });
+    // A PR that is ready is opened ready: its checks start once, and no second step can fail.
+    createPr({ title, body, head, draft }) {
+      const input = JSON.stringify({ title, body, head, base: 'main', draft });
       const pr = JSON.parse(gh(['--method', 'POST', `repos/${repo}/pulls`, '--input', '-'], { input }));
-      return { number: pr.number, url: pr.html_url, draft: true };
+      return { number: pr.number, url: pr.html_url, draft };
     },
     updateBody(number, body) {
       gh(['--method', 'PATCH', `repos/${repo}/pulls/${number}`, '--input', '-'], { input: JSON.stringify({ body }) });
     },
-    // Marking a PR ready and turning on auto-merge have no REST route: these two use the
-    // gh commands, which need the laptop (the cloud proxy rejects GraphQL). Either may
-    // throw: callers run them through refusal().
+    // Marking a draft ready and turning on auto-merge have no REST route at GitHub, so the gh
+    // commands do them with GraphQL. The proxy of a cloud session rejects GraphQL, and has a
+    // route of its own for each. Either may throw: callers run them through refusal().
     markReady(number) {
-      execFileSync('gh', ['pr', 'ready', String(number), '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
+      if (IN_CLOUD) gh(['--method', 'POST', `repos/${repo}/pulls/${number}/ccr/ready_for_review`]);
+      else execFileSync('gh', ['pr', 'ready', String(number), '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
     },
+    // Only where main requires the lab's checks. Without a required check GitHub has nothing
+    // to wait for, and `gh pr merge --auto` merges at once.
     enableAutoMerge(number) {
-      execFileSync('gh', ['pr', 'merge', String(number), '--auto', '--squash', '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
+      const required = this.requiredChecks();
+      const missing = LAB_CHECKS.filter((name) => !required.includes(name));
+      if (missing.length > 0) throw new Error(`main does not require ${missing.join(' and ')}`);
+      if (IN_CLOUD) gh(['--method', 'PUT', `repos/${repo}/pulls/${number}/ccr/auto_merge`, '-f', 'merge_method=squash']);
+      else execFileSync('gh', ['pr', 'merge', String(number), '--auto', '--squash', '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
+    },
+    // The checks main requires before a merge, by name.
+    requiredChecks() {
+      return getJson(`repos/${repo}/rules/branches/main`)
+        .filter((rule) => rule.type === 'required_status_checks')
+        .flatMap((rule) => rule.parameters.required_status_checks.map((check) => check.context));
+    },
+    // Merges a PR at the head that was checked. GitHub refuses when the head has moved, when a
+    // required check is missing, and when the PR conflicts with main.
+    merge(number, headSha) {
+      gh(['--method', 'PUT', `repos/${repo}/pulls/${number}/merge`, '-f', 'merge_method=squash', '-f', `sha=${headSha}`]);
     },
     // The sticky review record: the owner's comment that holds one is updated, or a new
     // comment is posted.
@@ -150,7 +182,7 @@ export function githubApi(repo, { releaseSchema } = {}) {
     // Actions API, which a fine-grained token can call (the Checks API it cannot).
     mainRuns(sha) {
       const page = getJson(`repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`);
-      return (page.workflow_runs ?? []).map((run) => ({ name: run.name ?? '', status: run.status, conclusion: run.conclusion }));
+      return (page.workflow_runs ?? []).map((run) => ({ name: run.name ?? '', event: run.event, status: run.status, conclusion: run.conclusion }));
     },
     // A branch's workflow runs, newest first: [{name, headSha, status, conclusion}].
     branchRuns(branch) {

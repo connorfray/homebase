@@ -802,7 +802,7 @@ function receipt() {
 }
 
 // lab pr: pushes the branch and opens the PR. --draft at the brief step; without it, the
-// PR gets its receipt, is marked ready and, where it qualifies, set to auto-merge.
+// PR gets its receipt and is set to merge by itself.
 function pr(args) {
   const { flags } = parseArgs(args);
   const change = currentChange();
@@ -917,6 +917,7 @@ function resume(args) {
   if (result.phase) {
     updateState(root, result.branch, (s) => {
       s.phase = result.phase;
+      if (result.base) s.base = result.base;
       // An escalation by red CI heads is recorded once; the seat count reads it.
       if (result.decision && !s.decisions.some((decision) => decision.class === result.decision.class)) s.decisions.push(result.decision);
     });

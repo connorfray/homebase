@@ -35,7 +35,7 @@ export const RULES = {
   'instruction-file': { level: 'warn', needs: 'upper', what: 'a nested CLAUDE.md or AGENTS.md edit' },
 };
 
-const TEST_FILE = /(\.(test|spec)\.[cm]?[jt]sx?$)|((^|\/)(__tests__|e2e|tests?)\/)/i;
+export const TEST_FILE = /(\.(test|spec)\.[cm]?[jt]sx?$)|((^|\/)(__tests__|e2e|tests?)\/)/i;
 const CODE_FILE = /\.[cm]?[jt]sx?$/i;
 const MARKDOWN = /\.mdx?$/i;
 const callOf = (names) => new RegExp(String.raw`(^|[^\w.])(${names})(\.(each|concurrent|sequential|skip|only|fixme|todo|fails|runIf|skipIf)\b[^(]*)?\s*\(`);

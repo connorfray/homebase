@@ -86,7 +86,7 @@ test('guest pr: an outside PR with no receipt, marked ready, pointing to /lab-re
   const calls = [];
   const api = {
     findPr: () => null,
-    createDraft: ({ title, body, head }) => { calls.push(['createDraft', title, body, head]); return { number: 21, url: 'https://github.com/o/r/pull/21' }; },
+    createPr: ({ title, body, head, draft }) => { calls.push([draft ? 'createDraft' : 'createReady', title, body, head]); return { number: 21, url: 'https://github.com/o/r/pull/21', draft }; },
     updateBody: () => assert.fail('no PR yet'),
     markReady: (n) => calls.push(['markReady', n]),
     enableAutoMerge: () => assert.fail('a guest PR is never auto-merged'),
@@ -95,7 +95,7 @@ test('guest pr: an outside PR with no receipt, marked ready, pointing to /lab-re
   assert.throws(ship, /the guest left uncommitted changes/);
   repo.commit('guest work');
   const result = ship();
-  assert.deepEqual(calls.map((c) => c[0]), ['push', 'createDraft', 'markReady']);
+  assert.deepEqual(calls.map((c) => c[0]), ['push', 'createReady']);
   const [, title, body, head] = calls[1];
   assert.deepEqual([title, head], ['add a dark mode switch (guest: astra)', branch]);
   assert.match(body, /^Built by a guest model \(astra\), outside Claude Code\./);
@@ -106,7 +106,7 @@ test('guest pr: an outside PR with no receipt, marked ready, pointing to /lab-re
   assert.throws(() => guestPr({ root: repo.root, branch: 'lab/x', state: null, briefText: null, api, push: () => {} }), /this is not a guest branch/);
   // `gh pr ready` refused: the PR stays a draft and the script says what is left.
   const refuse = () => { throw Object.assign(new Error('Command failed: gh pr ready'), { stderr: 'GraphQL: blocked by the proxy\n' }); };
-  const draft = guestPr({ root: repo.root, branch, state: readState(repo.root, branch), briefText: null, api: { ...api, findPr: () => ({ number: 21, url: 'https://github.com/o/r/pull/21' }), updateBody: () => {}, markReady: refuse }, push: () => {} });
+  const draft = guestPr({ root: repo.root, branch, state: readState(repo.root, branch), briefText: null, api: { ...api, findPr: () => ({ number: 21, url: 'https://github.com/o/r/pull/21', draft: true }), updateBody: () => {}, markReady: refuse }, push: () => {} });
   assert.deepEqual([draft.ok, draft.lines], [true, [
     'Guest PR pushed, still a draft: https://github.com/o/r/pull/21',
     'The script could not mark it ready (GraphQL: blocked by the proxy).',

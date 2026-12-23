@@ -1,7 +1,10 @@
 // `lab.mjs setup` (PROTOCOL.md section 0, "Scripted setup"): sets a repository's merge
-// options, Dependabot and ruleset through `gh api`. Connor runs it in PowerShell with
-// every session closed: it needs his full `gh` login, with Administration rights, which
-// no session should hold. Running it again changes nothing that is already right.
+// options, Dependabot and ruleset through `gh api`. It needs a `gh` login with Administration
+// rights. Running it again changes nothing that is already right.
+//
+// The checks it requires come from .lab/project.json on GitHub's main, which only a merged PR
+// changes, and it never drops one that is required already. So with `--repo` it may run in a
+// session: the most it can do is bring the protection up to what the project says.
 
 import { execFileSync } from 'node:child_process';
 
@@ -22,7 +25,7 @@ export const MERGE_OPTIONS = {
 // The ruleset of Stage 5a: on the default branch and on `main` by name, no bypass, no
 // deletion, no force push, changes only by PR (0 approvals, since an author cannot
 // approve their own), and the required checks, without "branch must be up to date".
-//   checks  ["lab-checks"], or ["lab-checks", "lab-gate"] once the repo enforces
+//   checks  ["lab-checks"], with "lab-gate" once the repo enforces, and the project's own
 export function rulesetBody(checks) {
   return {
     name: RULESET_NAME,
@@ -55,12 +58,16 @@ export function rulesetBody(checks) {
   };
 }
 
+// The checks a ruleset requires, by name.
+const requiredBy = (ruleset) => (ruleset.rules ?? []).flatMap((rule) => (rule.type === 'required_status_checks' ? rule.parameters.required_status_checks.map((check) => check.context) : []));
+
 // Applies the settings. Returns the lines to print.
-//   api     {patchRepo(body), enableAlerts(), enableSecurityFixes(), listRulesets(),
-//            createRuleset(body), updateRuleset(id, body)}
-//   enforce true to require lab-gate as well as lab-checks
+//   api     {projectSettings(), patchRepo(body), enableAlerts(), enableSecurityFixes(),
+//            listRulesets(), getRuleset(id), createRuleset(body), updateRuleset(id, body)}
+//   enforce true to require lab-gate also where main's settings do not say so yet
 export function setupRepo({ api, enforce = false }) {
   const lines = [];
+  const settings = api.projectSettings();
   api.patchRepo(MERGE_OPTIONS);
   lines.push('Merge options: squash only, auto-merge allowed, head branches deleted after merge.');
   for (const [label, call] of [['Dependabot alerts', () => api.enableAlerts()], ['Dependabot security updates', () => api.enableSecurityFixes()]]) {
@@ -71,9 +78,10 @@ export function setupRepo({ api, enforce = false }) {
       lines.push(`${label}: could not be turned on (${error.message.split('\n')[0]}). Turn it on under Settings, Advanced Security.`);
     }
   }
-  const checks = enforce ? ['lab-checks', 'lab-gate'] : ['lab-checks'];
-  const body = rulesetBody(checks);
   const existing = api.listRulesets().find((ruleset) => ruleset.name === RULESET_NAME);
+  const required = existing ? requiredBy(api.getRuleset(existing.id)) : [];
+  const checks = [...new Set(['lab-checks', ...(enforce || settings?.gateMode === 'enforce' ? ['lab-gate'] : []), ...(settings?.requiredChecks ?? []), ...required])];
+  const body = rulesetBody(checks);
   if (existing) api.updateRuleset(existing.id, body);
   else api.createRuleset(body);
   lines.push(`Ruleset ${RULESET_NAME}: ${existing ? 'updated' : 'created'}, requiring ${checks.join(' and ')}.`);
@@ -86,10 +94,21 @@ export function setupApi(repo) {
   const gh = (args, input) => execFileSync('gh', ['api', ...args], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] });
   const send = (method, path, body) => gh(['--method', method, path, '--input', '-'], JSON.stringify(body));
   return {
+    // .lab/project.json on main, or null before the kit is in. Any other failure is an error:
+    // the protection must not come out weaker because GitHub could not be asked.
+    projectSettings() {
+      try {
+        return JSON.parse(gh(['-H', 'Accept: application/vnd.github.raw', `repos/${repo}/contents/.lab/project.json?ref=main`]));
+      } catch (error) {
+        if (/HTTP 404/.test(String(error.stderr))) return null;
+        throw error;
+      }
+    },
     patchRepo: (body) => send('PATCH', `repos/${repo}`, body),
     enableAlerts: () => gh(['--method', 'PUT', `repos/${repo}/vulnerability-alerts`]),
     enableSecurityFixes: () => gh(['--method', 'PUT', `repos/${repo}/automated-security-fixes`]),
     listRulesets: () => JSON.parse(gh([`repos/${repo}/rulesets`])),
+    getRuleset: (id) => JSON.parse(gh([`repos/${repo}/rulesets/${id}`])),
     createRuleset: (body) => send('POST', `repos/${repo}/rulesets`, body),
     updateRuleset: (id, body) => send('PUT', `repos/${repo}/rulesets/${id}`, body),
   };

@@ -44,39 +44,37 @@ function withOutsideCommit(t) {
   return { repo, sha, project, lab, branch, report, state: () => readState(repo.root, branch) };
 }
 
-test('a kit PR carries a kit receipt, is marked ready and is never set to auto-merge', () => {
+test('a kit PR carries a kit receipt, is opened ready and merges by itself where main requires the gate', () => {
   const lock = { kitVersion: '0.1.0', kitCommit: 'a'.repeat(40), installedAt: '2026-12-19T17:31:36Z', files: { '.lab/lanes.json': SHA256 } };
   const calls = [];
   const api = {
     findPr: () => null,
-    createDraft: ({ title, body, head }) => { calls.push(['createDraft', title, body, head]); return { number: 4, url: 'https://github.com/o/r/pull/4' }; },
+    createPr: ({ title, body, head, draft }) => { calls.push([draft ? 'createDraft' : 'createReady', title, body, head]); return { number: 4, url: 'https://github.com/o/r/pull/4', draft }; },
     updateBody: (...args) => calls.push(['updateBody', ...args]),
     markReady: (n) => calls.push(['markReady', n]),
-    enableAutoMerge: () => assert.fail('a kit PR waits for Connor'),
+    enableAutoMerge: (n) => calls.push(['enableAutoMerge', n]),
   };
   const result = shipKitPr({ branch: 'lab/install-kit-0.1.0', lock, kind: 'kit-install', api, push: (b) => calls.push(['push', b]) });
-  assert.deepEqual(calls.map((c) => c[0]), ['push', 'createDraft', 'markReady']);
+  assert.deepEqual(calls.map((c) => c[0]), ['push', 'createReady', 'enableAutoMerge']);
   const [, title, body, head] = calls[1];
   assert.deepEqual([title, head], ['Install lab kit 0.1.0', 'lab/install-kit-0.1.0']);
   assert.deepEqual(readRecord('receipt', body, loadSchema('receipt')), {
     status: 'ok',
     value: { kind: 'kit-install', kitVersion: '0.1.0', kitCommit: lock.kitCommit, files: lock.files },
   });
-  assert.match(result.lines.join('\n'), /Kit PR ready: .*\nIt waits for Connor: merge it when `lab-checks` is green\./);
+  assert.deepEqual([result.ok, result.lines], [true, ['Kit PR ready: https://github.com/o/r/pull/4', 'GitHub merges it by itself once its checks are green.']]);
   const update = [];
-  shipKitPr({ branch: 'lab/kit-0.2.0', lock, kind: 'kit-update', api: { ...api, findPr: () => ({ number: 9, url: 'u' }), updateBody: (n, b) => update.push([n, b]) }, push: () => {} });
+  shipKitPr({ branch: 'lab/kit-0.2.0', lock, kind: 'kit-update', api: { ...api, findPr: () => ({ number: 9, url: 'u', draft: false }), updateBody: (n, b) => update.push([n, b]) }, push: () => {} });
   assert.equal(update[0][0], 9);
   assert.match(update[0][1], /^Update to lab kit 0\.1\.0/);
   assert.throws(() => shipKitPr({ branch: 'x', lock: null, kind: 'kit-install', api, push: () => {} }), /no \.lab\/lock\.json/);
-  // In a cloud session the proxy refuses `gh pr ready`: the PR stays a draft, and the
-  // script says so instead of crashing.
-  const refuse = () => { throw Object.assign(new Error('Command failed: gh pr ready'), { stderr: 'GraphQL: blocked by the proxy\n' }); };
-  const cloud = shipKitPr({ branch: 'lab/install-kit-0.1.0', lock, kind: 'kit-install', api: { ...api, markReady: refuse }, push: () => {} });
-  assert.deepEqual([cloud.ok, cloud.lines], [true, [
-    'Kit PR pushed, still a draft: https://github.com/o/r/pull/4',
-    'The script could not mark it ready (GraphQL: blocked by the proxy).',
-    'Connor does it by hand: open the PR, click "Ready for review", and merge it when `lab-checks` is green.',
-  ]]);
+  // A first install, or a project on trial: main does not require the gate, so somebody merges it.
+  const trial = shipKitPr({ branch: 'lab/install-kit-0.1.0', lock, kind: 'kit-install', api: { ...api, enableAutoMerge: () => { throw new Error('main does not require lab-gate'); } }, push: () => {} });
+  assert.deepEqual([trial.ok, trial.lines.at(-1)], [true, 'GitHub does not merge it by itself (main does not require lab-gate). Merge it once `lab-checks` is green.']);
+  // A draft of an earlier kit that GitHub keeps a draft: no check runs on it, so this has failed.
+  const refuse = () => { throw Object.assign(new Error('Command failed: gh pr ready'), { stderr: 'HTTP 403\n' }); };
+  const kept = shipKitPr({ branch: 'lab/kit-0.2.0', lock, kind: 'kit-update', api: { ...api, findPr: () => ({ number: 9, url: 'u', draft: true }), markReady: refuse }, push: () => {} });
+  assert.deepEqual([kept.ok, kept.lines], [false, ['Kit PR pushed, still a draft: u', 'GitHub did not take it out of draft (HTTP 403): run this again.']]);
 });
 
 test('a PR that changes the lab\'s own files, or the `lab` script, is not reviewed from its branch', (t) => {

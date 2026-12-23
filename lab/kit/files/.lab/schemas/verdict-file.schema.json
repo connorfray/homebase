@@ -133,6 +133,10 @@
         "lines": {
           "type": "integer",
           "minimum": 0
+        },
+        "testLines": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [

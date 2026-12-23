@@ -7,11 +7,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { reviewPath, seatsWithoutReview } from './capture.mjs';
+import { TEST_FILE } from './diffguard.mjs';
 import { loadFindings } from './findings.mjs';
 import { changedFiles, diffText, git, listFiles, mergeBase, showFile, status, treeOf } from './git.mjs';
 import { parseNumstat } from './lanes.mjs';
 import { readBrief, sealBrief } from './review.mjs';
-import { branchDir, listBriefs } from './state.mjs';
+import { branchDir, listBriefs, updateState } from './state.mjs';
 import { loadTemplate, render } from './templates.mjs';
 
 export const SEATS = { docs: 0, quick: 0, standard: 1, critical: 2 };
@@ -78,27 +79,43 @@ export function roundFor(root, branch, headTree) {
   return { round: last + 1, exists: false };
 }
 
-// What Connor reads when the review rounds are used up and more than a small fix came after.
-export const noRoundLeft = () => [
-  `NEEDS CONNOR: ${MAX_ROUNDS} review rounds found something, and more than ${MAX_DELTA_LINES} lines changed after the last one.`,
-  'There is no further round: a change that needs a third is better made smaller.',
-  `Recommendation: take back what the last fixes did not need. With at most ${MAX_DELTA_LINES} changed lines since the last review, \`npm run lab -- next\` goes on to the PR.`,
-  'Otherwise he decides which part goes into a change of its own.',
-];
+// The rounds a change may have: two, and one more for each `one more review` Connor typed.
+const roundsOf = (state) => MAX_ROUNDS + state.approvals.filter((approval) => approval.kind === 'one more review').length;
 
 // Whether another review may run. A round counts only when it found something, so a push
 // after a clean review (a CI fix, say) always gets fresh seats.
-export const hasRoundLeft = (state) => new Set(state.reviews.filter((r) => r.verdict === 'FINDINGS').map((r) => r.round)).size < MAX_ROUNDS;
+export const hasRoundLeft = (state) => new Set(state.reviews.filter((r) => r.verdict === 'FINDINGS').map((r) => r.round)).size < roundsOf(state);
 
-// What changed since the last review, {files, lines}, when it is little enough to go into the
-// receipt without another one, else undefined.
+// Asks Connor once the rounds are used up and more than a small fix came after the last.
+// Returns the lines of the card.
+export function noRoundLeft({ root, branch, state }) {
+  updateState(root, branch, (s) => {
+    s.pendingCard = { id: 'review-rounds', replies: ['one more review', 'stop'] };
+  });
+  return [
+    `NEEDS CONNOR: ${roundsOf(state)} review rounds found something, and more than ${MAX_DELTA_LINES} lines changed after the last one.`,
+    'Lines added to tests are not counted, so this is the change itself.',
+    'Tell him in a few sentences what the reviewers found and what changed since.',
+    'Recommendation: `one more review`. Fresh reviewers read the whole change once more, at about the cost of the last round.',
+    `He can also say which part goes into a change of its own. Take that part out: with at most ${MAX_DELTA_LINES} lines left, \`npm run lab -- next\` goes on to the PR.`,
+    'Reply with one of these, as your whole message: `one more review`, `stop`',
+  ];
+}
+
+// What changed since the last review, {files, lines, testLines?}, when it is little enough to
+// go into the receipt without another one, else undefined. Lines added to tests do not count
+// (`testLines` names them): a fix that brings its test should not cost a review round. A line
+// taken out of a test counts like any other.
 export function unreviewedDelta({ root, state, tree, required }) {
   const done = state.reviews.filter((review) => review.verdict !== 'INCOMPLETE');
   const last = done.at(-1)?.reviewedTree;
   if (last === undefined || done.length < required) return undefined;
   const delta = parseNumstat(git(['diff', '--numstat', '-z', '--no-renames', last, tree], { cwd: root }));
-  const lines = delta.reduce((sum, file) => sum + file.added + file.deleted, 0);
-  return lines <= MAX_DELTA_LINES ? { files: delta.map((file) => file.path), lines } : undefined;
+  const sum = (list, count) => list.reduce((total, file) => total + count(file), 0);
+  const testLines = sum(delta.filter((file) => TEST_FILE.test(file.path)), (file) => file.added);
+  const lines = sum(delta, (file) => file.added + file.deleted) - testLines;
+  if (lines > MAX_DELTA_LINES) return undefined;
+  return { files: delta.map((file) => file.path), lines, ...(testLines > 0 ? { testLines } : {}) };
 }
 
 // Writes the diff and the briefs for the current head. Returns {ok, round, seats, lines}
@@ -114,7 +131,7 @@ export function writeReviewBriefs({ root, branch, state }) {
   }
   const headTree = treeOf(root, 'HEAD');
   const { round, exists } = roundFor(root, branch, headTree);
-  if (!exists && !hasRoundLeft(state)) return { ok: false, needsConnor: true, lines: noRoundLeft() };
+  if (!exists && !hasRoundLeft(state)) return { ok: false, needsConnor: true, lines: noRoundLeft({ root, branch, state }) };
   const dir = branchDir(root, branch);
   mkdirSync(dir, { recursive: true });
   if (!exists) {

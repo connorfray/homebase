@@ -16,6 +16,7 @@ import { fakeResolver, makeRepo } from './helpers.mjs';
 
 const rules = JSON.parse(readFileSync(new URL('../files/.lab/rules.json', import.meta.url), 'utf8'));
 const SHA256 = 'b'.repeat(64);
+const ISO = '2026-12-19T17:31:36Z';
 const project = {
   commands: {}, extraRiskGlobs: [], oneWayDoorGlobs: [], trustBoundaryGlobs: [], contractGlobs: [], ignoreForSize: [],
   regressionDir: 'test/regression', githubPlan: 'pro', gateMode: 'enforce', reviews: 'on',
@@ -213,17 +214,35 @@ test('round 2 reviews the new head and re-checks fixed findings; a round counts 
   edit('export const total = (qty = 1) => 4 * qty;\n', 'Fix what the last round found');
   assert.match(lab('next').out, /^Step 8, receipt \(lane standard\)\./);
   assert.equal(state().phase, 'receipt');
+  // The tests a fix brings do not count, however long they are.
+  repo.write('src/cart.test.ts', "test('quantity', () => {});\n".repeat(70));
+  repo.commit('Tests for the fix');
+  updateState(repo.root, 'lab/x', (s) => { s.checks = [passed(repo)]; });
+  assert.match(lab('next').out, /^Step 8, receipt \(lane standard\)\./);
   // More than a small fix is for Connor, who reads what can be done.
   edit('export const x = 1;\n'.repeat(60), 'A lot more');
   const card = lab('next');
-  assert.match(card.out, /^NEEDS CONNOR: 2 review rounds found something, and more than 40 lines changed after the last one\.\n.*\nRecommendation: take back what the last fixes did not need\./);
-  assert.equal(state().phase, 'review');
+  assert.match(card.out, /^NEEDS CONNOR: 2 review rounds found something, and more than 40 lines changed after the last one\.\nLines added to tests are not counted, /);
+  assert.match(card.out, /\nReply with one of these, as your whole message: `one more review`, `stop`\n$/);
+  assert.deepEqual([state().phase, state().pendingCard], ['review', { id: 'review-rounds', replies: ['one more review', 'stop'] }]);
   const third = lab('review-brief');
   assert.deepEqual([third.code, third.out], [0, card.out]);
   assert.equal(listBriefs(repo.root, 'lab/x').some((b) => b.round === 4), false);
   // Taken back, the change goes on.
   edit('export const total = (qty = 1) => 4 * qty;\n', 'Take back the rest');
   assert.match(lab('next').out, /^Step 8, receipt/);
+  // Or he types `one more review`: that is one round, not a way around the limit.
+  edit('export const y = 1;\n'.repeat(60), 'Something else');
+  updateState(repo.root, 'lab/x', (s) => {
+    s.approvals.push({ kind: 'one more review', value: 'one more review', promptSha256: SHA256, at: ISO });
+    delete s.pendingCard;
+  });
+  assert.match(lab('next').out, /^Step 6, review \(lane standard\): 0 of 1 seats have reviewed this tree\./);
+  assert.match(lab('review-brief').out, /^Step 6, review: round 4, 1 seat\./);
+  report(4, 1, [P1]);
+  settle(4);
+  edit('export const z = 1;\n'.repeat(60), 'And again');
+  assert.match(lab('next').out, /^NEEDS CONNOR: 3 review rounds found something/);
 });
 
 test('a commit after the review goes back to the checks, and to the seats when it is not small', (t) => {

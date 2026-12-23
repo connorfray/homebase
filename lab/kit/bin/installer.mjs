@@ -424,7 +424,9 @@ export function guardCanary(project, env = process.env) {
 //        the installer runs `npm install`, `lab baseline` and doctor itself. Without it
 //        those steps are printed for Connor to run.
 //   commands  what Connor settled at the prompt (see askCommands), for a first install
-export function runInstall({ project, homebase, mode, env = process.env, kit = KIT, fresh = false, run = null, commands }) {
+//   throwaway  true for a clone that is deleted afterwards (`rollout`): npm brings only its
+//        lockfile up to date, and doctor, which looks at the laptop, does not run
+export function runInstall({ project, homebase, mode, env = process.env, kit = KIT, fresh = false, run = null, commands, throwaway = false }) {
   const git = gitWith(env);
   const problems = installProblems({ project, homebase, mode, env, kit, fresh });
   if (problems.length > 0) return { ok: false, lines: ['The installer cannot run:', ...problems.map((p) => `- ${p}`)] };
@@ -440,7 +442,7 @@ export function runInstall({ project, homebase, mode, env = process.env, kit = K
   });
   try {
     if (mode === 'uninstall') return takeOut({ project, kit, git, branch });
-    return putIn({ project, homebase, mode, env, kit, fresh, run, commands, git, branch, stopped });
+    return putIn({ project, homebase, mode, env, kit, fresh, run, commands, throwaway, git, branch, stopped });
   } catch (error) {
     // A file that another program holds open, a full disk, a hook of the project's own.
     return stopped('The installer stopped:', ...String(error.message).trim().split('\n').slice(0, 8));
@@ -477,7 +479,7 @@ function takeOut({ project, kit, git, branch }) {
 }
 
 // The part of runInstall that writes the kit.
-function putIn({ project, homebase, mode, env, kit, fresh, run, commands, git, branch, stopped }) {
+function putIn({ project, homebase, mode, env, kit, fresh, run, commands, throwaway, git, branch, stopped }) {
   const version = kitVersion(kit);
   // The project's own edits to kit files are about to be overwritten: keep them as a patch.
   const lockPath = join(project, '.lab', 'lock.json');
@@ -491,9 +493,10 @@ function putIn({ project, homebase, mode, env, kit, fresh, run, commands, git, b
   // packages, the lint baseline and a doctor run.
   const steps = [];
   if (run !== null && existsSync(join(project, 'package.json'))) {
-    const npm = run('npm install', project);
-    if (npm.status !== 0) return stopped(`\`npm install\` failed (exit ${npm.status}):`, ...String(npm.stderr ?? '').trim().split('\n').slice(-3));
-    steps.push('`npm install` ran, and the lockfile is in the commit.');
+    const install = `npm install${throwaway ? ' --package-lock-only --ignore-scripts' : ''}`;
+    const npm = run(install, project);
+    if (npm.status !== 0) return stopped(`\`${install}\` failed (exit ${npm.status}):`, ...String(npm.stderr ?? '').trim().split('\n').slice(-3));
+    steps.push(`\`${install}\` ran, and the lockfile is in the commit.`);
     const mapped = existsSync(join(project, '.lab', 'project.json')) ? readJson(join(project, '.lab', 'project.json')).commands ?? {} : {};
     // The lint baseline records the project's problems on the day the kit came in. An
     // update leaves it alone: it is not a kit file, so lab-gate fails a kit PR that
@@ -502,9 +505,9 @@ function putIn({ project, homebase, mode, env, kit, fresh, run, commands, git, b
       const baseline = run('node .lab/bin/lab.mjs baseline', project);
       steps.push(baseline.status === 0 ? String(baseline.stdout ?? '').trim().split('\n').pop() : `\`lab baseline\` failed (exit ${baseline.status}): run \`npm run lab -- baseline\` and add it to the PR.`);
     }
-    const doctor = run('node .lab/bin/lab.mjs doctor', project);
+    const doctor = throwaway ? null : run('node .lab/bin/lab.mjs doctor', project);
     // What is not ok, each with its fix, and the last line.
-    const report = String(doctor.stdout ?? '').trim().split('\n');
+    const report = String(doctor?.stdout ?? '').trim().split('\n');
     steps.push(...report.filter((line, i) => /^(FAIL|Doctor:)/.test(line) || line.includes('Fix:') || report[i + 1]?.includes('Fix:')));
   }
   git(project, 'add', '--all');

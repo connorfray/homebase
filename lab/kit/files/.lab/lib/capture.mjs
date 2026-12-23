@@ -159,7 +159,8 @@ export function closeTranscript(root, path) {
 
 // Prices the new part of a transcript and adds it to the change's meter and PR spend.
 // Returns the dollars added, or null when there is no change in progress. A transcript
-// that cannot be read marks the meter unreliable: unknown, never zero.
+// that cannot be read marks the meter unreliable: unknown, never zero. It is read from the
+// same place next time, so one that was only not there yet leaves no doubt behind.
 // A finished change is not charged for what the session does next.
 export function meterTranscript(root, branch, transcriptPath, sessionId, prices) {
   let added = null;
@@ -175,18 +176,26 @@ export function meterTranscript(root, branch, transcriptPath, sessionId, prices)
       result = meterChunk(buffer, prices, from === 0 ? {} : { offset: from, lastMessageId: prior?.lastMessageId });
       // A full read without one whole line cannot be priced: step over it, and say so.
       if (result.offset === from && buffer.length === MAX_READ_BYTES) {
-        result = { ...result, offset: from + buffer.length, reliable: false };
+        result = { ...result, offset: from + buffer.length, reliable: false, why: 'a transcript line is too long to read' };
       }
-    } catch {
+    } catch (error) {
+      meter.unread = { ...meter.unread, [transcriptPath]: `a transcript could not be read (${error.code ?? 'not JSON lines'})` };
       meter.reliable = false;
       return;
     }
-    const first = meter.tokens === undefined;
+    // Nothing was read before the first reading, so what was said of the meter then is over.
+    // An unreliable reading since makes the total unreliable, and it stays so.
+    if (meter.tokens === undefined) delete meter.why;
+    else if (!meter.reliable && meter.unread === undefined) meter.why ??= 'the reason was not recorded';
+    if (!result.reliable) meter.why ??= result.why;
+    if (meter.unread !== undefined) {
+      delete meter.unread[transcriptPath];
+      if (Object.keys(meter.unread).length === 0) delete meter.unread;
+    }
     meter.tokens ??= Object.fromEntries(TOKEN_TYPES.map((type) => [type, 0]));
     for (const type of TOKEN_TYPES) meter.tokens[type] = (meter.tokens[type] ?? 0) + result.tokens[type];
     meter.costUsdEst = (meter.costUsdEst ?? 0) + result.costUsd;
-    // One unreliable reading makes the total unreliable; it never becomes reliable again.
-    meter.reliable = (first ? true : meter.reliable) && result.reliable;
+    meter.reliable = meter.why === undefined && meter.unread === undefined;
     meter.contextPeak = Math.max(meter.contextPeak, result.contextPeak);
     const entry = { sessionId, offset: result.offset, costUsd: (prior?.costUsd ?? 0) + result.costUsd };
     if (result.lastMessageId !== undefined) entry.lastMessageId = result.lastMessageId;

@@ -49,7 +49,7 @@ export function placeNewTask({ root, branch, state, task, api }) {
     }
     const [stand, todo] = {
       pending: ['its checks are still running', 'Once it is merged, he types `/lab`.'],
-      green: ['its checks are green', 'It merges by itself if auto-merge is on, else he merges it on GitHub. Then he types `/lab`.'],
+      green: ['its checks are green', 'He types `/lab-resume`, which merges it if GitHub has not yet. Then he types `/lab`.'],
       red: [`these checks failed: ${ci?.failed.join(', ')}`, 'He types `/lab-resume` to have it fixed. Once it is merged, he types `/lab`.'],
     }[ci?.status ?? 'pending'];
     return card('the last change is not merged yet, so the new task has not started.', [

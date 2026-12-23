@@ -47,6 +47,8 @@ test('the grammar is the reply list of PROTOCOL.md section 4', () => {
     'main red ok <reason>',
     'review unavailable, accept <reason>',
     'lesson yes <n,...>',
+    'merge',
+    'one more review',
     'stop',
     'lane <x>',
   ]);
@@ -79,6 +81,8 @@ test('parseReply reads each reply and its fields', () => {
   assert.deepEqual(fields('main red ok fixing it in this PR'), { kind: 'main red ok', reason: 'fixing it in this PR' });
   assert.deepEqual(fields('review unavailable, accept plan limit hit'), { kind: 'review unavailable', reason: 'plan limit hit' });
   assert.deepEqual(fields('lesson yes 1,3'), { kind: 'lesson yes', numbers: '1,3' });
+  assert.deepEqual(fields('merge'), { kind: 'merge' });
+  assert.deepEqual(fields('one more review'), { kind: 'one more review' });
   assert.deepEqual(fields('stop'), { kind: 'stop' });
   assert.deepEqual(fields('lane critical'), { kind: 'lane', lane: 'critical' });
   assert.equal(parseReply('stop').always, true);

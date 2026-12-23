@@ -1,5 +1,37 @@
 # Lab kit changelog
 
+## 0.1.9
+
+- Every lab change merges by itself once its checks are green. An answer that Connor typed on
+  the way (`gate change`, `diff-guard ok`, `budget +<N>`) switched GitHub's auto-merge off and
+  left him a merge click. Now his word in the session is enough. Where he was never asked, the
+  lab asks once before the PR, and pushes nothing until he has answered: `gate change` for lab,
+  CI or Claude settings files, `merge` for a one-way door that the brief did not predict, and
+  `merge` for a standard or critical change while the project is on trial.
+- `/lab-resume` finishes the merge. When the checks are green and GitHub has not merged the PR,
+  it does, at the commit that was checked and only if `lab-checks` and `lab-gate` both passed
+  there. `SHIPPED` now means merged. It was printed for a green PR that was still open too.
+- `/lab-resume` sees what holds a PR up. GitHub starts no checks for a PR that conflicts with
+  main, so that one goes back to the lead, who merges main and checks again. A PR that stayed a
+  draft is taken out of draft. Only the newest run of a workflow counts, and a skipped one does
+  not hide the one that ran.
+- Auto-merge is turned on only where main requires `lab-checks` and `lab-gate`. Without the
+  gate among them, GitHub would merge before it has spoken.
+- Lines added to tests no longer count toward the 40 lines that may follow the last review, so
+  a fix that brings its tests does not cost a review round. Lines taken out of a test do count.
+- When the review rounds are used up, Connor can type `one more review`. The card named no reply
+  before.
+- The cost meter says why it is unsure, in `/lab-status`, the PR and the gate's comment. A
+  transcript that was only late no longer marks the spend as unsure for good.
+- `lab.mjs rollout <owner/name>` updates a project from homebase. It works on a clone of its
+  own, installs no packages, opens the kit PR and leaves nothing behind. A kit PR merges by
+  itself too where main requires both lab checks.
+- `lab.mjs setup --repo <owner/name>` sets up the repository it names, also from a session. It
+  takes the required checks from the settings on that repository's main, where `requiredChecks`
+  can name the project's own, and never drops one that is required already.
+- In a cloud session the lab takes a PR out of draft and turns on auto-merge through the
+  session's own GitHub routes, where it asked Connor to click. Not tried in one yet.
+
 ## 0.1.8
 
 - `/lab` starts in a new session. As the first message of a session it was refused with

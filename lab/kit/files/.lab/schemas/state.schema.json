@@ -176,6 +176,15 @@
             ],
             "additionalProperties": false
           }
+        },
+        "why": {
+          "type": "string"
+        },
+        "unread": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         }
       },
       "required": [

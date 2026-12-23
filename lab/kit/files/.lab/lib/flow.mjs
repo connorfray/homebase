@@ -7,7 +7,8 @@ import { dirname, join } from 'node:path';
 
 import { applyBrief, briefPath, checkBrief, ensureBrief, readBriefFile } from './brief.mjs';
 import { applyDecisions, describe, loadFindings, standing } from './findings.mjs';
-import { resolveCommit, status, treeOf } from './git.mjs';
+import { changedFiles, resolveCommit, status, treeOf } from './git.mjs';
+import { mergeRule } from './merge-rule.mjs';
 import { overCeiling } from './meter.mjs';
 import { OUTSIDE_TASK } from './outside.mjs';
 import { hasRoundLeft, noRoundLeft, SEATS, seatsFor, unreviewedDelta } from './review-step.mjs';
@@ -182,7 +183,7 @@ export function nextStep({ root, branch, state, lanes, project }) {
         return nextStep({ root, branch, state: next, lanes, project });
       }
       if (!hasRoundLeft(state) && !state.reviews.some((r) => r.reviewedTree === headTree)) {
-        if (unreviewedDelta({ root, state, tree: headTree, required: seats }) === undefined) return { lines: noRoundLeft(), stop: true };
+        if (unreviewedDelta({ root, state, tree: headTree, required: seats }) === undefined) return { lines: noRoundLeft({ root, branch, state }), stop: true };
         const next = updateState(root, branch, (s) => {
           s.phase = 'receipt';
         });
@@ -274,11 +275,22 @@ export function nextStep({ root, branch, state, lanes, project }) {
         });
         return nextStep({ root, branch, state: next, lanes, project });
       }
+      // The change merges by itself from here on. One he was never asked about waits for a word.
+      const paths = changedFiles(root, state.base, 'HEAD').map((file) => file.path);
+      const merge = mergeRule({ approvals: state.approvals, project, lane: state.lane.effective, paths });
+      if (!merge.auto) {
+        ask('merge', [merge.reply, 'stop']);
+        return card(`this change is ready, and waits for his OK to merge: ${merge.why}.`, [
+          'Tell him in a few sentences what it does, what could go wrong, and how he can try it here.',
+          `Recommendation: \`${merge.reply}\`, once he has tried it. It then merges by itself when its checks on GitHub are green.`,
+          `Reply with one of these, as your whole message: \`${merge.reply}\`, \`stop\``,
+        ]);
+      }
       return {
         lines: [
           `Step 8, receipt (lane ${state.lane.effective}). The checks${SEATS[state.lane.effective] > 0 && project.reviews === 'on' ? ' and reviews' : ''} are done.`,
           `1. Save a handoff note: ${run('note --handoff "<done; in progress; what failed and why; next step>"')}.`,
-          `2. Run ${run('pr')}. It writes the receipt into the PR, marks it ready and sets auto-merge where the change qualifies.`,
+          `2. Run ${run('pr')}. It opens the PR with its receipt and sets it to merge by itself once its checks are green.`,
           'Do not merge, and do not edit the PR yourself.',
         ],
         stop: false,

@@ -236,6 +236,47 @@ test("a step's question can still be answered after another card took its place"
   }
 });
 
+test('a change that is ready asks for `merge` where he was never asked, and else goes on to the PR', (t) => {
+  const { repo, lab, state } = change(t, { phase: 'receipt' });
+  repo.write('src/cart.ts', 'export const total = () => 6;\n');
+  repo.commit('Add the cart total');
+  const passed = () => updateState(repo.root, 'lab/x', (s) => {
+    s.checks = [{ name: 'unit', cmd: 'npx vitest run', failKind: 'none', exit: 0, testsRun: 4, skipped: 0, tree: repo.git('rev-parse', 'HEAD^{tree}'), flaky: false }];
+  });
+  passed();
+  // This project is on trial (reviews off): a docs change goes, a standard one waits.
+  assert.match(lab('next').out, /^Step 8, receipt \(lane docs\)\. The checks are done\.\n[^]*It opens the PR with its receipt and sets it to merge by itself once its checks are green\./);
+  updateState(repo.root, 'lab/x', (s) => { s.lane.effective = 'standard'; });
+  const card = lab('next');
+  assert.equal(card.lines[0], 'NEEDS CONNOR: this change is ready, and waits for his OK to merge: the lab is on trial here (reviews are off), and this is a standard change.');
+  assert.match(card.out, /Reply with one of these, as your whole message: `merge`, `stop`\n$/);
+  assert.deepEqual(state().pendingCard, { id: 'merge', replies: ['merge', 'stop'] });
+  const say = (text) => spawnSync(process.execPath, [path.join(repo.root, '.lab', 'hooks', 'prompt.mjs')], { cwd: repo.root, env: repo.env, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: text, session_id: 's', cwd: repo.root }) });
+  say('merge it please');
+  assert.equal(state().approvals.length, 0, 'only the whole reply counts');
+  say('merge');
+  assert.deepEqual([state().approvals.map((approval) => approval.kind), state().pendingCard], [['merge'], undefined]);
+  assert.match(lab('next').out, /^Step 8, receipt \(lane standard\)\./);
+  // One word for the change: a fix after it does not ask again.
+  repo.write('src/cart.ts', 'export const total = () => 7;\n');
+  repo.commit('Fix the total');
+  passed();
+  assert.match(lab('next').out, /^Step 8, receipt \(lane standard\)\./);
+  // A settings file that he never agreed to is asked about in any lane.
+  updateState(repo.root, 'lab/x', (s) => { s.lane.effective = 'docs'; s.approvals = []; });
+  repo.write('.lab/project.json', `${JSON.stringify({ ...project, checkTimeoutMinutes: 5 })}\n`);
+  repo.commit('Change a setting');
+  passed();
+  const settings = lab('next');
+  assert.match(settings.lines[0], /waits for his OK to merge: it changes lab, CI or Claude settings files, and he was not asked \(\.lab\/project\.json\)\.$/);
+  // The gate on GitHub wants this very reply, so this is the one the card offers.
+  assert.match(settings.out, /Reply with one of these, as your whole message: `gate change`, `stop`\n$/);
+  say('merge');
+  assert.equal(state().approvals.length, 0);
+  say('gate change');
+  assert.match(lab('next').out, /^Step 8, receipt \(lane docs\)\./);
+});
+
 test('note: plain notes and handoff notes for the current head', (t) => {
   const { lab, repo } = change(t, { phase: 'build' });
   assert.equal(lab('note', 'tried a CSS variable;\n  it flickered on load').out, 'Note saved.\n');

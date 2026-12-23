@@ -190,6 +190,9 @@
             },
             "reliable": {
               "type": "boolean"
+            },
+            "why": {
+              "type": "string"
             }
           },
           "required": [
@@ -427,6 +430,10 @@
           }
         },
         "lines": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "testLines": {
           "type": "integer",
           "minimum": 0
         }
