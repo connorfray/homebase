@@ -1,14 +1,14 @@
 // The file side of review capture and of the meter (PROTOCOL.md sections 8 and 9): what
 // the hooks read from and write to .lab/work/<branch>/.
 
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { status, treeOf } from './git.mjs';
 import { meterChunk, TOKEN_TYPES } from './meter.mjs';
 import { readBrief, toReviewFile } from './review.mjs';
 import { assertValid } from './schema.mjs';
-import { branchDir, listBriefs, loadSchema, updateState } from './state.mjs';
+import { branchDir, listBriefs, loadSchema, updateState, withLock, workDir } from './state.mjs';
 
 // The lab-reviewer agent file pins these (section 3).
 export const REVIEWER = { family: 'anthropic', model: 'claude-opus-5-6', effort: 'high', where: 'session' };
@@ -95,6 +95,29 @@ function readFrom(path, offset) {
   }
 }
 
+// The byte after the last whole line of a transcript as it is now, or 0 when there is none.
+export function transcriptEnd(path) {
+  let fd;
+  try {
+    fd = openSync(path, 'r');
+    const { size } = fstatSync(fd);
+    const buffer = Buffer.alloc(64 * 1024);
+    // From the end, block by block: the last line can be longer than one block.
+    for (let end = size; end > 0; ) {
+      const from = Math.max(0, end - buffer.length);
+      const read = readSync(fd, buffer, 0, end - from, from);
+      const at = buffer.subarray(0, read).lastIndexOf(0x0a);
+      if (at !== -1) return from + at + 1;
+      end = from;
+    }
+    return 0;
+  } catch {
+    return 0; // no transcript yet, or not readable: the meter then reads all of it
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 // The transcript of the subagent a hook fired in, or null. Claude Code names it only when
 // the subagent stops (`agent_transcript_path`), and keeps it at
 // <session transcript without .jsonl>/subagents/agent-<agent_id>.jsonl. That place is
@@ -108,14 +131,44 @@ export function agentTranscript(input) {
   return typeof named === 'string' ? named : null;
 }
 
+// How far each transcript has been paid for, by whichever change: {path: {offset,
+// lastMessageId?}}. One session can work on two changes, and neither pays for the other.
+const paidPath = (root) => join(workDir(root), 'metered.json');
+const PAID_KEPT = 200;
+
+function readPaid(root) {
+  try {
+    return Object.fromEntries(Object.entries(JSON.parse(readFileSync(paidPath(root), 'utf8'))).filter(([, at]) => Number.isInteger(at?.offset) && at.offset >= 0));
+  } catch {
+    return {}; // nothing metered here yet
+  }
+}
+
+// Only while the lab's lock is held.
+function writePaid(root, path, position) {
+  const { [path]: _before, ...others } = readPaid(root);
+  const kept = Object.fromEntries([...Object.entries(others).slice(1 - PAID_KEPT), [path, position]]);
+  writeFileSync(`${paidPath(root)}.tmp`, `${JSON.stringify(kept, null, 2)}\n`);
+  renameSync(`${paidPath(root)}.tmp`, paidPath(root));
+}
+
+// Leaves what a transcript holds so far out of every change that comes next.
+export function closeTranscript(root, path) {
+  withLock(root, () => writePaid(root, path, { offset: transcriptEnd(path) }));
+}
+
 // Prices the new part of a transcript and adds it to the change's meter and PR spend.
 // Returns the dollars added, or null when there is no change in progress. A transcript
 // that cannot be read marks the meter unreliable: unknown, never zero.
+// A finished change is not charged for what the session does next.
 export function meterTranscript(root, branch, transcriptPath, sessionId, prices) {
   let added = null;
   updateState(root, branch, (state) => {
+    if (state.phase === 'shipped') return;
     const { meter } = state;
-    const prior = meter.transcripts[transcriptPath];
+    const own = meter.transcripts[transcriptPath];
+    const paid = readPaid(root)[transcriptPath];
+    const prior = paid !== undefined && paid.offset > (own?.offset ?? 0) ? { costUsd: own?.costUsd, ...paid } : own;
     let result;
     try {
       const { buffer, from } = readFrom(transcriptPath, prior?.offset ?? 0);
@@ -138,6 +191,7 @@ export function meterTranscript(root, branch, transcriptPath, sessionId, prices)
     const entry = { sessionId, offset: result.offset, costUsd: (prior?.costUsd ?? 0) + result.costUsd };
     if (result.lastMessageId !== undefined) entry.lastMessageId = result.lastMessageId;
     meter.transcripts[transcriptPath] = entry;
+    writePaid(root, transcriptPath, { offset: entry.offset, ...(entry.lastMessageId === undefined ? {} : { lastMessageId: entry.lastMessageId }) });
     state.budget.prSpendUsd += result.costUsd;
     added = result.costUsd;
   });

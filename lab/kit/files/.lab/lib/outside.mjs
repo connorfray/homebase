@@ -114,7 +114,8 @@ export function buildReviewRecord({ root, branch, state, target }) {
   const findings = loadFindings(root, branch).map((entry) => entry.finding);
   const open = standing(findings);
   if (open.toConfirm.length > 0) return { problems: [`${open.toConfirm.length} findings have not been reproduced yet: run \`npm run lab -- next\``] };
-  const blocking = [...open.toFix, ...open.forConnor];
+  const unsettled = [...open.toRetry, ...open.forConnor];
+  const blocking = [...open.toFix, ...unsettled];
   const record = {
     target: target.kind,
     head: resolveCommit(root, 'HEAD'),
@@ -122,7 +123,7 @@ export function buildReviewRecord({ root, branch, state, target }) {
     seats: done.length,
     verdict: blocking.length > 0 ? 'FINDINGS' : 'PASS',
     findings: {
-      open: open.forConnor.length,
+      open: unsettled.length,
       confirmed: open.toFix.length,
       fixed: findings.filter((f) => f.status === 'fixed').length,
       ids: findings.map((f) => f.id),

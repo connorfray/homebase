@@ -20,7 +20,7 @@ import { armProblems, buildCaseProblems, buildSummaryLines, caseProblems, compar
 import { canaryReport, doctorLines, githubChecks, githubDoctorApi, runDoctor } from '../lib/doctor.mjs';
 import { readReviewGuide, reviewGuide } from '../lib/docx.mjs';
 import { applyDecisions, checkFinding, confirmFinding, describe, loadFindings } from '../lib/findings.mjs';
-import { addNote, clip, clipChecks, hasHandoff, nextStep, readNotes, runBriefCheck } from '../lib/flow.mjs';
+import { addNote, clip, clipChecks, hasHandoff, nextStep, readNotes, runBriefCheck, uncheckedTree } from '../lib/flow.mjs';
 import { resumeChange, statusLines } from '../lib/resume.mjs';
 import { headline } from '../lib/gate.mjs';
 import { adopt, guestPr, guestStart } from '../lib/guest.mjs';
@@ -34,7 +34,8 @@ import { runSelftest, selftestLines } from '../lib/selftest.mjs';
 import { retroLines } from '../lib/retro.mjs';
 import { raiseLane, readHandoff, writeHandoff, writeScoutBrief } from '../lib/small-steps.mjs';
 import { downloadBytes, extractTarGz, installGitleaks } from '../lib/tools.mjs';
-import { beginChange, pendingTask, startProblems } from '../lib/start.mjs';
+import { placeNewTask } from '../lib/new-task.mjs';
+import { beginChange, keepWaiting, pendingTask, startProblems, titleOf } from '../lib/start.mjs';
 import { readCanaries, readState, updateState } from '../lib/state.mjs';
 
 const KIT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -178,6 +179,8 @@ function gate(args) {
   return outcome.exitCode;
 }
 
+const fetchMain = (root) => git(['fetch', '--quiet', 'origin', '+refs/heads/main:refs/remotes/origin/main'], { cwd: root });
+
 // lab start: step 1 of the loop. It refuses with the reasons, or makes the branch and
 // the first state from the task Connor typed.
 function start() {
@@ -191,6 +194,7 @@ function start() {
     lock: loadConfig(root, 'lock', { optional: true }),
     task,
     mainRedOk: false,
+    fetchMain: () => fetchMain(root),
     mainRuns: (sha) => {
       if (slug === null) throw new Error('origin is not a GitHub repository');
       return githubApi(slug).mainRuns(sha);
@@ -205,7 +209,13 @@ function start() {
     return 1;
   }
   const red = problems.find(isRed);
+  const left = currentBranch(root);
+  const other = left === null ? null : readState(root, left);
   const { branch } = beginChange({ root, task, project, redMain: red ? red.problem : null });
+  // Connor wanted this one first: say how he gets back to the other.
+  if (other !== null && other.phase !== 'shipped') {
+    console.log(`The change on \`${left}\` is left as it is. To go on with it later: \`git switch ${left}\`, then \`/lab-resume\`.`);
+  }
   if (red) {
     console.log(`NEEDS CONNOR: ${red.problem}.`);
     console.log(`Branch \`${branch}\`. While main is red, only a revert or a fix for main goes ahead.`);
@@ -229,10 +239,22 @@ function printStep(step) {
   for (const line of clip(step.lines)) console.log(line);
 }
 
-// lab next: the state machine. With no change in progress it starts one.
+// lab next: the state machine. With no change in progress it starts one, and so it does
+// when Connor typed a new task and the change on this branch is done.
 function next() {
   const change = currentChange();
   if (change.state === null) return start();
+  const task = pendingTask(change.root);
+  if (task !== null) {
+    const slug = repoSlug(change.root);
+    const placed = placeNewTask({ ...change, task, api: slug === null ? null : githubApi(slug) });
+    for (const line of placed.lines ?? []) console.log(line);
+    if (placed.start) return start();
+    if (placed.card) {
+      printStep(placed.card);
+      return 0;
+    }
+  }
   printStep(nextStep(change));
   return 0;
 }
@@ -708,11 +730,9 @@ function reviewBrief(args = []) {
   // A seat costs money, so it reads a tree only once that tree's checks have passed. A
   // review of someone else's PR or commit (/lab-review) has no lab checks to wait for.
   if (change.state.task.text !== OUTSIDE_TASK) {
-    const tree = treeOf(change.root, 'HEAD');
-    const onTree = change.state.checks.filter((c) => c.tree === tree && !c.name.startsWith('red:'));
-    const failed = onTree.filter((c) => c.exit !== 0 && !c.flaky).map((c) => c.name);
-    if (onTree.length === 0 || failed.length > 0) {
-      console.log(onTree.length === 0 ? 'No check has passed on this tree yet.' : `These checks fail on this tree: ${failed.join(', ')}.`);
+    const unchecked = uncheckedTree(change.state, treeOf(change.root, 'HEAD'));
+    if (unchecked !== null) {
+      console.log(unchecked);
       console.log('Run `npm run lab -- check` first: a reviewer reads code that passes its checks.');
       return 1;
     }
@@ -743,12 +763,24 @@ function findings(args) {
   if (status(root).length > 0) throw new Error('commit your work first: a repro runs on a committed tree');
   const headTree = treeOf(root, 'HEAD');
   const finding = loadFindings(root, branch).find((entry) => entry.finding.id === id)?.finding;
-  const run = (repro) => runRepro(root, repro, finding);
+  // Why a run gave no answer: the lead needs it to write a better test.
+  let said = [];
+  const run = (repro) => {
+    const ran = runRepro(root, repro, finding);
+    if (ran.said) said = ran.said;
+    else if (verb === 'confirm' && ran.exit === 0) said = ['the test passed, so it does not show the defect'];
+    else if (verb === 'confirm' && 'covers' in ran && ran.covers !== true) said = [`the test failed, but it ran none of the cited lines of ${finding.file}`];
+    return ran;
+  };
   const result =
     verb === 'confirm'
       ? confirmFinding({ root, branch, id, override: flags.repro, headTree, run })
       : checkFinding({ root, branch, id, headTree, run });
   console.log(`${id} is now ${result}.`);
+  if (['inconclusive', 'confirmed'].includes(result) && said.length > 0) {
+    console.log('What the run said:');
+    for (const line of clip(said.slice(0, 6).map((text) => `  ${text}`))) console.log(line);
+  }
   printStep(nextStep(change));
   return 0;
 }
@@ -867,11 +899,14 @@ function resume(args) {
   if (positionals[0] !== undefined && !(number > 0)) throw new UsageError('usage: lab resume [<PR number>]');
   const slug = repoSlug(root);
   if (slug === null) throw new Error('origin is not a GitHub repository');
+  const task = pendingTask(root);
   const result = resumeChange({
     root,
     number,
+    waiting: task === null ? null : titleOf(task.text),
     api: githubApi(slug),
     project: loadConfig(root, 'project'),
+    fetchMain: () => fetchMain(root),
     checkout: (branch) => {
       git(['fetch', '--quiet', 'origin', branch], { cwd: root });
       if (tryGit(['switch', '--quiet', branch], { cwd: root }) === null) {
@@ -880,12 +915,14 @@ function resume(args) {
     },
   });
   if (result.phase) {
-    updateState(root, currentBranch(root), (s) => {
+    updateState(root, result.branch, (s) => {
       s.phase = result.phase;
       // An escalation by red CI heads is recorded once; the seat count reads it.
       if (result.decision && !s.decisions.some((decision) => decision.class === result.decision.class)) s.decisions.push(result.decision);
     });
   }
+  // Connor goes on with this change, so a new task he typed comes after it.
+  if (!result.merged) keepWaiting(root, result.branch);
   for (const line of clip(result.lines)) console.log(line);
   return 0;
 }
@@ -903,7 +940,9 @@ function statusCommand(args = []) {
   }
   const branch = currentBranch(root);
   const state = branch === null ? null : readState(root, branch);
-  for (const line of clip(statusLines({ branch, state, notes: branch === null ? '' : readNotes(root, branch) }))) console.log(line);
+  const task = pendingTask(root);
+  const waiting = task === null ? null : titleOf(task.text);
+  for (const line of clip(statusLines({ branch, state, notes: branch === null ? '' : readNotes(root, branch), waiting }))) console.log(line);
   return 0;
 }
 

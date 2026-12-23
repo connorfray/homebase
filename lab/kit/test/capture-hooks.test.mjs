@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { agentTranscript, meterTranscript, reviewPath } from '../files/.lab/lib/capture.mjs';
 import { sealBrief } from '../files/.lab/lib/review.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
-import { loadSchema, readCanaries, readState, writeState } from '../files/.lab/lib/state.mjs';
+import { loadSchema, readCanaries, readState, updateState, writeState } from '../files/.lab/lib/state.mjs';
 import { makeRepo } from './helpers.mjs';
 
 const prices = JSON.parse(readFileSync(new URL('../files/.lab/prices.json', import.meta.url), 'utf8'));
@@ -185,6 +185,86 @@ test('both hooks do nothing without a change in progress, and never fail the ses
   assert.equal(hook(repo, 'subagent-stop', 'not json').code, 0);
   repo.git('switch', '-q', '--detach');
   assert.deepEqual(stop(repo, 'x'), { code: 0, out: '', err: '' });
+});
+
+test('a pause does not hold back the report of a reviewer that has done its reading', (t) => {
+  const { repo, briefs } = reviewRepo(t);
+  updateState(repo.root, 'lab/x', (state) => {
+    state.budget.prSpendUsd = 22;
+  });
+  const reviewer = { session_id: 's1', agent_type: 'lab-reviewer', cwd: repo.root };
+  assert.match(hook(repo, 'guard', { ...reviewer, tool_name: 'Bash', tool_input: { command: 'git log' } }).err, /^lab guard G13: Budget pause/);
+  const report = { tool_name: 'SubagentHandback', tool_input: { message: reportOf(briefs[0], NO_FINDINGS) } };
+  assert.equal(hook(repo, 'guard', { ...reviewer, ...report }).code, 0);
+  // The other rules for a report still hold.
+  assert.equal(hook(repo, 'guard', { ...reviewer, tool_name: 'SubagentHandback', tool_input: { message: 'All good!' } }).code, 2);
+});
+
+test('a finished change is not charged for what the session does next, and never pauses it', (t) => {
+  const { repo } = reviewRepo(t);
+  updateState(repo.root, 'lab/x', (state) => {
+    state.phase = 'shipped';
+    state.budget.prSpendUsd = 30;
+  });
+  repo.write('transcripts/s1.jsonl', usageLine('msg_1', 0, 1_000_000));
+  const lead = { session_id: 's1', transcript_path: path.join(repo.root, 'transcripts', 's1.jsonl'), cwd: repo.root };
+  assert.deepEqual(hook(repo, 'guard', { ...lead, tool_name: 'Bash', tool_input: { command: 'npm test' } }), { code: 0, out: '', err: '' });
+  hook(repo, 'subagent-stop', { ...lead, agent_type: 'lab-scout', agent_transcript_path: lead.transcript_path });
+  const state = readState(repo.root, 'lab/x');
+  assert.deepEqual([state.budget.prSpendUsd, state.pendingCard], [30, undefined]);
+  // The rules that need no change still hold, and their denial offers no card.
+  const denied = hook(repo, 'guard', { ...lead, tool_name: 'Edit', tool_input: { file_path: 'CLAUDE.md' } });
+  assert.match(denied.err, /^lab guard G7: /);
+  assert.doesNotMatch(denied.err, /Connor can lift this/);
+  assert.equal(readState(repo.root, 'lab/x').pendingCard, undefined);
+});
+
+test('one session, two changes: each pays for its own part, and none of it twice', (t) => {
+  const { repo } = reviewRepo(t);
+  const other = { ...readState(repo.root, 'lab/x'), budget: { ceilingUsd: 3, prSpendUsd: 0, raisesUsd: [] } };
+  const file = path.join(repo.root, 'transcripts', 's1.jsonl');
+  const session = { session_id: 's1', transcript_path: file, cwd: repo.root };
+  const works = () => hook(repo, 'guard', { ...session, tool_name: 'Bash', tool_input: { command: 'npm test' } });
+  const types = (prompt) => hook(repo, 'prompt', { ...session, hook_event_name: 'UserPromptSubmit', prompt });
+  const spend = (branch) => readState(repo.root, branch).budget.prSpendUsd;
+  repo.write('transcripts/s1.jsonl', usageLine('msg_1', 0, 250_000));
+  assert.equal(works().code, 0);
+  assert.equal(spend('lab/x'), 6, '1 from before and 5 of its own');
+  // More work, then Connor types the next task before any call has priced it.
+  appendFileSync(file, usageLine('msg_2', 0, 50_000));
+  types('/lab add a map');
+  assert.equal(spend('lab/x'), 7, 'the change that ran up the cost pays for it');
+  repo.git('switch', '-q', '-c', 'lab/add-a-map');
+  writeState(repo.root, 'lab/add-a-map', other);
+  assert.equal(works().code, 0, 'the new change does not start in a budget pause');
+  assert.equal(spend('lab/add-a-map'), 0);
+  appendFileSync(file, usageLine('msg_3', 0, 50_000));
+  works();
+  assert.equal(spend('lab/add-a-map'), 1);
+  // Back to the first one in the same session: it does not pay for the second.
+  repo.git('switch', '-q', 'lab/x');
+  works();
+  assert.equal(spend('lab/x'), 7);
+  appendFileSync(file, usageLine('msg_4', 0, 50_000));
+  works();
+  assert.deepEqual([spend('lab/x'), spend('lab/add-a-map')], [8, 1]);
+});
+
+test('a transcript that is not written yet does not make the meter unreliable', (t) => {
+  const { repo } = reviewRepo(t);
+  const lead = (session) => ({ session_id: session, transcript_path: path.join(repo.root, 'transcripts', `${session}.jsonl`), cwd: repo.root, tool_name: 'Bash', tool_input: { command: 'npm test' } });
+  const meter = () => readState(repo.root, 'lab/x').meter;
+  hook(repo, 'guard', lead('s1'));
+  assert.equal(meter().reliable, false, 'nothing was read yet: unknown, not zero');
+  repo.write('transcripts/s1.jsonl', usageLine('msg_1', 0, 50_000));
+  hook(repo, 'guard', lead('s1'));
+  assert.deepEqual([meter().reliable, meter().costUsdEst], [true, 1]);
+  // After `/clear` a new session starts, and its first call can come before its file.
+  hook(repo, 'guard', lead('s2'));
+  assert.equal(meter().reliable, true);
+  repo.write('transcripts/s2.jsonl', usageLine('msg_2', 0, 50_000));
+  hook(repo, 'guard', lead('s2'));
+  assert.deepEqual([meter().reliable, meter().costUsdEst], [true, 2]);
 });
 
 test('a running subagent is metered on its own calls, once, and the budget brake stops it', (t) => {

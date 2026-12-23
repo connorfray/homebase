@@ -6,7 +6,7 @@
 // It fails closed: anything it cannot read or decide is a denial. The settings entry
 // also sets `onFailure: "block"` and a timeout, for a crash or a hang.
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,17 +53,23 @@ function main() {
     '.lab/rules.json',
   );
   const branch = currentBranch(ROOT);
-  let state = branch === null ? null : readState(ROOT, branch);
+  // A change that is merged is over: no lane, no budget and no card of its own.
+  const inProgress = () => {
+    const found = branch === null ? null : readState(ROOT, branch);
+    return found?.phase === 'shipped' ? null : found;
+  };
+  let state = inProgress();
   // The budget brake (G13) needs the PR's spend: price the new part of the caller's own
   // transcript, the lead's or a subagent's. A project's own agents have no turn limit of
   // the lab's, so waiting until one stops would let it run far past the ceiling. This
-  // fails open: a meter that cannot run never blocks a call by itself.
+  // fails open: a meter that cannot run never blocks a call by itself. A new session's
+  // transcript may not be written yet: nothing is lost, the next call reads it.
   const transcript = agentType === undefined ? input.transcript_path : agentTranscript(input);
-  if (state !== null && typeof transcript === 'string') {
+  if (state !== null && typeof transcript === 'string' && existsSync(transcript)) {
     try {
       const prices = assertValid(loadSchema('prices'), JSON.parse(readFileSync(join(ROOT, '.lab', 'prices.json'), 'utf8')), '.lab/prices.json');
       meterTranscript(ROOT, branch, transcript, typeof input.session_id === 'string' ? input.session_id : 'unknown', prices);
-      state = readState(ROOT, branch);
+      state = inProgress();
     } catch {
       // the spend stays as it was
     }
@@ -101,7 +107,9 @@ function main() {
   let card = '';
   if (result.reply && state !== null) {
     // The denial writes the pending card, since the lead cannot write state itself.
+    // `budget +<N>` is recorded in a pause whatever card waits, so that one is left alone.
     updateState(ROOT, branch, (s) => {
+      if (result.rule === 'G13' && s.pendingCard !== undefined) return;
       s.pendingCard = { id: `guard-${result.rule}`, replies: [result.reply, 'stop'] };
     });
     card = ` Connor can lift this by typing \`${result.reply}\` as his whole message.`;

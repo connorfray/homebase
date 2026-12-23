@@ -216,15 +216,31 @@ test("Connor's replies settle a finding; nothing else does", (t) => {
 });
 
 test('standing and countFindings: what blocks, what is Connor\'s, what a receipt carries', () => {
-  const f = (id, severity, status) => ({ id, severity, status });
+  const f = (id, severity, status, repro = { kind: 'test' }) => ({ id, severity, status, repro });
   const findings = [
-    f('R1-1-1', 'P0', 'unverified'), f('R1-1-2', 'P1', 'unverified'), f('R1-1-3', 'P1', 'confirmed'), f('R1-1-4', 'P1', 'inconclusive'),
+    f('R1-1-1', 'P0', 'unverified'), f('R1-1-2', 'P1', 'unverified'), f('R1-1-3', 'P1', 'confirmed'), f('R1-1-4', 'P1', 'inconclusive', { kind: 'command', lead: true }),
+    f('R1-2-1', 'P1', 'inconclusive'),
     f('R1-1-5', 'P1', 'fixed'), f('R1-1-6', 'P0', 'refuted'), f('R1-1-7', 'P2', 'unverified'), f('R1-1-8', 'P1', 'accepted'), f('R1-1-9', 'P1', 'deferred'),
   ];
   const s = standing(findings);
-  assert.deepEqual([s.toConfirm.map((x) => x.id), s.toFix.map((x) => x.id), s.forConnor.map((x) => x.id)], [['R1-1-1', 'R1-1-2'], ['R1-1-3'], ['R1-1-4']]);
-  assert.deepEqual(countFindings(findings), { open: 2, confirmed: 1, fixed: 1, refuted: 1, inconclusive: 1, deferred: 1, accepted: 1, ids: findings.map((x) => x.id) });
-  assert.deepEqual(standing([f('a', 'P2', 'unverified'), f('b', 'P1', 'fixed')]), { toConfirm: [], toFix: [], forConnor: [] });
+  assert.deepEqual([s.toConfirm, s.toRetry, s.toFix, s.forConnor].map((list) => list.map((x) => x.id)), [['R1-1-1', 'R1-1-2'], ['R1-2-1'], ['R1-1-3'], ['R1-1-4']]);
+  assert.deepEqual(countFindings(findings), { open: 2, confirmed: 1, fixed: 1, refuted: 1, inconclusive: 2, deferred: 1, accepted: 1, ids: findings.map((x) => x.id) });
+  assert.deepEqual(standing([f('a', 'P2', 'unverified'), f('b', 'P1', 'fixed')]), { toConfirm: [], toRetry: [], toFix: [], forConnor: [] });
+});
+
+test('a test the lead wrote confirms, and closes the finding only with the same text', (t) => {
+  const { repo, tree, at, fix, args } = reviewed(t, [raw()]);
+  const lead = { ...args, id: 'R1-1-1', headTree: tree, override: 'npx vitest run lab-repro/R1-1-1-lead.test.ts' };
+  repo.write('lab-repro/R1-1-1-lead.test.ts', "it('counts', () => expect(total(3)).toBe(6));");
+  assert.equal(confirmFinding({ ...lead, run: () => ({ exit: 1, assertion: true, covers: true }) }), 'confirmed');
+  assert.deepEqual([at('R1-1-1').repro.lead, at('R1-1-1').repro.kind], [true, 'command']);
+  assert.deepEqual(validate(loadSchema('finding'), at('R1-1-1')), []);
+  const later = fix();
+  // Git does not hold lab-repro/, so only the hash can tell that the test was changed.
+  repo.write('lab-repro/R1-1-1-lead.test.ts', "it('counts', () => expect(1).toBe(1));");
+  assert.throws(() => checkFinding({ ...args, id: 'R1-1-1', headTree: later, run: PASSES }), /the repro changed since it confirmed the finding/);
+  repo.write('lab-repro/R1-1-1-lead.test.ts', "it('counts', () => expect(total(3)).toBe(6));");
+  assert.equal(checkFinding({ ...args, id: 'R1-1-1', headTree: later, run: PASSES }), 'fixed');
 });
 
 test('next walks a finding from reproduce, to fix, to a fresh review of the new head', (t) => {
@@ -239,15 +255,33 @@ test('next walks a finding from reproduce, to fix, to a fresh review of the new 
   assert.equal(state().phase, 'findings');
   const later = fix();
   checkFinding({ ...args, id: 'R1-1-1', headTree: later, run: PASSES });
-  // Fixed, but the code changed: round 2 reviews the new head.
+  // Fixed, but the code changed: the checks run on the new head first, then round 2 reviews it.
+  assert.match(lab('next').out, /^Step 5, check \(lane standard\)\. No check has run on this tree yet\./);
+  assert.equal(state().phase, 'review');
+  const checked = (exit) => updateState(repo.root, 'lab/x', (s) => {
+    s.checks = [{ name: 'unit', cmd: 'npx vitest run', failKind: exit === 0 ? 'none' : 'assertion', exit, testsRun: 3, skipped: 0, tree: later, flaky: false }];
+  });
+  checked(1);
+  assert.match(lab('next').out, /^Step 5, check \(lane standard\)\. These checks fail on this tree: unit\.\nIf a check fails, fix the cause, not the check/);
+  checked(0);
   assert.match(lab('next').out, /^Step 6, review \(lane standard\): 0 of 1 seats have reviewed this tree\./);
   assert.equal(state().phase, 'review');
   assert.equal(repo.git('rev-parse', 'HEAD^{tree}'), later);
 });
 
-test('next puts findings nobody could reproduce on a card for Connor', (t) => {
-  const { tree, lab, reply, state, args } = reviewed(t, [raw()]);
+test('next asks the lead for a test of its own first, then puts what is left on a card for Connor', (t) => {
+  const { repo, tree, lab, reply, state, args } = reviewed(t, [raw()]);
   confirmFinding({ ...args, id: 'R1-1-1', headTree: tree, run: CRASHES });
+  const retry = lab('next');
+  assert.match(retry.out, /^Step 7, findings: 1 whose own repro gave no answer\.\n- R1-1-1 P1 inconclusive/);
+  assert.match(retry.out, /as `lab-repro\/<id>-lead\.test\.ts`/);
+  assert.match(retry.out, /findings confirm <id> --repro "npx vitest run lab-repro\/<id>-lead\.test\.ts"/);
+  assert.equal(state().pendingCard, undefined);
+  assert.equal(state().phase, 'findings', 'it still stands in the way of the receipt');
+  const lead = { ...args, id: 'R1-1-1', headTree: tree, override: 'npx vitest run lab-repro/R1-1-1-lead.test.ts' };
+  assert.throws(() => confirmFinding({ ...lead, run: CRASHES }), /there is no lab-repro\/R1-1-1-lead\.test\.ts: write the test first/);
+  repo.write('lab-repro/R1-1-1-lead.test.ts', 'first try');
+  confirmFinding({ ...lead, run: CRASHES });
   const card = lab('next');
   assert.match(card.out, /^NEEDS CONNOR: 1 finding could not be reproduced either way\.\n- R1-1-1 P1 inconclusive/);
   assert.match(card.out, /`accept <id> <reason>`, `refute <id> <reason>`, `defer <id> <issue>`, `stop`/);

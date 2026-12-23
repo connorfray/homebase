@@ -10,6 +10,6 @@ Connor typed `/lab-resume`, perhaps with a PR number or a subject.
 
 1. Run `npm run lab -- resume` with what he typed after the command, if anything. It switches to the PR's branch when given a number, rebuilds the state from the PR body, and prints the latest handoff note first.
 2. Read the handoff note and the notes it prints. They are the record of what was tried.
-3. Run `npm run lab -- next` and do exactly what it prints, until `SHIPPED <url>` or `NEEDS CONNOR: <reason>`.
+3. If it printed `SHIPPED <url>`, show Connor what it printed and stop: its lines say whether the PR is merged or still open. Otherwise run `npm run lab -- next` and do exactly what it prints, until `SHIPPED <url>` or `NEEDS CONNOR: <reason>`.
 
 The rules of `/lab` apply: the script owns the state, cards are shown as printed, and only Connor's own whole-message replies count.

@@ -58,12 +58,20 @@ function find(root, branch, id) {
   return entry;
 }
 
+// The test file of a repro the lead wrote in lab-repro/, or null.
+const leadFile = (command) => /^npx vitest run (lab-repro\/\S+)/.exec(command)?.[1] ?? null;
+
 // The repro of a finding as a runnable thing: {command, sha256, testFile?, testBody?}.
 // A reviewer's test body is written to lab-repro/<id>.test.ts and run from there.
-export function reproOf(finding, override) {
+//   root  the repository folder: git does not hold lab-repro/, so the hash of a test the
+//         lead wrote there covers its text, and a test changed since is noticed
+export function reproOf(finding, override, root) {
   if (override !== undefined) {
     if (!isAllowedRepro(override)) throw new Error('a repro must be `npx vitest run <file> [-t <name>]`, `npx playwright test <file> [-g <name>]` or `npx tsc -b`');
-    return { command: override.trim(), sha256: sha256(override.trim()), own: false };
+    const command = override.trim();
+    const file = root === undefined ? null : leadFile(command);
+    if (file !== null && !existsSync(join(root, file))) throw new Error(`there is no ${file}: write the test first`);
+    return { command, sha256: sha256(file === null ? command : `${command}\n${readFileSync(join(root, file), 'utf8')}`), own: false };
   }
   const { repro } = finding;
   if (repro.kind === 'command') {
@@ -88,7 +96,7 @@ export function confirmFinding({ root, branch, id, override, headTree, run }) {
   const { finding } = entry;
   if (CLOSED.has(finding.status)) throw new Error(`${id} is already ${finding.status}`);
   if (finding.reviewed_tree !== headTree) throw new Error(`${id} was found on another tree: confirm it before changing the code, or let round 2 re-check it`);
-  const repro = reproOf(finding, override);
+  const repro = reproOf(finding, override, root);
   const result = run(repro);
   // A Vitest repro the builder wrote confirms only when it also ran a cited line: an
   // assertion can fail about something the finding never claimed. A miss is INCONCLUSIVE.
@@ -97,7 +105,7 @@ export function confirmFinding({ root, branch, id, override, headTree, run }) {
   // Only the finding's own repro, run as written, can refute it by passing.
   else if (result.exit === 0 && repro.own) finding.status = 'refuted';
   else finding.status = 'inconclusive';
-  finding.repro = { ...finding.repro, sha256: repro.sha256, ...(override !== undefined ? { kind: 'command', command: repro.command } : {}) };
+  finding.repro = { ...finding.repro, sha256: repro.sha256, ...(override !== undefined ? { kind: 'command', command: repro.command, lead: true } : {}) };
   finding.disposition = disposition('script', repro.command, { exit: result.exit, tree: headTree });
   saveFinding(entry);
   return finding.status;
@@ -110,7 +118,7 @@ export function checkFinding({ root, branch, id, headTree, run }) {
   if (finding.status !== 'confirmed') throw new Error(`${id} is ${finding.status}: only a confirmed finding can be checked as fixed`);
   if (finding.reviewed_tree === headTree) throw new Error(`${id}: nothing has changed since it was confirmed`);
   const override = finding.repro.kind === 'command' ? finding.repro.command : undefined;
-  const repro = reproOf(finding, override);
+  const repro = reproOf(finding, override, root);
   if (repro.sha256 !== finding.repro.sha256) throw new Error(`${id}: the repro changed since it confirmed the finding`);
   const result = run(repro);
   if (result.exit === 0) {
@@ -141,19 +149,22 @@ export function applyDecisions(root, branch, approvals) {
 
 // What still stands between the change and its receipt. A P2 never blocks.
 //   toConfirm  P0s and P1s nobody has tried to reproduce yet: the lead runs their repro
+//   toRetry    their own repro gave no answer: the lead writes one of its own
 //   toFix      confirmed findings: the lead fixes them and the same repro must pass
-//   forConnor  findings whose repro was inconclusive: only Connor can settle them
+//   forConnor  the lead's repro gave no answer either: only Connor can settle them
 export function standing(findings) {
   const toConfirm = [];
+  const toRetry = [];
   const toFix = [];
   const forConnor = [];
   for (const finding of findings) {
     if (CLOSED.has(finding.status) || finding.severity === 'P2') continue;
     if (finding.status === 'unverified') toConfirm.push(finding);
     else if (finding.status === 'confirmed') toFix.push(finding);
+    else if (finding.repro.lead !== true) toRetry.push(finding);
     else forConnor.push(finding);
   }
-  return { toConfirm, toFix, forConnor };
+  return { toConfirm, toRetry, toFix, forConnor };
 }
 
 // The counts a receipt carries.

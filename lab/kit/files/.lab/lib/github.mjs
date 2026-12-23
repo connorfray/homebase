@@ -50,6 +50,7 @@ const prOf = (pr) => ({
   body: pr.body ?? '',
   merged: pr.merged === true || Boolean(pr.merged_at),
   state: pr.state ?? 'open',
+  endedAt: pr.merged_at ?? pr.closed_at ?? null,
 });
 
 // The api object gate-run.mjs uses, for one repository ("owner/name").
@@ -87,6 +88,14 @@ export function githubApi(repo, { releaseSchema } = {}) {
     findPr(branch) {
       const owner = repo.split('/')[0];
       const [pr] = getJson(`repos/${repo}/pulls?state=open&head=${owner}:${encodeURIComponent(branch)}`);
+      return pr ? prOf(pr) : null;
+    },
+    // The newest PR from a branch of this repository, open or not, or null. GitHub still
+    // lists a merged PR here after it has deleted the branch.
+    lastPr(branch) {
+      const owner = repo.split('/')[0];
+      const head = `${owner}:${encodeURIComponent(branch)}`;
+      const [pr] = getJson(`repos/${repo}/pulls?state=all&head=${head}&sort=created&direction=desc&per_page=1`);
       return pr ? prOf(pr) : null;
     },
     getPrByNumber(number) {

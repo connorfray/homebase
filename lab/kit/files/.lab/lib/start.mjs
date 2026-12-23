@@ -2,13 +2,13 @@
 // begins, and the branch and state it begins with. Every gate here fails closed: a check
 // that cannot be made is a refusal, with the reason and what to do about it.
 
-import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 import { currentBranch, git, resolveCommit, status, tryGit } from './git.mjs';
 import { digestText } from './receipt.mjs';
 import { assertValid } from './schema.mjs';
-import { loadSchema, readCanaries, readState, withLock, workDir, writeState } from './state.mjs';
+import { branchDir, loadSchema, readCanaries, readState, withLock, workDir, writeState } from './state.mjs';
 
 // What Opus 5.6, the reviewer's model, needs (Claude Code docs, model configuration). It
 // may never go below 2.1.314, the first version where the guard's Bash matcher also covers
@@ -16,7 +16,7 @@ import { loadSchema, readCanaries, readState, withLock, workDir, writeState } fr
 export const MIN_CLAUDE_CODE = '2.1.354';
 const REQUIRED_CANARIES = ['SessionStart', 'UserPromptSubmit', 'PreToolUse'];
 
-function versionAtLeast(version, minimum) {
+export function versionAtLeast(version, minimum) {
   const parts = (v) => String(v).split('.').map((n) => Number.parseInt(n, 10));
   const [a, b] = [parts(version), parts(minimum)];
   if (a.length < 3 || a.some(Number.isNaN)) return false;
@@ -24,6 +24,14 @@ function versionAtLeast(version, minimum) {
     if (a[i] !== b[i]) return a[i] > b[i];
   }
   return true;
+}
+
+// The Claude Code version a session runs, from its hooks' records, or null. The first hooks
+// of a new session fire before Claude Code has written its version anywhere a hook can
+// read, and record "unknown". The newest record that knows it stands for the session.
+export function sessionVersion(canaries, sessionId) {
+  const known = canaries.filter((c) => c.sessionId === sessionId && c.cliVersion !== 'unknown');
+  return known.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1)?.cliVersion ?? null;
 }
 
 // Kit files that differ from the lock: [{path, problem}]. The lock holds the sha256 of
@@ -60,6 +68,7 @@ export function slugOf(task) {
 //   deps.root       the repository
 //   deps.env        the environment of the tool call (process.env)
 //   deps.lock       the parsed .lab/lock.json, or null
+//   deps.fetchMain  () => void: brings origin/main up to date, or throws
 //   deps.mainRuns   (sha) => [{status, conclusion, name}]: main's workflow runs
 //   deps.task       the captured task {text, ...}, or null
 //   deps.mainRedOk  true when Connor typed `main red ok <reason>`
@@ -80,7 +89,8 @@ export function startProblems(deps) {
     }
   }
 
-  // Hooks live: a canary from each of the three hooks, from this session and this version.
+  // Hooks live: a canary from each of the three hooks, from this session, and a Claude Code
+  // that is new enough.
   const sessionId = env.CLAUDE_CODE_SESSION_ID;
   let canaries = [];
   try {
@@ -91,12 +101,16 @@ export function startProblems(deps) {
   if (!sessionId) {
     add('hooks', 'this shell has no CLAUDE_CODE_SESSION_ID', 'Run `lab start` from a Claude Code session.');
   } else {
-    for (const event of REQUIRED_CANARIES) {
-      const canary = canaries.find((c) => c.event === event);
-      if (!canary || canary.sessionId !== sessionId) {
-        add('hooks', `the ${event} hook has not fired in this session`, 'Hooks may be off: close the session, run `npm run lab -- doctor`, start again.');
-      } else if (!versionAtLeast(canary.cliVersion, MIN_CLAUDE_CODE)) {
-        add('version', `Claude Code ${canary.cliVersion} is below the kit minimum ${MIN_CLAUDE_CODE}`, 'Connor runs `claude update` and starts a new session. If the update stops at an older version, he sets **Auto-update channel** to latest in `/config` and updates again.');
+    const fired = REQUIRED_CANARIES.filter((event) => canaries.some((c) => c.event === event && c.sessionId === sessionId));
+    for (const event of REQUIRED_CANARIES.filter((name) => !fired.includes(name))) {
+      add('hooks', `the ${event} hook has not fired in this session`, 'Hooks may be off: close the session, run `npm run lab -- doctor`, start again.');
+    }
+    if (fired.length > 0) {
+      const version = sessionVersion(canaries, sessionId);
+      if (version === null) {
+        add('version', 'no hook of this session could read the Claude Code version yet', 'Run `npm run lab -- next` once more. If it says this again, Connor starts a new session.');
+      } else if (!versionAtLeast(version, MIN_CLAUDE_CODE)) {
+        add('version', `Claude Code ${version} is below the kit minimum ${MIN_CLAUDE_CODE}`, 'Connor runs `claude update` and starts a new session. If the update stops at an older version, he sets **Auto-update channel** to latest in `/config` and updates again.');
       }
     }
   }
@@ -115,11 +129,25 @@ export function startProblems(deps) {
 
   if (status(root).length > 0) add('clean tree', 'there are uncommitted or untracked files', 'Commit them, or ask Connor what to do with them.');
 
-  // Fresh main: the local main is the remote's.
-  const main = tryGit(['rev-parse', '--verify', '--quiet', 'main^{commit}'], { cwd: root })?.trim() ?? null;
-  const origin = tryGit(['rev-parse', '--verify', '--quiet', 'origin/main^{commit}'], { cwd: root })?.trim() ?? null;
-  if (main === null || origin === null) add('fresh main', 'main or origin/main is missing', 'Run `git fetch origin` and check the default branch is main.');
-  else if (main !== origin) add('fresh main', 'main is not at origin/main', 'Run `git switch main`, then `git pull`.');
+  // A cloud session may push only its own branch, so that branch carries one change.
+  const here = currentBranch(root);
+  if (env.CLAUDE_CODE_REMOTE === 'true' && here !== null && readState(root, here) !== null) {
+    add('cloud branch', `this cloud session's branch, ${here}, already carried a change`, 'Connor starts a new cloud session for the next one.');
+  }
+
+  // Fresh main: the change starts from GitHub's main as it is now, so a change that GitHub
+  // has just merged is in it. The local main may lag behind, but may hold nothing of its own.
+  let origin = null;
+  try {
+    deps.fetchMain();
+    origin = resolveCommit(root, 'origin/main');
+  } catch (error) {
+    add('fresh main', `GitHub's main could not be read (${firstLine(error)})`, 'Check the connection and `gh auth status`, and that the default branch is main. Then try again.');
+  }
+  if (origin !== null) {
+    const own = tryGit(['rev-list', '--count', 'origin/main..main'], { cwd: root })?.trim() ?? '0';
+    if (own !== '0') add('fresh main', `the local main has ${own} commit${own === '1' ? '' : 's'} that GitHub's main does not have`, 'Ask Connor what to do with them: a change starts from GitHub\'s main.');
+  }
 
   // Red main: only a failed run stops a start, not one still running.
   if (origin !== null && !deps.mainRedOk) {
@@ -137,25 +165,35 @@ export function startProblems(deps) {
   return problems;
 }
 
-// Begins the change: makes the branch (a cloud session keeps its claude/ branch), writes
-// the first state and takes the captured task. Returns {branch, state}.
+// Whether a branch name was used before: by a branch here, by one on GitHub, or by an earlier
+// change whose brief, notes and reviews are still in .lab/work/.
+const isTaken = (root, branch) =>
+  existsSync(branchDir(root, branch)) || ['heads', 'remotes/origin'].some((where) => tryGit(['rev-parse', '--verify', '--quiet', `refs/${where}/${branch}`], { cwd: root }) !== null);
+
+// Begins the change: makes the branch from GitHub's main (a session's own claude/ branch is
+// kept for its first change), writes the first state and takes the captured task. Returns
+// {branch, state}.
 //   redMain  the failed runs' names when main is red: the change then waits on a card
 //            for Connor's `main red ok <reason>` before anything else
 export function beginChange({ root, task, project, redMain = null }) {
   let branch = currentBranch(root);
-  if (branch === null || !branch.startsWith('claude/')) {
+  if (branch !== null && branch.startsWith('claude/') && readState(root, branch) === null) {
+    // A branch the session came with, with nothing of its own yet, starts from GitHub's main too.
+    tryGit(['merge', '--quiet', '--ff-only', 'origin/main'], { cwd: root });
+  } else {
     const slug = slugOf(task.text);
     branch = `lab/${slug}`;
-    for (let n = 2; tryGit(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: root }) !== null; n += 1) {
-      branch = `lab/${slug}-${n}`;
-    }
-    git(['switch', '--quiet', '--create', branch, 'main'], { cwd: root });
+    for (let n = 2; isTaken(root, branch); n += 1) branch = `lab/${slug}-${n}`;
+    git(['switch', '--quiet', '--create', branch, '--no-track', 'origin/main'], { cwd: root });
+    // The local main follows, where nothing stands in the way: it only moves forward, and
+    // git leaves it alone while another checkout of the repository has it open.
+    tryGit(['fetch', '--quiet', '.', 'refs/remotes/origin/main:refs/heads/main'], { cwd: root });
   }
-  if (readState(root, branch) !== null) throw new Error(`a change is already in progress on ${branch}: run \`npm run lab -- next\``);
   // The lane starts at the bottom and only rises: the brief predicts it, the diff sets it.
   const lane = 'docs';
   const state = {
-    base: resolveCommit(root, 'main'),
+    base: leftMainAt(root),
+    startedAt: new Date().toISOString(),
     phase: 'brief',
     lane: { predicted: lane, computed: null, labeled: null, raised: null, effective: lane, reasons: ['no change yet'] },
     task: { text: task.text, promptSha256: task.promptSha256 },
@@ -174,14 +212,59 @@ export function beginChange({ root, task, project, redMain = null }) {
     state.pendingCard = { id: 'red-main', replies: ['main red ok <reason>', 'stop'] };
   }
   writeState(root, branch, state);
-  withLock(root, () => rmSync(join(workDir(root), 'pending-task.json'), { force: true }));
+  dropPendingTask(root);
   return { branch, state };
 }
+
+export function dropPendingTask(root) {
+  withLock(root, () => rmSync(pendingPath(root), { force: true }));
+}
+
+// Puts the captured task off until the change on `branch` is merged.
+export function keepWaiting(root, branch) {
+  const task = pendingTask(root);
+  if (task !== null) savePendingTask(root, { ...task, waitsFor: branch });
+}
+
+export function savePendingTask(root, task) {
+  assertValid(loadSchema('pending-task'), task, 'pending-task.json');
+  withLock(root, () => {
+    const path = pendingPath(root);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(`${path}.tmp`, `${JSON.stringify(task, null, 2)}\n`);
+    renameSync(`${path}.tmp`, path);
+  });
+}
+
+// The first line of a task, short enough for a card.
+export function titleOf(text, max = 70) {
+  const line = text.split('\n')[0].trim();
+  return line.length > max ? `${line.slice(0, max - 3)}...` : line;
+}
+
+// The commit where the current branch left GitHub's main: what a change is compared with.
+export const leftMainAt = (root) => tryGit(['merge-base', 'origin/main', 'HEAD'], { cwd: root })?.trim() ?? resolveCommit(root, 'origin/main');
+
+// How Connor goes on after a merged change. A cloud session carries one change, so there the
+// next one needs a new session, and a task that waits has to be typed again in it.
+//   waiting  the title of the task that waits, or null
+export function nextTaskLine(waiting, env = process.env) {
+  const isCloud = env.CLAUDE_CODE_REMOTE === 'true';
+  if (waiting === null) return `For the next change, Connor ${isCloud ? 'starts a new cloud session and types `/lab` and what he wants there' : 'types `/clear`, then `/lab` and what he wants'}.`;
+  return `A new task is waiting: "${waiting}". Connor ${isCloud ? 'starts a new cloud session and types it again there' : 'types `/clear`, then `/lab` to start it'}.`;
+}
+
+const firstLine = (error) => {
+  const text = String(error?.stderr ?? '').trim() || String(error?.message ?? error);
+  return text.split('\n')[0].trim().slice(0, 160);
+};
+
+export const pendingPath = (root) => join(workDir(root), 'pending-task.json');
 
 // The task the prompt hook captured, or null.
 export function pendingTask(root) {
   try {
-    const value = JSON.parse(readFileSync(join(workDir(root), 'pending-task.json'), 'utf8'));
+    const value = JSON.parse(readFileSync(pendingPath(root), 'utf8'));
     return assertValid(loadSchema('pending-task'), value, 'pending-task.json');
   } catch (error) {
     if (error.code === 'ENOENT') return null;

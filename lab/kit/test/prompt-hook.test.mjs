@@ -261,6 +261,62 @@ test('hook: the task typed with /lab is copied word for word', (t) => {
   assert.equal(JSON.parse(readFileSync(path.join(repo.root, '.lab', 'work', 'pending-task.json'), 'utf8')).text, pending.text);
 });
 
+test('hook: a budget that is used up can be raised before any call was stopped, and beside another card', (t) => {
+  const spent = { ceilingUsd: 3, prSpendUsd: 3.2, raisesUsd: [] };
+  const repo = labRepo(t, newState({ budget: spent }));
+  // Only `lab status` ran since the ceiling was reached, so no denial has written a card.
+  assert.equal(prompt(repo, 'budget +2').out, "lab: recorded Connor's reply `budget +2`.\n");
+  assert.deepEqual(readState(repo.root, 'lab/x').budget.raisesUsd, [2]);
+  // Enough now: a second one is not a reply to anything.
+  assert.equal(prompt(repo, 'budget +2').out, '');
+  // The question that waited keeps waiting, and no other reply slips in with the pause.
+  const door = { id: 'one-way-door', replies: ['go', 'stop'] };
+  writeState(repo.root, 'lab/x', newState({ budget: spent, pendingCard: door }));
+  assert.equal(prompt(repo, 'gate change').out, '');
+  prompt(repo, 'budget +2');
+  assert.deepEqual([readState(repo.root, 'lab/x').budget.raisesUsd, readState(repo.root, 'lab/x').pendingCard], [[2], door]);
+});
+
+test('hook: a lab command closes the books, so what was said before is not charged to what comes next', (t) => {
+  const repo = labRepo(t);
+  const file = path.join(repo.root, '..', 's1.jsonl');
+  const paid = () => JSON.parse(readFileSync(path.join(repo.root, '.lab', 'work', 'metered.json'), 'utf8'))[file];
+  // The first message of a session: there is no transcript yet, and nothing to leave out.
+  prompt(repo, '/lab one', { transcript_path: file });
+  assert.deepEqual(paid(), { offset: 0 });
+  // A line that is still being written belongs to what comes next, however long it is.
+  const said = `${JSON.stringify({ type: 'assistant', text: 'é'.repeat(70_000) })}\n`;
+  const half = `{"type":"assistant","text":"${'x'.repeat(100_000)}`;
+  writeFileSync(file, said + half);
+  prompt(repo, '/lab two', { transcript_path: file });
+  assert.deepEqual(paid(), { offset: Buffer.byteLength(said) });
+  // Talk between, then the command without a task, a change to go on with, a review to make.
+  let text = said;
+  for (const typed of ['/lab', '/lab-resume 12', '/lab-review pr 4']) {
+    text += said;
+    writeFileSync(file, text);
+    prompt(repo, 'what does this function do?', { transcript_path: file });
+    assert.equal(paid().offset, Buffer.byteLength(text) - Buffer.byteLength(said), 'plain talk closes nothing');
+    prompt(repo, typed, { transcript_path: file });
+    assert.equal(paid().offset, Buffer.byteLength(text), typed);
+  }
+  writeFileSync(file, 'x'.repeat(200_000));
+  prompt(repo, '/lab three', { transcript_path: file });
+  assert.deepEqual(paid(), { offset: 0 }, 'no whole line yet');
+});
+
+test('hook: a second task that takes the place of one that waits keeps its title', (t) => {
+  const repo = labRepo(t);
+  const pending = () => JSON.parse(readFileSync(path.join(repo.root, '.lab', 'work', 'pending-task.json'), 'utf8'));
+  prompt(repo, '/lab add a map\n\nWith zoom.');
+  assert.equal(pending().replaces, undefined);
+  prompt(repo, '/lab add a map\n\nWith zoom.');
+  assert.equal(pending().replaces, undefined, 'the same words again');
+  prompt(repo, '/lab add a legend');
+  assert.deepEqual([pending().text, pending().replaces], ['add a legend', 'add a map']);
+  assert.deepEqual(validate(loadSchema('pending-task'), pending()), []);
+});
+
 test('hook: it leaves a canary, and never blocks a prompt', (t) => {
   const repo = labRepo(t);
   assert.equal(prompt(repo, 'hello', { session_id: 'session-4' }).code, 0);

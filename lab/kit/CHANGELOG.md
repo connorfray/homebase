@@ -1,5 +1,45 @@
 # Lab kit changelog
 
+## 0.1.8
+
+- `/lab` starts in a new session. As the first message of a session it was refused with
+  "Claude Code unknown is below the kit minimum": the first hooks of a session run before
+  its transcript names a version. Now the newest hook of the session that could read the
+  version speaks for all of them. If none could, `/lab` says that, and not that Claude Code
+  is too old. `/lab-doctor` judges the hooks the same way.
+- `/lab-resume` notices a PR that GitHub merged by itself. It looked only for open PRs, so
+  without a number it said that the change has no PR yet. With a number it could stop on the
+  branch, which GitHub deletes after the merge. The number of an older PR no longer marks the
+  change in progress as done, and the lab says when commits made after a merged PR are not in
+  main.
+- `/lab` and a new task on the branch of a finished change starts that task. It printed only
+  `SHIPPED`, and the task was not started. The new change begins at GitHub's main of that
+  moment, so nobody has to switch to main and pull first. While the last change is not
+  merged yet, or another is in progress, the lab says so and keeps the task, and asks until
+  Connor decides: `/lab-resume` goes on with that change, and `/lab` starts the task after its
+  merge. It no longer takes the new words for the change it already has.
+- A new change never gets the branch name of an earlier one. It would have found that one's
+  brief and reviews.
+- A change pays for its own part of a session: from the message that named the task, and not
+  after it is merged. It was charged for the whole session, so talk before a change could
+  use up its budget. Two changes in one session each pay for their own part.
+- During a budget pause the lab's own `next`, `start`, `status`, `resume`, `doctor` and
+  `note` still work, and a reviewer can still hand in its report. `next` shows the pause as a
+  question, and `budget +<N>` counts at any point of it.
+- A reviewer's finding can be proven. A test written as bare statements, without `test(...)`
+  around them, ran as no test at all, and the finding stayed inconclusive. The lab now wraps
+  it. When a proof still gives no answer, the lab prints what the run left and has the lead
+  write a test of its own.
+- The steps after a fix lead on. `next` asked for a review and `review-brief` for the checks,
+  in a circle. Now the checks come first, then the review, also after a late commit. When two
+  rounds have found something, a small last fix goes on to the receipt, and a larger one is a
+  question for Connor.
+- The lint check leaves out `lab-repro/`, where a finding's test is kept. It counted that file,
+  so the checks after a fix failed.
+- A question for Connor comes back when a budget pause or a refused edit took its place.
+- The lab does not nudge a session to go on once its change is merged, or while Connor has yet
+  to say which of two changes goes first.
+
 ## 0.1.7
 
 - A kit update may change a workflow. The gate compared every file of an update with the

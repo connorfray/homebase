@@ -169,20 +169,22 @@ test('a seat that could not be captured runs again', (t) => {
   assert.match(lab('review-brief').out, /review-brief-1-1\.md and follow it\./);
 });
 
-test('round 2 reviews the new head and re-checks fixed findings; a third round goes to Connor', (t) => {
-  const { repo, lab, report } = change(t, { lane: 'standard' });
+test('round 2 reviews the new head and re-checks fixed findings; a round counts when it found something', (t) => {
+  const { repo, lab, report, state } = change(t, { lane: 'standard' });
   lab('review-brief');
   report(1, 1, [P1]);
   // The finding is fixed (the findings step marks it so) and the fix is committed.
-  const file = reviewPath(repo.root, 'lab/x', 1, 1);
-  const review = JSON.parse(readFileSync(file, 'utf8'));
-  review.findings[0].status = 'fixed';
-  repo.write('.lab/work/lab/x/review-1-1.json', JSON.stringify(review));
+  const settle = (round) => {
+    const review = JSON.parse(readFileSync(reviewPath(repo.root, 'lab/x', round, 1), 'utf8'));
+    review.findings[0].status = 'fixed';
+    repo.write(`.lab/work/lab/x/review-${round}-1.json`, JSON.stringify(review));
+  };
+  settle(1);
   repo.write('src/cart.ts', 'export const total = (qty = 1) => 2 * qty;\n');
   repo.commit('Multiply by quantity');
   // The new tree has no passing check yet, so no seat is handed out for it.
   const early = lab('review-brief');
-  assert.deepEqual([early.code, early.out], [1, 'No check has passed on this tree yet.\nRun `npm run lab -- check` first: a reviewer reads code that passes its checks.\n']);
+  assert.deepEqual([early.code, early.out], [1, 'No check has run on this tree yet.\nRun `npm run lab -- check` first: a reviewer reads code that passes its checks.\n']);
   assert.equal(listBriefs(repo.root, 'lab/x').some((b) => b.round === 2), false);
   updateState(repo.root, 'lab/x', (s) => { s.checks = [passed(repo, { exit: 1, failKind: 'assertion' }), passed(repo, { name: 'e2e', flaky: true })]; });
   assert.match(lab('review-brief').out, /^These checks fail on this tree: unit\.\n/);
@@ -195,14 +197,47 @@ test('round 2 reviews the new head and re-checks fixed findings; a third round g
   assert.match(brief.text, /Re-check that each of these is fixed:\n- R1-1-1 \(P1\) src\/cart\.ts lines 1 to 1: Total ignores quantity\./);
   assert.equal(existsSync(path.join(repo.root, '.lab', 'work', 'lab', 'x', 'review-diff-2.patch')), true);
   report(2, 1);
-  // The code changes once more: there is no round 3.
-  repo.write('src/cart.ts', 'export const total = (qty = 1) => 3 * qty;\n');
-  repo.commit('Change again');
-  updateState(repo.root, 'lab/x', (s) => { s.checks = [passed(repo)]; });
+  // A push after a clean round, a CI fix say, gets fresh seats too.
+  const edit = (text, message) => {
+    repo.write('src/cart.ts', text);
+    repo.commit(message);
+    updateState(repo.root, 'lab/x', (s) => { s.checks = [passed(repo)]; });
+  };
+  edit('export const total = (qty = 1) => 3 * qty;\n', 'A CI fix');
+  assert.match(lab('next').out, /^Step 6, review \(lane standard\): 0 of 1 seats have reviewed this tree\./);
+  assert.match(lab('review-brief').out, /^Step 6, review: round 3, 1 seat\./);
+  report(3, 1, [P1]);
+  settle(3);
+  // Two rounds have found something now, and there is no further one. A small fix after the
+  // last goes on to the receipt, which records it as not reviewed.
+  edit('export const total = (qty = 1) => 4 * qty;\n', 'Fix what the last round found');
+  assert.match(lab('next').out, /^Step 8, receipt \(lane standard\)\./);
+  assert.equal(state().phase, 'receipt');
+  // More than a small fix is for Connor, who reads what can be done.
+  edit('export const x = 1;\n'.repeat(60), 'A lot more');
+  const card = lab('next');
+  assert.match(card.out, /^NEEDS CONNOR: 2 review rounds found something, and more than 40 lines changed after the last one\.\n.*\nRecommendation: take back what the last fixes did not need\./);
+  assert.equal(state().phase, 'review');
   const third = lab('review-brief');
-  assert.equal(third.code, 0);
-  assert.match(third.out, /^NEEDS CONNOR: 2 review rounds are done and the code changed again\./);
-  assert.equal(listBriefs(repo.root, 'lab/x').some((b) => b.round === 3), false);
+  assert.deepEqual([third.code, third.out], [0, card.out]);
+  assert.equal(listBriefs(repo.root, 'lab/x').some((b) => b.round === 4), false);
+  // Taken back, the change goes on.
+  edit('export const total = (qty = 1) => 4 * qty;\n', 'Take back the rest');
+  assert.match(lab('next').out, /^Step 8, receipt/);
+});
+
+test('a commit after the review goes back to the checks, and to the seats when it is not small', (t) => {
+  const { repo, lab, report, state } = change(t, { lane: 'standard' });
+  lab('review-brief');
+  report(1, 1);
+  assert.match(lab('next').out, /^Step 8, receipt/);
+  // `lab pr` would refuse this head, and send the lead back to `next`.
+  repo.write('src/more.ts', 'export const more = 1;\n'.repeat(41));
+  repo.commit('One more thing');
+  assert.match(lab('next').out, /^Step 5, check \(lane standard\)\. No check has run on this tree yet\./);
+  updateState(repo.root, 'lab/x', (s) => { s.checks = [passed(repo)]; });
+  assert.match(lab('next').out, /^Step 6, review \(lane standard\): 0 of 1 seats have reviewed this tree\./);
+  assert.equal(state().phase, 'review');
 });
 
 test('docs and quick changes have no seats', (t) => {

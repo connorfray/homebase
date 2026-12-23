@@ -61,14 +61,16 @@ export function offeredKind(template) {
 }
 
 // Decides what a message does, given the pending card ({id, replies}) or none.
+//   isPaused  whether the change's budget is used up: `budget +<N>` then counts even before
+//             a call was stopped and the pause's own card written
 // Returns {record: true, reply, answersCard} or {record: false}.
-export function judgeMessage(message, pendingCard) {
+export function judgeMessage(message, pendingCard, isPaused = false) {
   const reply = parseReply(message);
   if (reply === null) return { record: false };
   const offered = (pendingCard?.replies ?? []).map(offeredKind);
   // `stop` and `lane <x>` are listed on cards too, but never close one.
   if (reply.always) return { record: true, reply, answersCard: false };
-  if (!offered.includes(reply.kind)) return { record: false };
+  if (!offered.includes(reply.kind)) return isPaused && reply.kind === 'budget' ? { record: true, reply, answersCard: false } : { record: false };
   return { record: true, reply, answersCard: true };
 }
 

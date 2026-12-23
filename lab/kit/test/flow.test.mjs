@@ -203,6 +203,39 @@ test('the build step says what to do next from what is on disk', (t) => {
   assert.match(committed.out, /When the change is committed, run `npm run lab -- check`\./);
 });
 
+test('next stops at a budget that is used up, and says how Connor goes on', (t) => {
+  const spent = { budget: { ceilingUsd: 1.5, prSpendUsd: 1.62, raisesUsd: [] } };
+  const { lab, state, repo } = change(t, { phase: 'build', extra: spent });
+  const pause = lab('next');
+  assert.match(pause.out, /^NEEDS CONNOR: the budget of this change is used up\.\nSpent: \$1\.62 of \$1\.50, an estimate at list prices\. The change is at step build\./);
+  assert.match(pause.lines.at(-1), /^Reply with one of these, as your whole message: `budget \+<N>`, `stop`$/);
+  assert.ok(pause.lines.length <= MAX_LINES);
+  assert.deepEqual(state().pendingCard, { id: 'guard-G13', replies: ['budget +<N>', 'stop'] });
+  updateState(repo.root, 'lab/x', (s) => {
+    s.budget.raisesUsd.push(2);
+    delete s.pendingCard;
+  });
+  assert.match(lab('next').out, /^Step 4, build/);
+  // A PR that is out waits for CI, not for money.
+  updateState(repo.root, 'lab/x', (s) => Object.assign(s, spent, { phase: 'ci' }));
+  assert.match(lab('next').out, /^The PR is ready and CI is running\./);
+});
+
+test("a step's question can still be answered after another card took its place", (t) => {
+  for (const [phase, id, reply] of [['door', 'one-way-door', 'go'], ['red-main', 'red-main', 'main red ok <reason>']]) {
+    // The guard's own card, say for a protected file, was answered: no card is left.
+    const { lab, state, repo } = change(t, { phase });
+    assert.match(lab('next').out, /^NEEDS CONNOR: /);
+    assert.deepEqual(state().pendingCard, { id, replies: [reply, 'stop'] }, phase);
+    // A pause leaves the question alone.
+    updateState(repo.root, 'lab/x', (s) => {
+      s.budget.prSpendUsd = 9;
+    });
+    assert.match(lab('next').out, /^NEEDS CONNOR: the budget of this change is used up\./);
+    assert.equal(state().pendingCard.id, id);
+  }
+});
+
 test('note: plain notes and handoff notes for the current head', (t) => {
   const { lab, repo } = change(t, { phase: 'build' });
   assert.equal(lab('note', 'tried a CSS variable;\n  it flickered on load').out, 'Note saved.\n');

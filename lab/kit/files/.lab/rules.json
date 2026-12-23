@@ -99,7 +99,7 @@
     {
       "id": "G13",
       "tools": ["Bash", "PowerShell", "Monitor", "Edit", "Write", "NotebookEdit", "Agent", "WebFetch", "WebSearch", "SubagentHandback", "mcp__*"],
-      "pattern": "every matched call except Read, Grep and Glob, once the PR's spend is at or above its ceiling plus Connor's `budget +N` raises",
+      "pattern": "every matched call except Read, Grep and Glob, a reviewer's report, and the lab's own next, start, status, resume, doctor and note, once the PR's spend is at or above its ceiling plus Connor's `budget +N` raises",
       "lanes": "all",
       "decision": "deny",
       "fail": "open"

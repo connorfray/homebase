@@ -146,8 +146,22 @@ test('canaries: every hook must have fired in this session, on a supported versi
   // Another session's canaries vouch for nothing.
   const other = report({ ...SESSION, CLAUDE_CODE_SESSION_ID: 's2' });
   assert.ok(other.every((r) => r.status === 'fail' && /in another session/.test(r.detail)));
-  recordCanary(repo.root, { event: 'Stop', cliVersion: '2.1.300', permissionMode: 'auto', sessionId: 's1', at: ISO });
-  assert.ok(report().find((r) => r.name === 'hook Stop').detail.endsWith(`below ${MIN_CLAUDE_CODE}`));
+  // The session's version is the newest one a hook read. After `claude update` and
+  // `claude --continue` the hooks that fired before the update stand under the new one.
+  const later = (minutes) => new Date(Date.parse(ISO) + minutes * 60_000).toISOString();
+  recordCanary(repo.root, { event: 'Stop', cliVersion: '2.1.300', permissionMode: 'auto', sessionId: 's1', at: later(1) });
+  assert.ok(report().every((r) => r.status === 'fail' && r.detail.endsWith(`below ${MIN_CLAUDE_CODE}`)));
+  recordCanary(repo.root, { event: 'PreToolUse', cliVersion: MIN_CLAUDE_CODE, permissionMode: 'auto', sessionId: 's1', at: later(2) });
+  assert.deepEqual(report().map((r) => r.status), HOOK_EVENTS.map(() => 'ok'));
+  // The first hooks of a new session cannot read the version yet: the session's own
+  // version, which a later hook read, stands for them.
+  const fired = (event, cliVersion) => recordCanary(repo.root, { event, cliVersion, permissionMode: 'auto', sessionId: 's1', at: later(3) });
+  for (const event of ['SessionStart', 'UserPromptSubmit']) fired(event, 'unknown');
+  fired('Stop', MIN_CLAUDE_CODE);
+  assert.deepEqual(report().map((r) => r.status), HOOK_EVENTS.map(() => 'ok'));
+  assert.equal(report()[0].detail, `fired ${later(3)} (Claude Code ${MIN_CLAUDE_CODE}, auto mode)`);
+  for (const event of HOOK_EVENTS) fired(event, 'unknown');
+  assert.ok(report().every((r) => r.status === 'unknown' && /no hook of this session could read the Claude Code version yet$/.test(r.detail)));
   assert.ok(report({}).every((r) => r.status === 'unknown'));
 });
 
