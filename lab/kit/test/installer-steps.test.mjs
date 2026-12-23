@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import { askCommands, buildRelease, COMMAND_NAMES, guardCanary, KIT, kitVersion, proposalsFor, runInstall, writeKit } from '../bin/installer.mjs';
 import { checkKitReceipt } from '../files/.lab/lib/gate-run.mjs';
 import { MERGE_TARGETS } from '../files/.lab/lib/merge.mjs';
-import { makeRepo } from './helpers.mjs';
+import { homebaseClone, makeRepo } from './helpers.mjs';
 
 const BRANCH = `lab/install-kit-${kitVersion()}`;
 
@@ -19,8 +19,7 @@ function setup(t, pkg = { name: 'pilot', private: true, scripts: { lint: 'eslint
   const repo = makeRepo(t);
   repo.write('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
   repo.commit('the app');
-  const homebase = makeRepo(t);
-  homebase.git('update-ref', 'refs/remotes/origin/main', 'main');
+  const homebase = homebaseClone(t);
   const { CLAUDECODE: _c, ...env } = repo.env;
   return { repo, homebase, env };
 }

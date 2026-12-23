@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { installProblems, kitVersion, runInstall, writeKit } from '../bin/installer.mjs';
 import { ACTIONS_APP_ID, MERGE_OPTIONS, rulesetBody, RULESET_NAME, setupRepo } from '../bin/setup.mjs';
 import { mergeClaudeMd, mergeLines, mergeSettings, unmergeClaudeMd, unmergeLines, unmergeSettings } from '../files/.lab/lib/merge.mjs';
-import { makeRepo } from './helpers.mjs';
+import { homebaseClone, makeRepo } from './helpers.mjs';
 
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
 const lab = JSON.parse(read('../merge/settings.lab.json'));
@@ -119,8 +119,7 @@ test('uninstall removes the kit on its own branch and keeps what is the project\
   repo.write('.claude/settings.json', `${JSON.stringify({ permissions: { allow: ['Bash(npm test)'] } }, null, 2)}\n`);
   repo.commit('the app');
   const before = Object.fromEntries(['package.json', '.gitignore', 'CLAUDE.md', '.claude/settings.json'].map((file) => [file, readFileSync(path.join(repo.root, file), 'utf8')]));
-  const homebase = makeRepo(t);
-  homebase.git('update-ref', 'refs/remotes/origin/main', 'main');
+  const homebase = homebaseClone(t);
   const { CLAUDECODE: _c, ...env } = repo.env;
   runInstall({ project: repo.root, homebase: homebase.root, mode: 'install', env });
   repo.git('switch', '-q', 'main');

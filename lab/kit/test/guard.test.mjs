@@ -325,9 +325,9 @@ test('G3: the repository a command names is the one that is checked', () => {
   assert.equal(at('git -C ../other commit -m x').rule, 'G3');
   assert.equal(at('git commit -m x').decision, 'allow');
   at('GIT_DIR=/r/.git GIT_WORK_TREE=/r git commit -m x');
-  assert.deepEqual(seen.at(-1), { dirs: [], gitDir: '/r/.git', workTree: '/r' });
+  assert.deepEqual(seen.at(-1), { dirs: [], gitDir: '/r/.git', workTree: '/r', inGitBash: true });
   at('git --git-dir=/q/.git --work-tree /q commit -m x');
-  assert.deepEqual(seen.at(-1), { dirs: [], gitDir: '/q/.git', workTree: '/q' });
+  assert.deepEqual(seen.at(-1), { dirs: [], gitDir: '/q/.git', workTree: '/q', inGitBash: true });
   // A `cd` earlier in the line counts like a -C in front.
   assert.equal(at('cd ../other && git commit -m x').rule, 'G3');
   at('cd app; git -C sub commit -m x');

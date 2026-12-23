@@ -4,7 +4,8 @@
 //   G11  a lab-reviewer's report must match its brief, the current tree and the schema
 //   G12  WebFetch, WebSearch and MCP tools: outside text is logged, denied on critical
 //        changes unless Connor typed `allow web`; an MCP tool that is not on the read-only
-//        allowlist or the project's `extraMcpTools` is denied in every lane
+//        allowlist or the project's `extraMcpTools` is denied in every lane. The lab's own
+//        tools and two of the desktop app's are neither outside text nor denied
 //   G14  MCP tools that merge, delete, or write files or branches on GitHub
 //   GC5  a lab-reviewer may not read lab state, ignored files, .git/ or another working
 //        copy of the repository, so nothing left there can coach it
@@ -20,6 +21,10 @@ export const isMcpTool = (tool) => tool.startsWith('mcp__');
 const REVIEW_PROMPT = /^Read \.lab\/work\/(.+)\/review-brief-([1-9]\d*)-([1-9]\d*)\.md and follow it\.$/;
 // homebase-lab's own tools, under whatever name the connector gives the server.
 const LAB_TOOL = /^mcp__[A-Za-z0-9_-]*homebase[_-]lab__lab_[a-z_]+$/;
+// Two tools of the Claude desktop app, which asks its sessions to call them: the plan pane
+// and the box under a closing message. They only draw in the app. They are named one by
+// one, since others of the app start sessions and tasks.
+const APP_TOOLS = new Set(['mcp__ccd_turn__update_plan', 'mcp__ccd_turn__wrap_up']);
 // The action an MCP tool name ends in, after the server part.
 const GITHUB_WRITE =
   /^(merge_|delete_|push_|create_or_update_file|create_branch|create_repository|fork_repository|update_ref|update_pull_request_branch|enable_.*auto_?merge)/i;
@@ -74,7 +79,7 @@ export function decideAgent(call, active, context) {
 export function decideOutside(call, active, context, rules) {
   const { tool } = call;
   const mcp = isMcpTool(tool);
-  if (mcp && LAB_TOOL.test(tool)) return null;
+  if (mcp && (LAB_TOOL.test(tool) || APP_TOOLS.has(tool))) return null;
   if (mcp && GITHUB_WRITE.test(mcpAction(tool))) {
     // G12 leaves these to G14, so removing G14 is what lets them through.
     return active.has('G14')

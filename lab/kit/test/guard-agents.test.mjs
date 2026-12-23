@@ -124,6 +124,17 @@ test("G12: homebase-lab's own lab_* tools pass in every lane, unlogged", () => {
   assert.equal(call('mcp__claude_ai_homebase_lab__delete_lab_data', {}).rule, 'G14');
 });
 
+test("G12: the desktop app's tools for the plan and the wrap-up pass in every lane, unlogged", () => {
+  for (const tool of ['mcp__ccd_turn__update_plan', 'mcp__ccd_turn__wrap_up']) {
+    for (const lane of ['docs', 'quick', 'standard', 'critical']) assert.deepEqual(call(tool, {}, { lane }), { decision: 'allow' }, `${tool} in ${lane}`);
+  }
+  // By name only: the app's other tools start sessions and tasks, and a server can carry
+  // any name it likes.
+  for (const tool of ['mcp__ccd_turn__update_plan_and_run', 'mcp__ccd_turn__start', 'mcp__ccd_session__start_session', 'mcp__ccd_session__spawn_task', 'mcp__ccd_view__show_pane', 'mcp__other__wrap_up', 'mcp__MCP__ccd_turn__wrap_up']) {
+    assert.equal(call(tool, {}).rule, 'G12', tool);
+  }
+});
+
 test('G14: GitHub MCP tools that merge, delete or write are denied, listed or not', () => {
   const listed = { ...rules, mcpReadOnly: ['mcp__github__*', 'mcp__claude_ai_GitHub_API__*'] };
   for (const tool of [

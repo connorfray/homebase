@@ -14,7 +14,8 @@ const KIT_FILES = fileURLToPath(new URL('../files/', import.meta.url));
 export function makeRepo(t, { kit = false } = {}) {
   // The native form expands Windows short names (RUNNER~1), as git itself does.
   const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'lab-kit-repo-')));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  // Windows keeps a folder for as long as a program that is just ending still uses it.
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const root = path.join(base, 'repo');
   mkdirSync(root);
   const emptyConfig = path.join(base, 'gitconfig');
@@ -48,6 +49,26 @@ export function makeRepo(t, { kit = false } = {}) {
   write('README.md', '# Test repo\n');
   commit('first commit');
   return { root, env, git, write, commit };
+}
+
+// A stand-in for the homebase clone the installer runs from: on main, with nothing changed,
+// and with a repository in GitHub's place that has the same main.
+//   files  what the clone holds, as {path: text}
+// `publish` puts a commit on GitHub's main that the clone does not have yet.
+export function homebaseClone(t, files = {}) {
+  const repo = makeRepo(t);
+  for (const [file, text] of Object.entries(files)) repo.write(file, text);
+  repo.commit('the kit');
+  const github = path.join(path.dirname(repo.root), 'github.git');
+  repo.git('clone', '--quiet', '--bare', repo.root, github);
+  repo.git('remote', 'add', 'origin', github);
+  repo.git('fetch', '--quiet', 'origin');
+  repo.git('branch', '--quiet', '--set-upstream-to', 'origin/main');
+  const publish = (message) => {
+    const commit = repo.git('-C', github, 'commit-tree', 'main^{tree}', '-p', 'main', '-m', message);
+    repo.git('-C', github, 'update-ref', 'refs/heads/main', commit);
+  };
+  return { ...repo, github, publish };
 }
 
 // True for a hook group of code-widget, Connor's monitor of running sessions. The kit's

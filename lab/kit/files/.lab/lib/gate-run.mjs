@@ -179,16 +179,26 @@ export function gatherFacts({ root, base, head, pr, labelsEver, comments, config
   const kitFiles = lock === null ? [] : Object.keys(lock.files);
   const value = receipt.status === 'ok' ? receipt.value : null;
 
+  const baseContent = (path) => showFile(root, base, path);
   let kitReceipt;
+  // The items that count. Once the kit receipt holds, those in the kit's own files do not:
+  // each of these files is then the release's, whatever its lines look like. The release
+  // has no digest for a file that it only seeds, and without main's lock it may be an
+  // older one: those are held as in any PR.
+  let counted = items;
   if (value !== null && value.kind !== 'change') {
     try {
+      const source = kitRelease(value.kitCommit);
       kitReceipt = checkKitReceipt({
         receipt: value,
-        source: kitRelease(value.kitCommit),
+        source,
         lockVersion: lock?.kitVersion ?? null,
         changed: changedPaths.map((path) => ({ path, content: showFile(root, head, path) })),
-        baseContent: (path) => showFile(root, base, path),
+        baseContent,
       });
+      if (kitReceipt.ok && lock !== null) {
+        counted = items.filter(({ file }) => file === undefined || !Object.hasOwn(source.release.files, file));
+      }
     } catch (error) {
       kitReceipt = { ok: false, reason: `the release could not be read (${error.message})` };
     }
@@ -202,7 +212,7 @@ export function gatherFacts({ root, base, head, pr, labelsEver, comments, config
     botAuthor: pr.authorType === 'Bot' && BOTS.has(pr.authorLogin),
     receipt,
     reviewRecord,
-    diffGuard: (decided) => judge(items, ciLane, decided),
+    diffGuard: (decided) => judge(counted, ciLane, decided),
     // The receipt's own scope figures; the gate shows them, it does not rely on them.
     scope: value?.kind === 'change' ? value.scope : { unpredicted: [], growth: 0 },
     riskPaths: computed.riskPaths,
