@@ -62,17 +62,19 @@ function shipped(t) {
   };
   const body = prBody({ root: repo.root, branch: 'lab/x', state, briefText, receipt });
   const pr = (overrides = {}) => ({ number: 12, url: 'https://github.com/o/r/pull/12', headRef: 'lab/x', headSha: head, body, merged: false, state: 'open', ...overrides });
-  const resume = ({ runs = [run('lab-checks', 'completed', 'success')], prOverrides = {}, number, found = true, branchRuns } = {}) => {
+  //   found  whether the branch has an open PR;  last  its newest PR, open or not
+  const resume = ({ runs = [run('lab-checks', 'completed', 'success')], prOverrides = {}, number, found = true, last = null, branchRuns, waiting, checkout } = {}) => {
     const switched = [];
     const result = resumeChange({
       root: repo.root,
       number,
       project,
-      api: { getPrByNumber: (n) => (n === 12 ? pr(prOverrides) : null), findPr: () => (found ? pr(prOverrides) : null), mainRuns: () => runs, ...(branchRuns ? { branchRuns } : {}) },
-      checkout: (branch) => {
+      waiting,
+      api: { getPrByNumber: (n) => (n === 12 ? pr(prOverrides) : null), findPr: () => (found ? pr(prOverrides) : null), lastPr: () => last && pr(last), mainRuns: () => runs, ...(branchRuns ? { branchRuns } : {}) },
+      checkout: checkout ?? ((branch) => {
         switched.push(branch);
         repo.git('switch', '-q', branch);
-      },
+      }),
     });
     return { ...result, switched, text: result.lines.join('\n') };
   };
@@ -106,6 +108,36 @@ test('green CI on an open PR is SHIPPED; a merged PR is SHIPPED and the change i
   const merged = resume({ prOverrides: { merged: true, state: 'closed' } });
   assert.match(merged.text, /SHIPPED https:\/\/github\.com\/o\/r\/pull\/12$/);
   assert.equal(merged.phase, 'shipped');
+});
+
+test('a PR that GitHub merged by itself is found, though its branch is gone', (t) => {
+  const { repo, state, resume } = shipped(t);
+  const merged = { merged: true, state: 'closed' };
+  const text = 'PR #12 on `lab/x` is merged.\nFor the next change, Connor types `/clear`, then `/lab` and what he wants.\nSHIPPED https://github.com/o/r/pull/12';
+  // Without a number: the branch has no open PR any more.
+  const found = resume({ found: false, last: merged });
+  assert.deepEqual([found.text, found.phase, found.branch], [text, 'shipped', 'lab/x']);
+  assert.match(resume({ found: false, last: merged, waiting: 'Build your own track' }).text, /A new task is waiting: "Build your own track"\. Connor types `\/clear`, then `\/lab` to start it\.\nSHIPPED/);
+  // With a number, from another branch: there is nothing left to fetch or switch to.
+  repo.git('switch', '-q', 'main');
+  const gone = () => {
+    throw new Error("fatal: couldn't find remote ref lab/x");
+  };
+  const byNumber = resume({ number: 12, prOverrides: merged, checkout: gone });
+  assert.deepEqual([byNumber.text, byNumber.phase, byNumber.branch], [text, 'shipped', 'lab/x']);
+  assert.throws(() => resume({ number: 12, checkout: gone }), /couldn't find remote ref/, 'an open PR still needs its branch');
+  // Without a state here there is no phase to record, and the answer is the same.
+  rmSync(path.join(repo.root, '.lab', 'work', 'lab'), { recursive: true });
+  assert.deepEqual([resume({ number: 12, prOverrides: merged }).text, resume({ number: 12, prOverrides: merged }).phase], [text, undefined]);
+
+  // A merged PR of an earlier change, on a branch of the same name, is not this change's.
+  repo.git('switch', '-q', 'lab/x');
+  writeState(repo.root, 'lab/x', { ...state, phase: 'build' });
+  assert.match(resume({ found: false, last: { ...merged, headSha: 'f'.repeat(40) } }).text, /^This change has no PR yet\./);
+  assert.match(resume({ found: false, last: merged }).text, /SHIPPED/, 'the same head: Connor merged it by hand');
+  writeState(repo.root, 'lab/x', { ...state, phase: 'ci' });
+  assert.match(resume({ found: false, last: { ...merged, headSha: 'f'.repeat(40) } }).text, /SHIPPED/, 'at the CI step the newest PR is its own');
+  assert.match(resume({ found: false, last: { state: 'closed' } }).text, /NEEDS CONNOR: PR #12 was closed without merging\.$/);
 });
 
 test('pending CI says to come back; red CI sends the change back to the checks', (t) => {

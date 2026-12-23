@@ -10,7 +10,7 @@ import { unpinnedActions } from './gate-run.mjs';
 import { isIgnored } from './git.mjs';
 import { digestText } from './receipt.mjs';
 import { projectExtras, readCanaries } from './state.mjs';
-import { kitDrift, MIN_CLAUDE_CODE } from './start.mjs';
+import { kitDrift, MIN_CLAUDE_CODE, sessionVersion, versionAtLeast } from './start.mjs';
 
 export const HOOK_EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'SubagentStop', 'Stop', 'ConfigChange'];
 const MIN_GIT = [2, 40]; // GIT_ATTR_SOURCE, which every lab git call sets
@@ -245,7 +245,8 @@ export function githubDoctorApi(slug) {
 }
 
 // The last fire of each hook, and whether it was in this session and on a supported
-// Claude Code version.
+// Claude Code version. A hook that fired before the version could be read is judged by the
+// version another hook of the same session recorded.
 export function canaryReport({ root, env }) {
   const sessionId = env.CLAUDE_CODE_SESSION_ID;
   let canaries = [];
@@ -254,19 +255,16 @@ export function canaryReport({ root, env }) {
   } catch {
     // none
   }
-  const atLeast = (version) => {
-    const [a, b] = [String(version).split('.').map(Number), MIN_CLAUDE_CODE.split('.').map(Number)];
-    if (a.length < 3 || a.some(Number.isNaN)) return false;
-    for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i] > b[i];
-    return true;
-  };
+  const version = sessionVersion(canaries, sessionId);
   return HOOK_EVENTS.map((event) => {
     const canary = canaries.find((c) => c.event === event);
     if (!canary) return { name: `hook ${event}`, status: 'fail', detail: 'has never fired here' };
     if (!sessionId) return { name: `hook ${event}`, status: 'unknown', detail: `last fired ${canary.at}; this shell is not a Claude Code session` };
     if (canary.sessionId !== sessionId) return { name: `hook ${event}`, status: 'fail', detail: `last fired ${canary.at}, in another session` };
-    if (!atLeast(canary.cliVersion)) return { name: `hook ${event}`, status: 'fail', detail: `fired on Claude Code ${canary.cliVersion}, below ${MIN_CLAUDE_CODE}` };
-    return { name: `hook ${event}`, status: 'ok', detail: `fired ${canary.at} (Claude Code ${canary.cliVersion}, ${canary.permissionMode} mode)` };
+    const firedOn = canary.cliVersion === 'unknown' ? version : canary.cliVersion;
+    if (firedOn === null) return { name: `hook ${event}`, status: 'unknown', detail: `fired ${canary.at}; no hook of this session could read the Claude Code version yet` };
+    if (!versionAtLeast(firedOn, MIN_CLAUDE_CODE)) return { name: `hook ${event}`, status: 'fail', detail: `fired on Claude Code ${firedOn}, below ${MIN_CLAUDE_CODE}` };
+    return { name: `hook ${event}`, status: 'ok', detail: `fired ${canary.at} (Claude Code ${firedOn}, ${canary.permissionMode} mode)` };
   });
 }
 

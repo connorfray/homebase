@@ -10,16 +10,17 @@
 // session from running this script by hand.
 
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { transcriptEnd } from '../lib/capture.mjs';
 import { currentBranch } from '../lib/git.mjs';
 import { fireCanary } from '../lib/hook-util.mjs';
 import { maxLane } from '../lib/lanes.mjs';
 import { judgeMessage, taskOf } from '../lib/replies.mjs';
-import { assertValid } from '../lib/schema.mjs';
-import { loadSchema, updateState, withLock, workDir } from '../lib/state.mjs';
+import { savePendingTask } from '../lib/start.mjs';
+import { updateState } from '../lib/state.mjs';
 
 const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -34,13 +35,14 @@ function main() {
 
   const task = taskOf(prompt);
   if (task !== null) {
-    const pending = { text: task, promptSha256: sha256(prompt), sessionId, at };
-    assertValid(loadSchema('pending-task'), pending, 'pending-task.json');
-    withLock(ROOT, () => {
-      const path = join(workDir(ROOT), 'pending-task.json');
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(`${path}.tmp`, `${JSON.stringify(pending, null, 2)}\n`);
-      renameSync(`${path}.tmp`, path);
+    // The change pays for the session from here on, not for what was said before.
+    const offset = typeof input.transcript_path === 'string' ? transcriptEnd(input.transcript_path) : 0;
+    savePendingTask(ROOT, {
+      text: task,
+      promptSha256: sha256(prompt),
+      sessionId,
+      at,
+      ...(offset > 0 ? { transcript: { path: input.transcript_path, offset } } : {}),
     });
     return;
   }

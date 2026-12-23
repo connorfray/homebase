@@ -95,6 +95,29 @@ function readFrom(path, offset) {
   }
 }
 
+// The byte after the last whole line of a transcript as it is now, or 0 when there is none.
+export function transcriptEnd(path) {
+  let fd;
+  try {
+    fd = openSync(path, 'r');
+    const { size } = fstatSync(fd);
+    const buffer = Buffer.alloc(64 * 1024);
+    // From the end, block by block: the last line can be longer than one block.
+    for (let end = size; end > 0; ) {
+      const from = Math.max(0, end - buffer.length);
+      const read = readSync(fd, buffer, 0, end - from, from);
+      const at = buffer.subarray(0, read).lastIndexOf(0x0a);
+      if (at !== -1) return from + at + 1;
+      end = from;
+    }
+    return 0;
+  } catch {
+    return 0; // no transcript yet, or not readable: the meter then reads all of it
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 // The transcript of the subagent a hook fired in, or null. Claude Code names it only when
 // the subagent stops (`agent_transcript_path`), and keeps it at
 // <session transcript without .jsonl>/subagents/agent-<agent_id>.jsonl. That place is
@@ -111,9 +134,11 @@ export function agentTranscript(input) {
 // Prices the new part of a transcript and adds it to the change's meter and PR spend.
 // Returns the dollars added, or null when there is no change in progress. A transcript
 // that cannot be read marks the meter unreliable: unknown, never zero.
+// A finished change is not charged for what the session does next.
 export function meterTranscript(root, branch, transcriptPath, sessionId, prices) {
   let added = null;
   updateState(root, branch, (state) => {
+    if (state.phase === 'shipped') return;
     const { meter } = state;
     const prior = meter.transcripts[transcriptPath];
     let result;

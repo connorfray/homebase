@@ -224,7 +224,7 @@ export function nextStep({ root, branch, state, lanes, project }) {
         stop: true,
       };
     case 'shipped':
-      return { lines: ['SHIPPED'], stop: true };
+      return { lines: ['This change is merged. For the next one, Connor types `/clear`, then `/lab` and what he wants.', 'SHIPPED'], stop: true };
     default:
       return { lines: [`NEEDS CONNOR: the state names a step this kit does not know ("${state.phase}").`], stop: true };
   }

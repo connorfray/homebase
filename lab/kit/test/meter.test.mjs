@@ -165,7 +165,7 @@ test('overCeiling: at or above the ceiling plus raises; unknown is not over', ()
   }
 });
 
-test('G13: over the ceiling, every guarded tool pauses except Read, Grep and Glob', () => {
+test('G13: over the ceiling, every guarded tool pauses except what only looks', () => {
   const context = (budget) => ({
     lane: 'standard',
     branch: 'lab/x',
@@ -186,7 +186,6 @@ test('G13: over the ceiling, every guarded tool pauses except Read, Grep and Glo
     { tool: 'Agent', input: { subagent_type: 'lab-scout', prompt: 'x' } },
     { tool: 'WebSearch', input: { query: 'x' } },
     { tool: 'WebFetch', input: { url: 'https://example.com' } },
-    { tool: 'SubagentHandback', input: { message: 'x' } },
     { tool: 'mcp__claude_ai_homebase_lab__lab_status', input: {} },
   ];
   for (const call of calls) {
@@ -196,6 +195,23 @@ test('G13: over the ceiling, every guarded tool pauses except Read, Grep and Glo
   for (const tool of ['Read', 'Grep', 'Glob']) {
     assert.equal(decide({ tool, input: { file_path: 'src/a.ts', pattern: 'x' } }, over, rules).decision, 'allow', tool);
   }
+  // Connor asks where things stand, or comes back to the change: the lab still answers, and
+  // the note that a pause needs can be written.
+  const shell = (command, tool = 'Bash') => decide({ tool, input: { command } }, over, rules).decision;
+  for (const command of [
+    'npm run lab -- status', 'npm run lab -- next', 'npm run lab -- start', 'npm run lab -- resume', 'npm run lab -- resume 12', ' npm run lab -- status\n',
+    'npm run lab -- doctor', 'npm run lab -- doctor --canaries', 'npm run --silent lab -- status',
+    'npm run lab -- note --handoff "Done: the track; it isn\'t tested (spend $1.62 of $1.50; next: tests)"', "npm run lab -- note 'tried `x` & failed'",
+  ]) {
+    for (const tool of ['Bash', 'PowerShell']) assert.equal(shell(command, tool), 'allow', `${tool}: ${command}`);
+  }
+  // Nothing rides along, and what does the work waits.
+  for (const command of [
+    'npm run lab -- status && npm test', 'npm run lab -- next; npx vitest run', 'npm run lab -- status | tee out.txt', 'npm run lab -- resume 12 & sleep 9',
+    'npm run lab -- note "$(npx vitest run)"', 'npm run lab -- note "`npm test`"', 'npm run lab -- note "a" && npm test', 'npm run lab -- note "a\\" ; npm test; echo "b"',
+    'npm run lab -- next\nnpm test', 'npm run lab -- check', 'npm run lab -- start; npm test', 'npm run lab -- pr', 'npm run lab -- note "a” ; npm test ; “b"', 'npm run lab -- status --retro', 'npm test # npm run lab -- status',
+  ]) assert.equal(shell(command), 'deny', command);
+  assert.equal(shell('npm run lab -- status', 'Monitor'), 'deny');
   // A raise lifts the pause; an unknown budget never pauses.
   const raised = context({ ceilingUsd: 10, prSpendUsd: 10.5, raisesUsd: [5] });
   assert.equal(decide(calls[0], raised, rules).decision, 'allow');

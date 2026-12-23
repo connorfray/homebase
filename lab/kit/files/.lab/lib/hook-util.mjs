@@ -1,7 +1,7 @@
 // Helpers shared by the kit's hook scripts.
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { recordCanary } from './state.mjs';
@@ -17,18 +17,47 @@ export function needsInstall(root, record) {
   return { needed: !existsSync(join(root, 'node_modules')) || recorded !== digest, digest };
 }
 
-// The CLI version, from the transcript (its lines carry it). "unknown" when it cannot be
-// read: the canary is still written, and `lab start` then refuses to count it.
-export function cliVersion(transcriptPath) {
+const VERSION_TAIL = 256 * 1024;
+
+// The last `size` bytes of a file, or null when it cannot be read.
+function tailOf(path, size) {
+  let fd;
   try {
-    for (const line of readFileSync(transcriptPath, 'utf8').split('\n', 50)) {
-      const version = line && JSON.parse(line).version;
-      if (typeof version === 'string') return version;
-    }
+    fd = openSync(path, 'r');
+    const end = fstatSync(fd).size;
+    const buffer = Buffer.alloc(Math.min(size, end));
+    readSync(fd, buffer, 0, buffer.length, end - buffer.length);
+    return buffer.toString('utf8');
   } catch {
-    // no transcript yet, or not readable
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
-  return 'unknown';
+}
+
+// The version of the newest line that names one, or null.
+function newestVersion(text) {
+  for (const line of text.split('\n').reverse()) {
+    try {
+      const { version } = JSON.parse(line);
+      if (typeof version === 'string' && /^\d+\.\d+\.\d+/.test(version)) return version;
+    } catch {
+      // not a whole line, or not one of Claude Code's
+    }
+  }
+  return null;
+}
+
+// The CLI version, from the transcript. Each line names the version that wrote it, so the
+// newest one counts: a session that goes on after an update still has the old lines.
+// "unknown" when there is none. That is normal for the first hooks of a new session, which
+// fire before Claude Code has written a line; sessionVersion() in start.mjs allows for it.
+export function cliVersion(transcriptPath) {
+  if (typeof transcriptPath !== 'string') return 'unknown';
+  const found = newestVersion(tailOf(transcriptPath, VERSION_TAIL) ?? '');
+  if (found !== null) return found;
+  // One very long line can fill the end of the file: look at all of it then.
+  return newestVersion(tailOf(transcriptPath, Number.MAX_SAFE_INTEGER) ?? '') ?? 'unknown';
 }
 
 // Records that a hook fired in this session (PROTOCOL.md section 12, "Canaries"). The

@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { repoSlug } from '../files/.lab/lib/git.mjs';
 import { digestText } from '../files/.lab/lib/receipt.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
-import { beginChange, kitDrift, MIN_CLAUDE_CODE, pendingTask, slugOf, startProblems } from '../files/.lab/lib/start.mjs';
-import { loadSchema, readState, recordCanary } from '../files/.lab/lib/state.mjs';
+import { beginChange, kitDrift, MIN_CLAUDE_CODE, pendingTask, sessionVersion, slugOf, startProblems } from '../files/.lab/lib/start.mjs';
+import { canaryPath, loadSchema, readState, recordCanary, updateState } from '../files/.lab/lib/state.mjs';
 import { makeRepo } from './helpers.mjs';
 
 const KIT_FILES = fileURLToPath(new URL('../files/', import.meta.url));
@@ -60,6 +60,7 @@ function ready(t, { task = '/lab fix the cart total' } = {}) {
     lock: lockOf(),
     task: pendingTask(repo.root),
     mainRedOk: false,
+    fetchMain: () => {},
     mainRuns: () => [{ name: 'lab-checks', status: 'completed', conclusion: 'success' }],
     ...overrides,
   });
@@ -96,12 +97,33 @@ test('each start-up check refuses on its own, with a fix', (t) => {
   const other = startProblems(deps({ env: { CLAUDE_CODE_SESSION_ID: 'session-2', CLAUDE_CODE_FORK_SUBAGENT: '0' } }));
   assert.deepEqual(checks(other), ['hooks', 'hooks', 'hooks']);
   assert.match(other[0].problem, /SessionStart hook has not fired in this session/);
-  recordCanary(repo.root, { event: 'PreToolUse', cliVersion: '2.1.353', permissionMode: 'auto', sessionId: SESSION, at: ISO });
+  const fired = (event, cliVersion, at = ISO) => recordCanary(repo.root, { event, cliVersion, permissionMode: 'auto', sessionId: SESSION, at });
+  fired('PreToolUse', '2.1.353', '2026-12-19T17:31:40Z');
   only({}, 'version', new RegExp(`2\\.1\\.353 is below the kit minimum ${MIN_CLAUDE_CODE.replace(/\./g, '\\.')}`));
-  recordCanary(repo.root, { event: 'PreToolUse', cliVersion: 'unknown', permissionMode: 'auto', sessionId: SESSION, at: ISO });
-  only({}, 'version', /unknown is below/);
-  recordCanary(repo.root, { event: 'PreToolUse', cliVersion: '2.2.0', permissionMode: 'auto', sessionId: SESSION, at: ISO });
+  fired('PreToolUse', '2.2.0', '2026-12-19T17:31:40Z');
   assert.deepEqual(startProblems(deps()), []);
+});
+
+test('in a new session the first hooks cannot read the version yet: the one that can speaks for all', (t) => {
+  const { repo, deps } = ready(t);
+  const fired = (event, cliVersion, at = ISO) => recordCanary(repo.root, { event, cliVersion, permissionMode: 'auto', sessionId: SESSION, at });
+  // As Claude Code leaves them when `/lab` is the first message of a session.
+  fired('SessionStart', 'unknown');
+  fired('UserPromptSubmit', 'unknown');
+  assert.deepEqual(startProblems(deps()), []);
+  // The newest reading counts, whatever hook made it.
+  fired('PreToolUse', '2.1.300', '2026-12-19T17:32:00Z');
+  assert.match(startProblems(deps())[0].problem, /^Claude Code 2\.1\.300 is below/);
+  fired('UserPromptSubmit', MIN_CLAUDE_CODE, '2026-12-19T17:33:00Z');
+  assert.deepEqual(startProblems(deps()), []);
+  // None of them could: one problem, not three, and not "too old".
+  for (const event of ['SessionStart', 'UserPromptSubmit', 'PreToolUse']) fired(event, 'unknown');
+  const [problem, ...more] = startProblems(deps());
+  assert.deepEqual([problem.check, more], ['version', []]);
+  assert.match(problem.problem, /^no hook of this session could read the Claude Code version yet$/);
+  // Another session's reading is not this one's.
+  const canaries = JSON.parse(readFileSync(canaryPath(repo.root), 'utf8'));
+  assert.equal(sessionVersion([...canaries, { event: 'Stop', cliVersion: '2.2.0', sessionId: 'session-2', at: ISO }], SESSION), null);
 });
 
 test('the tree must be clean, main fresh, and hooks not switched off locally', (t) => {
@@ -109,9 +131,21 @@ test('the tree must be clean, main fresh, and hooks not switched off locally', (
   repo.write('notes.txt', 'x');
   assert.deepEqual(checks(startProblems(deps())), ['clean tree']);
   repo.commit('more on main');
-  assert.deepEqual(checks(startProblems(deps())), ['fresh main'], 'main is ahead of origin/main');
+  const own = startProblems(deps());
+  assert.deepEqual(checks(own), ['fresh main']);
+  assert.match(own[0].problem, /^the local main has 1 commit that GitHub's main does not have$/);
   repo.git('update-ref', 'refs/remotes/origin/main', 'main');
   assert.deepEqual(startProblems(deps()), []);
+  // GitHub's main moved on, for example because a PR merged itself: that stops nothing.
+  // The fetch is what shows it, so without one there is no start.
+  repo.git('update-ref', 'refs/heads/main', 'main~1');
+  repo.git('reset', '-q', '--hard');
+  assert.deepEqual(startProblems(deps()), []);
+  const offline = startProblems(deps({ fetchMain: () => { throw Object.assign(new Error('Command failed'), { stderr: 'fatal: unable to access\nmore' }); } }));
+  assert.deepEqual(checks(offline), ['fresh main']);
+  assert.match(offline[0].problem, /^GitHub's main could not be read \(fatal: unable to access\)$/);
+  repo.git('update-ref', 'refs/heads/main', 'origin/main');
+  repo.git('reset', '-q', '--hard');
 
   repo.write('.gitignore', '.lab/work/\n.lab/tmp/\n.claude/settings.local.json\n');
   repo.commit('ignore local settings');
@@ -178,6 +212,51 @@ test('beginChange: a taken branch name gets a number, a cloud branch is kept, an
   assert.equal(cloud.branch, 'claude/clever-davinci-bb8vls');
   assert.deepEqual([cloud.state.phase, cloud.state.pendingCard], ['red-main', { id: 'red-main', replies: ['main red ok <reason>', 'stop'] }]);
   assert.throws(() => beginChange({ root: repo.root, task, project }), /a change is already in progress on claude\/clever-davinci-bb8vls/);
+  // Once that one is merged, the next gets a branch of its own on the laptop. A cloud
+  // session may push only its own branch, so there the next change needs a new session.
+  updateState(repo.root, 'claude/clever-davinci-bb8vls', (state) => {
+    state.phase = 'shipped';
+  });
+  const cloudSession = startProblems({ ...ready(t).deps(), root: repo.root, env: { CLAUDE_CODE_SESSION_ID: SESSION, CLAUDE_CODE_FORK_SUBAGENT: '0', CLAUDE_CODE_REMOTE: 'true' } });
+  assert.deepEqual(checks(cloudSession), ['cloud branch']);
+  assert.match(cloudSession[0].fix, /starts a new cloud session/);
+  assert.equal(beginChange({ root: repo.root, task, project }).branch, 'lab/fix-the-cart-total-5');
+});
+
+test('beginChange starts from GitHub\'s main, not from a local main that lags behind', (t) => {
+  const { repo, deps } = ready(t);
+  const old = repo.git('rev-parse', 'main');
+  repo.write('src/merged.ts', 'export const merged = true;\n');
+  const merged = repo.commit('A PR that GitHub merged by itself');
+  repo.git('update-ref', 'refs/remotes/origin/main', merged);
+  repo.git('reset', '-q', '--hard', old);
+  // The usual place to be after a merge: still on the branch of the change before.
+  repo.git('switch', '-q', '-c', 'lab/the-change-before');
+  const { state } = beginChange({ root: repo.root, task: deps().task, project });
+  assert.equal(repo.git('rev-parse', 'HEAD'), merged);
+  assert.equal(state.base, merged);
+  assert.ok(existsSync(path.join(repo.root, 'src', 'merged.ts')));
+  assert.equal(repo.git('rev-parse', 'main'), merged, 'the local main follows');
+  assert.equal(spawnSync('git', ['rev-parse', '--abbrev-ref', '@{upstream}'], { cwd: repo.root, env: repo.env }).status !== 0, true, 'the new branch does not track main');
+
+  // A cloud session's branch that has nothing of its own yet moves up as well.
+  repo.git('switch', '-q', '-c', 'claude/quiet-river', old);
+  const cloud = beginChange({ root: repo.root, task: { text: 'another', promptSha256: 'b'.repeat(64) }, project });
+  assert.deepEqual([cloud.branch, cloud.state.base, repo.git('rev-parse', 'HEAD')], ['claude/quiet-river', merged, merged]);
+  // One that has commits of its own keeps them, and is compared from where it left main.
+  repo.git('switch', '-q', '-c', 'claude/own-work', old);
+  repo.commit('own work');
+  const own = beginChange({ root: repo.root, task: { text: 'a third', promptSha256: 'b'.repeat(64) }, project });
+  assert.equal(own.state.base, old);
+});
+
+test('the meter starts where the session was when Connor typed the task', (t) => {
+  const { repo } = ready(t);
+  const typed = { text: 'fix the cart total', promptSha256: 'b'.repeat(64), sessionId: SESSION, at: ISO, transcript: { path: '/home/x/s1.jsonl', offset: 4096 } };
+  assert.deepEqual(validate(loadSchema('pending-task'), typed), []);
+  const { state } = beginChange({ root: repo.root, task: typed, project });
+  assert.deepEqual(state.meter.transcripts, { '/home/x/s1.jsonl': { sessionId: SESSION, offset: 4096, costUsd: 0 } });
+  assert.deepEqual(validate(loadSchema('state'), state), []);
 });
 
 test('repoSlug reads owner/name from the origin URL', (t) => {

@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { needsInstall } from '../files/.lab/lib/hook-util.mjs';
+import { cliVersion, needsInstall } from '../files/.lab/lib/hook-util.mjs';
 import { readCanaries, updateState, writeState } from '../files/.lab/lib/state.mjs';
 import { makeRepo } from './helpers.mjs';
 
@@ -154,4 +154,20 @@ test('session-start: in a cloud session it runs `npm ci` when needed, once', (t)
   repo.write('package-lock.json', '{"lockfileVersion": 3, "packages": {}}\n');
   hook(repo, 'session-start', {}, env);
   assert.equal(readFileSync(log, 'utf8'), 'ci\nci\n');
+});
+
+test('cliVersion: the newest line that names a version, also behind a very long line', (t) => {
+  const { root, write } = makeRepo(t);
+  const file = path.join(root, 's.jsonl');
+  const line = (value) => `${JSON.stringify(value)}\n`;
+  assert.equal(cliVersion(undefined), 'unknown');
+  assert.equal(cliVersion(file), 'unknown', 'no transcript yet');
+  write('s.jsonl', line({ type: 'mode', sessionId: 's1' }));
+  assert.equal(cliVersion(file), 'unknown', 'the first lines of a new session name none');
+  // A session that went on after an update, and a line still being written.
+  write('s.jsonl', `${line({ type: 'user', version: '2.1.300' })}${line({ type: 'assistant', version: '2.1.356' })}${line({ type: 'custom', version: 3 })}{"type":"user","vers`);
+  assert.equal(cliVersion(file), '2.1.356');
+  // What a tool printed is not Claude Code's own version, and a long line hides nothing.
+  write('s.jsonl', `${line({ type: 'user', version: '2.1.356' })}${line({ type: 'result', text: `{"version":"9.9.9"}${'x'.repeat(600_000)}` })}`);
+  assert.equal(cliVersion(file), '2.1.356');
 });

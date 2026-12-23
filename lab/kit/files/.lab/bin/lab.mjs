@@ -34,7 +34,8 @@ import { runSelftest, selftestLines } from '../lib/selftest.mjs';
 import { retroLines } from '../lib/retro.mjs';
 import { raiseLane, readHandoff, writeHandoff, writeScoutBrief } from '../lib/small-steps.mjs';
 import { downloadBytes, extractTarGz, installGitleaks } from '../lib/tools.mjs';
-import { beginChange, pendingTask, startProblems } from '../lib/start.mjs';
+import { placeNewTask } from '../lib/new-task.mjs';
+import { beginChange, keepWaiting, pendingTask, startProblems, titleOf } from '../lib/start.mjs';
 import { readCanaries, readState, updateState } from '../lib/state.mjs';
 
 const KIT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -191,6 +192,7 @@ function start() {
     lock: loadConfig(root, 'lock', { optional: true }),
     task,
     mainRedOk: false,
+    fetchMain: () => git(['fetch', '--quiet', 'origin', '+refs/heads/main:refs/remotes/origin/main'], { cwd: root }),
     mainRuns: (sha) => {
       if (slug === null) throw new Error('origin is not a GitHub repository');
       return githubApi(slug).mainRuns(sha);
@@ -205,7 +207,13 @@ function start() {
     return 1;
   }
   const red = problems.find(isRed);
+  const left = currentBranch(root);
+  const other = left === null ? null : readState(root, left);
   const { branch } = beginChange({ root, task, project, redMain: red ? red.problem : null });
+  // Connor wanted this one first: say how he gets back to the other.
+  if (other !== null && other.phase !== 'shipped') {
+    console.log(`The change on \`${left}\` is left as it is. To go on with it later: \`git switch ${left}\`, then \`/lab-resume\`.`);
+  }
   if (red) {
     console.log(`NEEDS CONNOR: ${red.problem}.`);
     console.log(`Branch \`${branch}\`. While main is red, only a revert or a fix for main goes ahead.`);
@@ -229,10 +237,22 @@ function printStep(step) {
   for (const line of clip(step.lines)) console.log(line);
 }
 
-// lab next: the state machine. With no change in progress it starts one.
+// lab next: the state machine. With no change in progress it starts one, and so it does
+// when Connor typed a new task and the change on this branch is done.
 function next() {
   const change = currentChange();
   if (change.state === null) return start();
+  const task = pendingTask(change.root);
+  if (task !== null) {
+    const slug = repoSlug(change.root);
+    const placed = placeNewTask({ ...change, task, api: slug === null ? null : githubApi(slug) });
+    for (const line of placed.lines ?? []) console.log(line);
+    if (placed.start) return start();
+    if (placed.card) {
+      printStep(placed.card);
+      return 0;
+    }
+  }
   printStep(nextStep(change));
   return 0;
 }
@@ -867,9 +887,11 @@ function resume(args) {
   if (positionals[0] !== undefined && !(number > 0)) throw new UsageError('usage: lab resume [<PR number>]');
   const slug = repoSlug(root);
   if (slug === null) throw new Error('origin is not a GitHub repository');
+  const task = pendingTask(root);
   const result = resumeChange({
     root,
     number,
+    waiting: task === null ? null : titleOf(task.text),
     api: githubApi(slug),
     project: loadConfig(root, 'project'),
     checkout: (branch) => {
@@ -880,12 +902,14 @@ function resume(args) {
     },
   });
   if (result.phase) {
-    updateState(root, currentBranch(root), (s) => {
+    updateState(root, result.branch, (s) => {
       s.phase = result.phase;
       // An escalation by red CI heads is recorded once; the seat count reads it.
       if (result.decision && !s.decisions.some((decision) => decision.class === result.decision.class)) s.decisions.push(result.decision);
     });
   }
+  // Connor goes on with this change, so a new task he typed comes after it.
+  if (!result.merged) keepWaiting(root, result.branch);
   for (const line of clip(result.lines)) console.log(line);
   return 0;
 }
@@ -903,7 +927,9 @@ function statusCommand(args = []) {
   }
   const branch = currentBranch(root);
   const state = branch === null ? null : readState(root, branch);
-  for (const line of clip(statusLines({ branch, state, notes: branch === null ? '' : readNotes(root, branch) }))) console.log(line);
+  const task = pendingTask(root);
+  const waiting = task === null ? null : titleOf(task.text);
+  for (const line of clip(statusLines({ branch, state, notes: branch === null ? '' : readNotes(root, branch), waiting }))) console.log(line);
   return 0;
 }
 

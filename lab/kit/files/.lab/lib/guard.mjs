@@ -526,11 +526,28 @@ function decideShell(call, active, context) {
   return ALLOW;
 }
 
+// The lab's own commands that say where things stand, start the next task Connor typed, or
+// write the note a pause needs, each as a whole line of its own. In the note, nothing the
+// shell would run: PowerShell reads curly quotes as quotes too.
+const LOOKS = /^npm run (?:--silent )?lab -- (?:next|start|status|resume(?: \d+)?|doctor(?: --canaries)?)$/;
+const NOTE = /^npm run (?:--silent )?lab -- note(?: --handoff)? (?:"(?:[^"“”„`$\\]|\$(?![({]))+"|'[^'‘’‚‛]+')$/;
+
+// What a budget pause lets through: those commands, and the report of a reviewer that has
+// done its reading. The report costs nothing more, and without it the seat would be paid
+// for twice.
+function worksInPause(call) {
+  if (call.tool === 'SubagentHandback') return true;
+  if (call.tool !== 'Bash' && call.tool !== 'PowerShell') return false;
+  const command = typeof call.input?.command === 'string' ? call.input.command.trim() : '';
+  return LOOKS.test(command) || NOTE.test(command);
+}
+
 export function decide(call, context, rules) {
   const active = activeRules(rules, call.tool, context.lane);
   // G13, the budget brake. Its rule names every guarded tool except Read, Grep and Glob,
-  // so reads still work during a pause, and an unknown budget allows (it fails open).
-  if (active.has('G13') && overCeiling(context.budget)) {
+  // so reads still work during a pause, as does what worksInPause names. An unknown budget
+  // allows (it fails open).
+  if (active.has('G13') && overCeiling(context.budget) && !worksInPause(call)) {
     return denyUntil('G13', 'Budget pause: summarize the state for Connor.', 'budget +<N>');
   }
   if (SHELL_DIALECTS[call.tool]) return decideShell(call, active, context);

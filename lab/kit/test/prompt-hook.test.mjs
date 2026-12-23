@@ -261,6 +261,24 @@ test('hook: the task typed with /lab is copied word for word', (t) => {
   assert.equal(JSON.parse(readFileSync(path.join(repo.root, '.lab', 'work', 'pending-task.json'), 'utf8')).text, pending.text);
 });
 
+test('hook: with the task it notes where the transcript ended, so earlier talk is not charged', (t) => {
+  const repo = labRepo(t);
+  const file = path.join(repo.root, '..', 's1.jsonl');
+  const pending = () => JSON.parse(readFileSync(path.join(repo.root, '.lab', 'work', 'pending-task.json'), 'utf8'));
+  // The first message of a session: there is no transcript yet, and nothing to leave out.
+  prompt(repo, '/lab one', { transcript_path: file });
+  assert.equal(pending().transcript, undefined);
+  // A line that is still being written belongs to what comes next.
+  const said = `${JSON.stringify({ type: 'assistant', text: 'é'.repeat(70_000) })}\n`;
+  writeFileSync(file, `${said}{"type":"us`);
+  prompt(repo, '/lab two', { transcript_path: file });
+  assert.deepEqual(pending().transcript, { path: file, offset: Buffer.byteLength(said) });
+  assert.deepEqual(validate(loadSchema('pending-task'), pending()), []);
+  writeFileSync(file, 'x'.repeat(200_000));
+  prompt(repo, '/lab three', { transcript_path: file });
+  assert.equal(pending().transcript, undefined, 'no whole line yet');
+});
+
 test('hook: it leaves a canary, and never blocks a prompt', (t) => {
   const repo = labRepo(t);
   assert.equal(prompt(repo, 'hello', { session_id: 'session-4' }).code, 0);
