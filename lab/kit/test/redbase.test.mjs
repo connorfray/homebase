@@ -214,6 +214,6 @@ test('command line: baseline records today\'s lint problems, and check fails onl
 
 test('lint problems in the kit\'s own files and agents\' checkouts are not the project\'s', () => {
   const entry = (file) => ({ check: 'lint', file, rule: 'no-console', count: 1 });
-  const files = ['.lab/bin/lab.mjs', '.claude/worktrees/agent-1/src/a.ts', 'src/a.ts', 'apps/.lab/a.ts', '.claude/hooks/own.mjs', '.labs/a.ts'];
-  assert.deepEqual(ofTheProject(files.map(entry)).map((e) => e.file), ['src/a.ts', 'apps/.lab/a.ts', '.claude/hooks/own.mjs', '.labs/a.ts']);
+  const files = ['.lab/bin/lab.mjs', '.claude/worktrees/agent-1/src/a.ts', 'lab-repro/R1-1-1.test.ts', 'src/a.ts', 'apps/.lab/a.ts', 'src/lab-repro/a.ts', '.claude/hooks/own.mjs', '.labs/a.ts'];
+  assert.deepEqual(ofTheProject(files.map(entry)).map((e) => e.file), ['src/a.ts', 'apps/.lab/a.ts', 'src/lab-repro/a.ts', '.claude/hooks/own.mjs', '.labs/a.ts']);
 });

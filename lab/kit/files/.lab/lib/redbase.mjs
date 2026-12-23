@@ -111,10 +111,10 @@ export function biomeEntries(json, root) {
 // True for a lint command whose output the lab can count per file and rule.
 export const isCountable = (command) => isEslint(command) || isBiome(command);
 
-// The kit's own files and agents' working copies are not the project's code. A linter
-// that does not leave them out must not fail the project for them, or a kit update could
-// not pass its own check.
-const NOT_THE_PROJECTS = /^\.(lab|claude\/worktrees)\//i;
+// The kit's own files, agents' working copies and the lab's repro tests are not the
+// project's code. A linter that does not leave them out must not fail the project for them:
+// a kit update could not pass its own check, nor a change whose review found something.
+const NOT_THE_PROJECTS = /^(\.lab|\.claude\/worktrees|lab-repro)\//i;
 export const ofTheProject = (entries) => entries.filter((entry) => !NOT_THE_PROJECTS.test(entry.file));
 
 // Runs the mapped lint command with JSON output: {entries, why, stopped}. `entries` holds

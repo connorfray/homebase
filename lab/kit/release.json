@@ -70,7 +70,7 @@
     ".lab/lib/ratchet.mjs": "71b24118e84fc6f4a7f57c7c68bcbaabdf87f4058dc0ac2bd91d1de530cdfbb3",
     ".lab/lib/receipt-step.mjs": "117c2de665070c1f4a25fb9d6b1799530c279296e4b401628f33db11865f59a4",
     ".lab/lib/receipt.mjs": "3c9be8bbf27d4268d7a075266b39d08539189d38a6bb4641a4fac9e35481f20f",
-    ".lab/lib/redbase.mjs": "e254ae2deafa8e58939bd998f93147c21e4799c27293a394964d5716bc0c62f1",
+    ".lab/lib/redbase.mjs": "380351f5525a36714fbd21775457c46f66abee3ad846d440d8d6276ef7217a84",
     ".lab/lib/redfirst.mjs": "50ec1a67a54645f507784868cd7227ecc0b98c93493abc10e3ea97d7196d2464",
     ".lab/lib/replies.mjs": "c3e209d5b8b30a60469633317c50a74f4d13780593b8553f5efddf983f8e605d",
     ".lab/lib/resume.mjs": "a47a53f4a9de8a2ac2df20cc41a3f603706065384cf1fbcf79952a7eec22d814",
