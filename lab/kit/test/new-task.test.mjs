@@ -15,7 +15,7 @@ const URL = 'https://github.com/o/r/pull/3';
 const run = (conclusion, status = 'completed') => ({ name: 'lab-checks', status, conclusion });
 
 // A change on lab/x at a step, and a new task that Connor typed there.
-function typedOn(t, phase, { text = 'Build your own track\n\nFive pieces.', first = 'Show a first marble run' } = {}) {
+function typedOn(t, phase, { text = 'Build your own track\n\nFive pieces.', first = 'Show a first run' } = {}) {
   const repo = makeRepo(t, { kit: true });
   repo.git('switch', '-q', '-c', 'lab/x');
   writeState(repo.root, 'lab/x', {
@@ -83,7 +83,7 @@ test('a change in progress is not taken for the new task: the card stays until h
     const { repo, place, task } = typedOn(t, phase);
     const card = text(place({ findPr: () => assert.fail('GitHub has nothing to say here') }));
     assert.match(card, /^NEEDS CONNOR: another change is still in progress here, so the new task has not started\./, phase);
-    assert.ok(card.includes(`In progress: "Show a first marble run" on \`lab/x\`, step ${phase}.`), card);
+    assert.ok(card.includes(`In progress: "Show a first run" on \`lab/x\`, step ${phase}.`), card);
     assert.match(card, /His new task is kept: "Build your own track"\./);
     assert.ok(card.split('\n').length <= 15);
     // Nothing but his word decides: a second `next` prints the same card.
@@ -107,7 +107,7 @@ test('a change in progress is not taken for the new task: the card stays until h
 
 test('the same words again are the change in progress, not a second one', (t) => {
   for (const [phase, api] of [['build', {}], ['ci', { open: pr() }]]) {
-    const same = typedOn(t, phase, { text: 'Show a first marble run' });
+    const same = typedOn(t, phase, { text: 'Show a first run' });
     assert.deepEqual(same.place(api), { start: false }, phase);
     assert.equal(same.task(), null, 'nothing waits');
   }
