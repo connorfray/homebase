@@ -67,7 +67,7 @@ test('a PR that is not merged yet: Connor hears where it stands, and his words a
   assert.deepEqual([phase(), task().text], ['ci', 'Build your own track\n\nFive pieces.']);
   assert.deepEqual(validate(loadSchema('pending-task'), task()), []);
   // It is asked again each time: a bare `/lab` after the merge starts the task.
-  assert.match(text(place({ open: pr(), runs: [run('success')] })), /its checks are green\.\n.*\n.*It merges by itself if auto-merge is on, else he merges it on GitHub\./);
+  assert.match(text(place({ open: pr(), runs: [run('success')] })), /its checks are green\.\n.*\n.*He types `\/lab-resume`, which merges it if GitHub has not yet\. Then he types `\/lab`\./);
   assert.match(text(place({ open: pr(), runs: [run('failure')] })), /these checks failed: lab-checks\.\n.*\n.*He types `\/lab-resume` to have it fixed\./);
   assert.equal(place({ last: merged }).start, true);
 

@@ -81,7 +81,7 @@ test('the receipt must be for the PR head and its tree', () => {
 
 test("main's lane may not be above the receipt's", () => {
   assert.match(failsOf({ ciLane: 'critical' }), /main's rules make this a critical change, above the receipt's standard/);
-  // A receipt that claims a higher lane than needed is fine, and seats follow main's lane.
+  // A receipt that claims a higher lane than needed is fine.
   assert.equal(verdictOf({ ciLane: 'quick', diffGuard: (d) => judge([], 'quick', d) }), 'PASS');
   const critical = changeReceipt({ lane: 'critical', reviews: [seat(1), seat(2)] });
   assert.equal(verdictOf({ ciLane: 'critical', receipt: ok(critical) }), 'PASS');
@@ -99,6 +99,12 @@ test('seats: every required seat must have reviewed the head tree', () => {
   assert.deepEqual([quick.comment.verdict, quick.comment.seatsOnHead], ['PASS', false]);
 });
 
+test('seats: a lane that Connor raised above main\'s needs its own number', () => {
+  const raised = (reviews) => ok(changeReceipt({ lane: 'critical', reviews }));
+  assert.match(failsOf({ receipt: raised([seat(1)]) }), /1 of 2 review seats are on the head tree/);
+  assert.equal(verdictOf({ receipt: raised([seat(1), seat(2)]) }), 'PASS');
+});
+
 test('seats: a small change after the last review is shown, a large one fails', () => {
   const after = (lines) => ok(changeReceipt({ reviews: [seat(1, { reviewedTree: OLD_TREE })], unreviewedDelta: { files: ['src/cart.test.ts'], lines } }));
   const small = judgeGate(facts({ receipt: after(40) }));
@@ -109,6 +115,13 @@ test('seats: a small change after the last review is shown, a large one fails', 
   // A delta does not stand in for a seat that never reviewed anything.
   const none = ok(changeReceipt({ reviews: [], unreviewedDelta: { files: [], lines: 1 } }));
   assert.match(failsOf({ receipt: none }), /0 of 1 review seats/);
+  // Nor do seats of an earlier round, or one that ended without a report.
+  const unreviewedDelta = { files: ['src/cart.ts'], lines: 2 };
+  const last = (...reviews) => ({ ciLane: 'critical', receipt: ok(changeReceipt({ lane: 'critical', reviews, unreviewedDelta })) });
+  const [before, after2] = ['e'.repeat(40), OLD_TREE];
+  assert.match(failsOf(last(seat(1, { reviewedTree: before }), seat(1, { round: 2, reviewedTree: after2 }))), /0 of 2 review seats/);
+  assert.match(failsOf(last(seat(1, { reviewedTree: after2 }), seat(2, { reviewedTree: after2, verdict: 'INCOMPLETE' }))), /0 of 2 review seats/);
+  assert.equal(verdictOf(last(seat(1, { reviewedTree: after2 }), seat(2, { reviewedTree: after2 }))), 'PASS-WITH-WARNINGS');
 });
 
 test('with reviews off, or for a hotfix, missing seats warn instead of failing', () => {

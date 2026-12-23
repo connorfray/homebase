@@ -802,7 +802,7 @@ function receipt() {
 }
 
 // lab pr: pushes the branch and opens the PR. --draft at the brief step; without it, the
-// PR gets its receipt, is marked ready and, where it qualifies, set to auto-merge.
+// PR gets its receipt and is set to merge by itself.
 function pr(args) {
   const { flags } = parseArgs(args);
   const change = currentChange();
@@ -815,6 +815,7 @@ function pr(args) {
       branch: change.branch,
       lock: loadConfig(change.root, 'lock', { optional: true }),
       kind: flags['kit-install'] ? 'kit-install' : 'kit-update',
+      project: loadConfig(change.root, 'project', { optional: true }),
       api: githubApi(slug),
       push: pushBranch,
     });
@@ -883,10 +884,10 @@ function handoff(args) {
   return 0;
 }
 
-// lab resume [<PR number> | <subject>]: picks a change up from its PR and says where it
+// lab resume [<PR number> | <subject>] [--rerun]: picks a change up from its PR and says where it
 // stands, or prints the handoff file of work that has no PR.
 function resume(args) {
-  const { positionals } = parseArgs(args);
+  const { positionals, flags } = parseArgs(args);
   const root = repoRoot(process.cwd());
   if (positionals[0] !== undefined && !/^\d+$/.test(positionals[0])) {
     const found = readHandoff(root, positionals.join(' '));
@@ -900,9 +901,18 @@ function resume(args) {
   const slug = repoSlug(root);
   if (slug === null) throw new Error('origin is not a GitHub repository');
   const task = pendingTask(root);
+  const kitHere = () => {
+    try {
+      return readJson(join(root, '.lab', 'lock.json')).kitVersion;
+    } catch {
+      return null;
+    }
+  };
+  const kit = kitHere();
   const result = resumeChange({
     root,
     number,
+    rerun: flags.rerun === true,
     waiting: task === null ? null : titleOf(task.text),
     api: githubApi(slug),
     project: loadConfig(root, 'project'),
@@ -912,11 +922,15 @@ function resume(args) {
       if (tryGit(['switch', '--quiet', branch], { cwd: root }) === null) {
         git(['switch', '--quiet', '--track', `origin/${branch}`], { cwd: root });
       }
+      return kitHere() === kit;
     },
   });
+  // The branch is from before a kit update, or after one: its own files belong together.
+  if (result.otherKit) return spawnSync(process.execPath, [join(root, '.lab', 'bin', 'lab.mjs'), 'resume'], { cwd: root, stdio: 'inherit' }).status ?? 1;
   if (result.phase) {
     updateState(root, result.branch, (s) => {
       s.phase = result.phase;
+      if (result.base) s.base = result.base;
       // An escalation by red CI heads is recorded once; the seat count reads it.
       if (result.decision && !s.decisions.some((decision) => decision.class === result.decision.class)) s.decisions.push(result.decision);
     });

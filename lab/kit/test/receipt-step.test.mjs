@@ -12,7 +12,7 @@ import { addNote } from '../files/.lab/lib/flow.mjs';
 import { judgeGate } from '../files/.lab/lib/gate.mjs';
 import { judge } from '../files/.lab/lib/diffguard.mjs';
 import { readRecord } from '../files/.lab/lib/receipt.mjs';
-import { autoMerge, buildReceipt, prTitle, shipPr } from '../files/.lab/lib/receipt-step.mjs';
+import { buildReceipt, prTitle, shipPr } from '../files/.lab/lib/receipt-step.mjs';
 import { readState, updateState, writeState } from '../files/.lab/lib/state.mjs';
 import { makeRepo } from './helpers.mjs';
 
@@ -67,15 +67,15 @@ function ready(t, { lane = 'quick', project = projectWith(), files = { 'src/cart
   const prs = new Map();
   const api = {
     findPr: (branch) => prs.get(branch) ?? null,
-    createDraft: ({ title, body, head }) => {
-      const pr = { number: 9, url: 'https://github.com/o/r/pull/9', draft: true };
+    createPr: ({ title, body, head, draft }) => {
+      const pr = { number: 9, url: 'https://github.com/o/r/pull/9', draft };
       prs.set(head, pr);
-      calls.push(['createDraft', title, body]);
+      calls.push([draft ? 'createDraft' : 'createReady', title, body]);
       return pr;
     },
     updateBody: (number, body) => calls.push(['updateBody', number, body]),
     markReady: (number) => calls.push(['markReady', number]),
-    enableAutoMerge: (number) => calls.push(['enableAutoMerge', number]),
+    enableAutoMerge: (number, checks) => calls.push(['enableAutoMerge', number, ...(checks ?? [])]),
   };
   const ship = (options = {}) => shipPr({ change: change(), lock: null, briefText, draft: false, hasHandoff: true, api, push: (branch) => calls.push(['push', branch]), ...options });
   return { repo, tree, base, change, build, briefText, ship, calls, project, api };
@@ -133,7 +133,7 @@ test('a small change after the last review is recorded as an unreviewed delta; a
   const next = repo.git('rev-parse', 'HEAD^{tree}');
   updateState(repo.root, 'lab/x', (s) => { s.checks = s.checks.map((c) => ({ ...c, tree: next })); });
   const { receipt } = build();
-  assert.deepEqual(receipt.unreviewedDelta, { files: ['src/cart.test.ts'], lines: 1 });
+  assert.deepEqual(receipt.unreviewedDelta, { files: ['src/cart.test.ts'], lines: 0, testLines: 1 });
   repo.write('src/big.ts', 'export const x = 1;\n'.repeat(41));
   repo.commit('A lot more');
   const big = repo.git('rev-parse', 'HEAD^{tree}');
@@ -165,18 +165,32 @@ test('pr --draft pushes the branch and opens the draft with the brief, the spend
   assert.deepEqual(calls.slice(2).map((c) => c[0]), ['push', 'updateBody']);
 });
 
-test('pr writes the receipt into the body, marks the PR ready and turns on auto-merge for a quick change', (t) => {
+test('pr opens the PR ready, with the receipt in its body, and sets it to merge by itself', (t) => {
   const { build, ship, calls } = ready(t);
   const result = ship();
   assert.equal(result.ok, true, result.lines.join('\n'));
-  assert.deepEqual(calls.map((c) => c[0]), ['push', 'createDraft', 'markReady', 'enableAutoMerge']);
+  assert.deepEqual(calls.map((c) => c[0]), ['push', 'createReady', 'enableAutoMerge']);
   assert.deepEqual(readRecord('receipt', calls[1][2], receiptSchema), { status: 'ok', value: build().receipt });
   assert.deepEqual(result.lines, [
     'PR ready: https://github.com/o/r/pull/9',
-    'Auto-merge is on: GitHub merges it once the required checks pass.',
+    'GitHub merges it by itself once its checks are green.',
     'Type `/clear`. When CI finishes, type `/lab-resume`.',
   ]);
   assert.equal(result.phase, 'ci');
+  // Again, after a CI fix: the PR that is there gets the new receipt.
+  ship();
+  assert.deepEqual(calls.slice(3).map((c) => c[0]), ['push', 'updateBody', 'enableAutoMerge']);
+  // The draft of the brief step is taken out of draft once its body holds the receipt.
+  const early = ready(t);
+  early.ship({ draft: true });
+  early.ship();
+  assert.deepEqual(early.calls.map((c) => c[0]), ['push', 'createDraft', 'push', 'updateBody', 'markReady', 'enableAutoMerge']);
+});
+
+test('auto-merge is asked for with the project\'s own checks, which GitHub waits for only where main requires them', (t) => {
+  const { ship, calls } = ready(t, { project: projectWith({ requiredChecks: ['CI result'] }) });
+  ship();
+  assert.deepEqual(calls.at(-1), ['enableAutoMerge', 9, 'CI result']);
 });
 
 test('pr refuses without a receipt or without a handoff note, and touches nothing', (t) => {
@@ -191,74 +205,50 @@ test('pr refuses without a receipt or without a handoff note, and touches nothin
   assert.deepEqual(calls, []);
 });
 
-test('auto-merge: who qualifies, and who waits for Connor\'s click', (t) => {
-  const { build, change, project } = ready(t);
-  const { receipt, files } = build();
-  const decide = (overrides = {}, proj = project, changed = files, state = change().state) =>
-    autoMerge({ state, project: proj, receipt: { ...receipt, ...overrides }, files: changed });
-  assert.deepEqual(decide(), { auto: true });
-  assert.match(decide({ hotfix: true }).why, /hotfix/);
-  assert.match(decide({}, project, [{ path: '.lab/project.json' }]).why, /lab, CI or Claude settings files \(\.lab\/project\.json\)/);
-  assert.match(decide({}, project, [{ path: '.github/workflows/ci.yml' }]).why, /settings files/);
-  for (const kind of ['diff-guard ok', 'budget', 'gate change']) {
-    assert.match(decide({ approvals: [{ kind, value: kind, promptSha256: SHA256, at: ISO }] }).why, /a stop Connor answered/);
-  }
-  assert.deepEqual(decide({ approvals: [{ kind: 'go', value: 'go', promptSha256: SHA256, at: ISO }] }), { auto: true });
-  assert.match(decide({}, project, files, { ...change().state, pendingCard: { id: 'c', replies: ['go'] } }).why, /a card is waiting/);
-  // Stage 1 (reviews off or the gate observing): only docs and quick changes.
-  const stageOne = projectWith({ reviews: 'off', gateMode: 'observe' });
-  assert.deepEqual(decide({ lane: 'docs' }, stageOne), { auto: true });
-  assert.deepEqual(decide({ lane: 'quick' }, stageOne), { auto: true });
-  assert.match(decide({ lane: 'standard' }, stageOne).why, /a standard change waits for Connor/);
-  assert.match(decide({ lane: 'critical' }, projectWith({ gateMode: 'observe' })).why, /critical change waits/);
-  // Stage 2 (reviews on, gate enforcing): every lane.
-  assert.deepEqual(decide({ lane: 'critical' }), { auto: true });
+test('a change that waits for his `merge` is not pushed before he typed it', (t) => {
+  const { repo, ship, calls } = ready(t, { lane: 'standard', project: projectWith({ reviews: 'off', gateMode: 'observe' }) });
+  const held = ship();
+  assert.deepEqual([held.ok, held.phase, calls], [false, undefined, []]);
+  assert.deepEqual(held.lines, [
+    'Connor has not said yet that this may merge: the lab is on trial here (reviews are off), and this is a standard change.',
+    'Run `npm run lab -- next`: it asks him.',
+  ]);
+  updateState(repo.root, 'lab/x', (s) => { s.approvals.push({ kind: 'merge', value: 'merge', promptSha256: SHA256, at: ISO }); });
+  assert.equal(ship().phase, 'ci');
+  assert.deepEqual(calls.map((c) => c[0]), ['push', 'createReady', 'enableAutoMerge']);
 });
 
-test('a change that waits for Connor is marked ready without auto-merge, and says why', (t) => {
-  const { ship, calls } = ready(t, { lane: 'standard', project: projectWith({ reviews: 'off', gateMode: 'observe' }) });
-  const result = ship();
-  assert.deepEqual(calls.map((c) => c[0]), ['push', 'createDraft', 'markReady']);
-  assert.match(result.lines[1], /^This PR waits for Connor's merge click: with reviews off or the gate observing, a standard change waits for Connor\.$/);
-});
-
-// What `gh` throws when GitHub, or the cloud proxy in front of it, refuses a call.
+// What `gh` throws when GitHub refuses a call.
 const refused = (text) => () => {
   throw Object.assign(new Error('Command failed: gh pr ready 9 --repo o/r'), { stderr: Buffer.from(`\n${text}\nmore detail\n`) });
 };
 
-test('pr goes on when marking the PR ready is refused, as in a cloud session, and says what is left for Connor', (t) => {
-  const { ship, calls, api } = ready(t);
-  const result = ship({ api: { ...api, markReady: refused('GraphQL: blocked by the proxy'), enableAutoMerge: () => assert.fail('a draft cannot be set to auto-merge') } });
-  assert.deepEqual(calls.map((c) => c[0]), ['push', 'createDraft'], 'the branch is pushed and the body has its receipt');
-  assert.deepEqual([result.ok, result.phase], [true, 'ci'], 'the phase is still recorded');
-  assert.deepEqual(result.lines, [
-    'PR pushed with its receipt, still a draft: https://github.com/o/r/pull/9',
-    'The script could not mark it ready (GraphQL: blocked by the proxy).',
-    'Connor does it by hand: open the PR and click "Ready for review", then "Enable auto-merge" with squash.',
-    'Type `/clear`. When CI finishes, type `/lab-resume`.',
-  ]);
-  // A change that waits for Connor's click anyway is told only about the first step.
-  const waiting = ready(t, { lane: 'standard', project: projectWith({ reviews: 'off', gateMode: 'observe' }) });
-  const lines = waiting.ship({ api: { ...waiting.api, markReady: refused('HTTP 403') } }).lines;
-  assert.equal(lines[2], 'Connor does it by hand: open the PR and click "Ready for review".');
-  assert.match(lines[3], /^This PR waits for Connor's merge click: /);
-});
-
-test('pr goes on when auto-merge is refused, on the laptop too', (t) => {
+test('pr goes on when GitHub does not turn on auto-merge: `/lab-resume` merges it then', (t) => {
   const { ship, calls, api } = ready(t);
   const result = ship({ api: { ...api, enableAutoMerge: refused('GraphQL: Auto merge is not allowed for this repository (enablePullRequestAutoMerge)') } });
-  assert.deepEqual(calls.map((c) => c[0]), ['push', 'createDraft', 'markReady']);
+  assert.deepEqual(calls.map((c) => c[0]), ['push', 'createReady']);
   assert.deepEqual([result.ok, result.phase], [true, 'ci']);
   assert.deepEqual(result.lines, [
     'PR ready: https://github.com/o/r/pull/9',
-    'The script could not turn on auto-merge (GraphQL: Auto merge is not allowed for this repository (enablePullRequestAutoMerge)).',
-    'Connor does it by hand: on the PR, click "Enable auto-merge" with squash, or merge it once the required checks pass.',
-    'Type `/clear`. When CI finishes, type `/lab-resume`.',
+    "GitHub's auto-merge is not on for it (GraphQL: Auto merge is not allowed for this repository (enablePullRequestAutoMerge)).",
+    'Type `/clear`. When CI finishes, type `/lab-resume`: that merges it once its checks are green.',
   ]);
   // An error with no stderr still gives a reason.
   const bare = ship({ api: { ...api, enableAutoMerge: () => { throw new Error('spawnSync gh ENOENT'); } } });
-  assert.match(bare.lines[1], /could not turn on auto-merge \(spawnSync gh ENOENT\)/);
+  assert.match(bare.lines[1], /auto-merge is not on for it \(spawnSync gh ENOENT\)/);
+});
+
+test('pr goes on when GitHub keeps the PR a draft, and `lab resume` tries it again', (t) => {
+  const { ship, calls, api } = ready(t);
+  ship({ draft: true });
+  const result = ship({ api: { ...api, markReady: refused('HTTP 403'), enableAutoMerge: () => assert.fail('a draft cannot be set to auto-merge') } });
+  assert.deepEqual(calls.slice(2).map((c) => c[0]), ['push', 'updateBody'], 'the branch is pushed and the body has its receipt');
+  assert.deepEqual([result.ok, result.phase], [true, 'ci'], 'the phase is still recorded');
+  assert.deepEqual(result.lines, [
+    'PR pushed with its receipt, still a draft: https://github.com/o/r/pull/9',
+    'GitHub did not take it out of draft (HTTP 403).',
+    'Run `npm run lab -- resume`: it tries that again.',
+  ]);
 });
 
 test('prTitle: the first line of the task, capitalized, without skip-ci markers', () => {

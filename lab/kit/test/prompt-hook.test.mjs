@@ -47,6 +47,8 @@ test('the grammar is the reply list of PROTOCOL.md section 4', () => {
     'main red ok <reason>',
     'review unavailable, accept <reason>',
     'lesson yes <n,...>',
+    'merge',
+    'one more review',
     'stop',
     'lane <x>',
   ]);
@@ -79,6 +81,8 @@ test('parseReply reads each reply and its fields', () => {
   assert.deepEqual(fields('main red ok fixing it in this PR'), { kind: 'main red ok', reason: 'fixing it in this PR' });
   assert.deepEqual(fields('review unavailable, accept plan limit hit'), { kind: 'review unavailable', reason: 'plan limit hit' });
   assert.deepEqual(fields('lesson yes 1,3'), { kind: 'lesson yes', numbers: '1,3' });
+  assert.deepEqual(fields('merge'), { kind: 'merge' });
+  assert.deepEqual(fields('one more review'), { kind: 'one more review' });
   assert.deepEqual(fields('stop'), { kind: 'stop' });
   assert.deepEqual(fields('lane critical'), { kind: 'lane', lane: 'critical' });
   assert.equal(parseReply('stop').always, true);
@@ -244,6 +248,14 @@ test('hook: `budget +N` raises the ceiling, and `lane <x>` only raises the lane'
   // `stop` is recorded with or without a card.
   assert.equal(prompt(repo, 'stop').out, "lab: recorded Connor's reply `stop`.\n");
   assert.deepEqual(validate(loadSchema('state'), readState(repo.root, 'lab/x')), []);
+});
+
+test('hook: once the PR is out, `stop` and a raised lane say how it is held', (t) => {
+  const repo = labRepo(t, newState({ phase: 'ci' }));
+  const hold = /\nThe PR is out, and GitHub merges it by itself once its checks are green\. Run `npm run lab -- resume` now: it holds the PR\.\n$/;
+  assert.match(prompt(repo, 'stop').out, hold);
+  assert.match(prompt(repo, 'lane critical').out, hold);
+  assert.equal(prompt(repo, 'lane quick').out, "lab: recorded Connor's reply `lane quick`.\n", 'nothing was raised');
 });
 
 test('hook: the task typed with /lab is copied word for word', (t) => {

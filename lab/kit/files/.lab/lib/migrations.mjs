@@ -88,6 +88,9 @@ export function destructive(statement) {
   return null;
 }
 
+// Whether a migration takes something away. The marker is the lead's word, so it does not count here.
+export const isDestructive = (sql) => statements(sql.replace(/\r\n/g, '\n')).some((statement) => destructive(statement.text) !== null);
+
 // The destructive statements of one migration that carry no marker.
 export function unmarked(sql) {
   const lines = sql.split('\n');

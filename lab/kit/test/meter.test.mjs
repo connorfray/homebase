@@ -125,7 +125,7 @@ test('other transcript lines are ignored', () => {
 test('an unknown model is priced at the highest rate and marked unreliable', () => {
   const result = meterChunk(line('msg_1', usage(1e6, 0), 'claude-sonnet-4-6'), prices);
   close(result.costUsd, 8);
-  assert.equal(result.reliable, false);
+  assert.deepEqual([result.reliable, result.why], [false, 'prices.json has no price for claude-sonnet-4-6']);
 });
 
 test('a cache write without a usable split is priced at the 1-hour rate, unreliably', () => {

@@ -6,7 +6,8 @@
 // In observe mode the verdict is computed in full and reported, and the job exits green.
 
 import { isGatePath } from './guard-files.mjs';
-import { laneRank } from './lanes.mjs';
+import { laneRank, maxLane } from './lanes.mjs';
+import { lastReview } from './review.mjs';
 
 const SEATS = { docs: 0, quick: 0, standard: 1, critical: 2 };
 const MAX_DELTA_LINES = 40;
@@ -96,12 +97,12 @@ export function judgeGate(facts) {
       fails.push('findings are still open or confirmed and not fixed');
     }
 
-    const required = SEATS[ciLane];
-    const done = value.reviews.filter((review) => review.verdict !== 'INCOMPLETE');
-    const onHead = done.filter((review) => review.reviewedTree === value.tree).length;
+    // Connor can raise the lane above main's rules, and its seats with it.
+    const required = SEATS[maxLane(ciLane, value.lane)];
+    const onHead = value.reviews.filter((review) => review.reviewedTree === value.tree && review.verdict !== 'INCOMPLETE').length;
     seatsOnHead = required > 0 && onHead >= required;
     const delta = value.unreviewedDelta;
-    const deltaHolds = delta !== undefined && delta.lines <= MAX_DELTA_LINES && done.length >= required;
+    const deltaHolds = delta !== undefined && delta.lines <= MAX_DELTA_LINES && lastReview(value.reviews).seats >= required;
     if (required > 0 && !seatsOnHead && !deltaHolds) {
       const missing = `${onHead} of ${required} review seats are on the head tree`;
       if (value.hotfix) warnings.push(`hotfix: ${missing}; a review of the merged commit is due within 48 hours`);
@@ -110,14 +111,14 @@ export function judgeGate(facts) {
       else fails.push(missing);
     }
     if (required > 0 && !seatsOnHead && deltaHolds) {
-      warnings.push(`${delta.lines} lines in ${delta.files.length} files changed after the last review`);
+      warnings.push(`${delta.lines} lines in ${delta.files.length} files changed after the last review${delta.testLines > 0 ? `, and ${delta.testLines} lines were added to tests` : ''}`);
     }
     if (value.reviewMode !== facts.reviews) warnings.push(`the receipt says reviews are ${value.reviewMode}, main says ${facts.reviews}`);
     if (value.hotfix) warnings.push('hotfix');
     if (value.flaky.length > 0) warnings.push(`flaky tests: ${value.flaky.join(', ')}`);
     if (value.notVerified.length > 0) warnings.push(`not verified: ${value.notVerified.join(', ')}`);
     if (value.outsideReview.status === 'UNVERIFIED') warnings.push('the outside review is UNVERIFIED');
-    if (!value.usage.reliable) warnings.push('the cost meter was unreliable');
+    if (!value.usage.reliable) warnings.push(`the cost meter was unreliable${value.usage.why === undefined ? '' : `: ${value.usage.why}`}`);
   }
 
   if (facts.kit === 'drift') warnings.push('the kit is behind the latest release');

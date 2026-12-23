@@ -1,5 +1,57 @@
 # Lab kit changelog
 
+## 0.1.9
+
+- Every lab change merges by itself once its checks are green. An answer that Connor typed on
+  the way (`gate change`, `diff-guard ok`, `budget +<N>`) switched GitHub's auto-merge off and
+  left him a merge click. Now his word in the session is enough. Where he was never asked, the
+  lab asks once before the PR, and pushes nothing until he has answered: `gate change` for lab,
+  CI or Claude settings files, `merge` for a one-way door that he was not asked about, and
+  `merge` for a standard or critical change while the project is on trial. A `go` counts for the
+  doors that the brief named then, and a migration that drops something is a door as well.
+- `stop` and a raised lane hold a PR that is out already. The prompt hook sends the lead to
+  `lab resume`, which makes the PR a draft, and GitHub does not merge a draft. The same goes for
+  commits that were made or pushed after `lab pr`. After `stop` the lab goes on when Connor
+  types a reply that does, at the latest `merge`.
+- `/lab-resume` finishes the merge. When the checks are green and GitHub has not merged the PR,
+  it does, at the commit that was checked and only if `lab-checks` and `lab-gate` both passed
+  there. `SHIPPED` now means merged. It was printed for a green PR that was still open too.
+- `/lab-resume` sees what holds a PR up. GitHub starts no checks for a PR that conflicts with
+  main, so that one goes back to the lead, who merges main and checks again. A PR that stayed a
+  draft is taken out of draft. Only the newest run of a workflow counts, and a skipped one does
+  not hide the one that ran, nor one that was cancelled for it.
+- Auto-merge is turned on only where main requires `lab-checks`, `lab-gate` and the checks that
+  the project names in `requiredChecks`. GitHub would merge before the others have spoken.
+- Lines added to tests no longer count toward the 40 lines that may follow the last review, so
+  a fix that brings its tests does not cost a review round. Lines taken out of a test do count.
+  After a review that found nothing, a change that small needs no new one: it asked for one
+  after every CI fix.
+- Every review seat that a change needs must have read the same last state of it. In the
+  session and in the gate, a seat of an earlier round could stand in for a missing one, so a
+  critical change could pass with one reviewer. The gate now also counts the seats of a lane
+  that Connor raised.
+- Three ways to get stuck are gone: a card whose question had settled itself kept `lab pr` from
+  writing the receipt, a lane that was raised after a review never got its second seat, and a
+  bug fix picked up in another place had lost the record of its failing test.
+- A CI job that failed by chance costs no new commit, no new review and no click on GitHub:
+  `npm run lab -- resume --rerun` starts the failed jobs of the PR again, once.
+- When the review rounds are used up, Connor can type `one more review`. The card named no reply
+  before.
+- The cost meter says why it is unsure, in `/lab-status`, the PR and the gate's comment. A
+  transcript that was only late no longer marks the spend as unsure for good.
+- `lab.mjs rollout <owner/name>` updates a project from homebase. It works on a clone of its
+  own, installs no packages, opens the kit PR and deletes the clone, unless that holds the
+  patch of edits which the project had made to kit files. A kit PR merges by itself too where
+  main requires both lab checks.
+- `lab.mjs setup --repo <owner/name>` sets up the repository it names, also from a session. It
+  takes the required checks from the settings on that repository's main, where `requiredChecks`
+  can name the project's own, and takes nothing out of a ruleset that is there: before, an
+  update put the kit's own list in its place.
+- `/lab-resume <number>` for a PR whose branch holds another kit version is done by that
+  version.
+- In a cloud session the lab takes a PR out of draft and turns on auto-merge through the
+  session's own GitHub routes, where it asked Connor to click. Not tried in one yet.
+
 ## 0.1.8
 
 - `/lab` starts in a new session. As the first message of a session it was refused with

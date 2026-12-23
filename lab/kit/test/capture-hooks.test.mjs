@@ -7,6 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { agentTranscript, meterTranscript, reviewPath } from '../files/.lab/lib/capture.mjs';
+import { whyUnreliable } from '../files/.lab/lib/meter.mjs';
 import { sealBrief } from '../files/.lab/lib/review.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
 import { loadSchema, readCanaries, readState, updateState, writeState } from '../files/.lab/lib/state.mjs';
@@ -163,15 +164,40 @@ test('meter: an unreadable transcript is unknown, never zero, and the hook still
   assert.equal(hook(repo, 'subagent-stop', { agent_type: 'lab-scout', agent_transcript_path: missing }).code, 0);
   let state = readState(repo.root, 'lab/x');
   assert.deepEqual([state.meter.reliable, state.budget.prSpendUsd], [false, 1]);
+  assert.equal(whyUnreliable(state.meter), 'a transcript could not be read (ENOENT)');
+  assert.deepEqual(validate(loadSchema('state'), state), []);
 
   const good = path.join(repo.root, 'transcripts', 'a.jsonl');
   repo.write('transcripts/a.jsonl', usageLine('msg_1', 1_000_000, 0));
   assert.equal(meterTranscript(repo.root, 'lab/x', good, 's', prices), 4);
-  // Once a reading was unreliable, the total stays marked.
+  const meter = () => readState(repo.root, 'lab/x').meter;
+  assert.equal(meter().reliable, false, 'one transcript is still missing');
+  // It was only late: it is read from its start now, and nothing is in doubt any more.
+  repo.write('transcripts/none.jsonl', usageLine('msg_0', 0, 0));
+  assert.equal(meterTranscript(repo.root, 'lab/x', missing, 's', prices), 0);
+  assert.deepEqual([meter().reliable, meter().unread, meter().why], [true, undefined, undefined]);
+  // A reading that was in doubt itself stays in the total, and so does the doubt.
   repo.write('transcripts/b.jsonl', 'garbage\n');
-  assert.equal(meterTranscript(repo.root, 'lab/x', path.join(repo.root, 'transcripts', 'b.jsonl'), 's', prices), null);
+  const b = path.join(repo.root, 'transcripts', 'b.jsonl');
+  assert.equal(meterTranscript(repo.root, 'lab/x', b, 's', prices), null);
   state = readState(repo.root, 'lab/x');
   assert.deepEqual([state.meter.reliable, state.budget.prSpendUsd], [false, 5]);
+  repo.write('transcripts/b.jsonl', `garbage\n${usageLine('msg_b', 0, 0)}`);
+  meterTranscript(repo.root, 'lab/x', b, 's', prices);
+  assert.deepEqual([meter().reliable, whyUnreliable(meter())], [false, '1 transcript lines are not JSON']);
+  meterTranscript(repo.root, 'lab/x', b, 's', prices);
+  assert.equal(meter().reliable, false, 'the next clean reading does not lift it');
+  // A change that began under a kit that kept no reason: the doubt stays too.
+  updateState(repo.root, 'lab/x', (s) => { delete s.meter.why; });
+  meterTranscript(repo.root, 'lab/x', b, 's', prices);
+  assert.deepEqual([meter().reliable, whyUnreliable(meter())], [false, 'the reason was not recorded']);
+  // Also when a transcript that is not there yet comes first, and before anything is read.
+  updateState(repo.root, 'lab/x', (s) => { delete s.meter.why; });
+  assert.equal(whyUnreliable(meter()), 'the reason was not recorded');
+  meterTranscript(repo.root, 'lab/x', path.join(repo.root, 'transcripts', 'late.jsonl'), 's', prices);
+  repo.write('transcripts/late.jsonl', usageLine('msg_l', 0, 0));
+  meterTranscript(repo.root, 'lab/x', path.join(repo.root, 'transcripts', 'late.jsonl'), 's', prices);
+  assert.deepEqual([meter().reliable, whyUnreliable(meter())], [false, 'the reason was not recorded']);
   // A transcript that was replaced by a shorter one is read from its start.
   writeFileSync(good, usageLine('msg_9', 0, 50_000));
   assert.equal(meterTranscript(repo.root, 'lab/x', good, 's', prices), 1);

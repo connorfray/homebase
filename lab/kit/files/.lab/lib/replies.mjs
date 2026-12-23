@@ -31,6 +31,8 @@ const GRAMMAR = [
     pattern: `review unavailable, accept (?<reason>${TEXT})`,
   },
   { kind: 'lesson yes', template: 'lesson yes <n,...>', pattern: 'lesson yes (?<numbers>\\d+(?:,\\d+)*)' },
+  { kind: 'merge', template: 'merge', pattern: 'merge' },
+  { kind: 'one more review', template: 'one more review', pattern: 'one more review' },
   { kind: 'stop', template: 'stop', pattern: 'stop', always: true },
   { kind: 'lane', template: 'lane <x>', pattern: `lane (?<lane>${LANES.join('|')})`, always: true },
 ];

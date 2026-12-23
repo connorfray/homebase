@@ -5,7 +5,7 @@
 
 import { loadFindings, standing } from './findings.mjs';
 import { changedFiles, mergeBase, resolveCommit, showFile, treeOf } from './git.mjs';
-import { refusal } from './github.mjs';
+import { openPr, refusal } from './github.mjs';
 import { isGatePath } from './guard-files.mjs';
 import { renderRecord } from './receipt.mjs';
 import { assertValid } from './schema.mjs';
@@ -17,10 +17,11 @@ export const OUTSIDE_TASK = 'No task text: review this change for defects';
 const OUTSIDE_SEATS = 2;
 
 // `lab pr --kit-install` and `--kit-update`: pushes the branch and opens the PR with the
-// kit receipt. A kit PR changes lab, CI and Claude settings files, so it is never set to
-// auto-merge: Connor merges it once lab-checks is green.
-//   api   {findPr(branch), createDraft({title, body, head}), updateBody(n, body), markReady(n)}
-export function shipKitPr({ branch, lock, kind, api, push }) {
+// kit receipt. The gate holds every file of it to the release on homebase main, so it merges
+// by itself where main requires the gate.
+//   api   {findPr(branch), createPr({title, body, head, draft}), updateBody(n, body),
+//          markReady(n), enableAutoMerge(n, checks)}
+export function shipKitPr({ branch, lock, kind, project, api, push }) {
   if (lock === null) throw new Error('there is no .lab/lock.json: run the installer first');
   const receipt = assertValid(loadSchema('receipt'), { kind, kitVersion: lock.kitVersion, kitCommit: lock.kitCommit, files: lock.files }, 'the kit receipt');
   const verb = kind === 'kit-install' ? 'Install' : 'Update to';
@@ -33,21 +34,18 @@ export function shipKitPr({ branch, lock, kind, api, push }) {
     '',
   ].join('\n');
   push(branch);
-  let pr = api.findPr(branch);
-  if (pr === null) pr = api.createDraft({ title: `${verb} lab kit ${lock.kitVersion}`, body, head: branch });
-  else api.updateBody(pr.number, body);
-  const notReady = refusal(() => api.markReady(pr.number));
-  if (notReady !== null) {
-    return {
-      ok: true,
-      lines: [
-        `Kit PR pushed, still a draft: ${pr.url}`,
-        `The script could not mark it ready (${notReady}).`,
-        'Connor does it by hand: open the PR, click "Ready for review", and merge it when `lab-checks` is green.',
-      ],
-    };
-  }
-  return { ok: true, lines: [`Kit PR ready: ${pr.url}`, 'It waits for Connor: merge it when `lab-checks` is green.'] };
+  const { pr, notReady } = openPr({ api, branch, title: `${verb} lab kit ${lock.kitVersion}`, body });
+  if (notReady !== null) return { ok: false, lines: [`Kit PR pushed, still a draft: ${pr.url}`, `GitHub did not take it out of draft (${notReady}): run this again.`] };
+  const noAuto = refusal(() => api.enableAutoMerge(pr.number, project?.requiredChecks));
+  return {
+    ok: true,
+    lines: [
+      `Kit PR ready: ${pr.url}`,
+      noAuto === null
+        ? 'GitHub merges it by itself once its checks are green.'
+        : `GitHub does not merge it by itself (${noAuto}). Merge it once \`lab-checks\` is green.`,
+    ],
+  };
 }
 
 // Why a PR cannot be reviewed from its own branch, or null. `/lab-review pr <n>` switches

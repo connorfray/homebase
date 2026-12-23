@@ -17,6 +17,7 @@ const FIX_WORDS = /\b(fix|fixes|fixed|bug|bugs|broken|error|errors|crash|crashes
 const RULE = 'Make the smallest change that passes the acceptance checks; no unrequested refactors.';
 // One-way doors by default: auth paths, wrangler files and deploy workflows.
 export const DEFAULT_DOOR_GLOBS = ['**/*auth*', '**/wrangler.*', '.github/workflows/*deploy*'];
+export const doorGlobs = (project) => (project.oneWayDoorGlobs?.length > 0 ? project.oneWayDoorGlobs : DEFAULT_DOOR_GLOBS);
 
 export const briefPath = (root, branch) => join(branchDir(root, branch), 'brief.md');
 
@@ -121,8 +122,7 @@ export function checkBrief(text, { task, lanes, project, notAFix = false }) {
       problems.push(`a predicted path cannot be read (${error.message})`);
     }
   }
-  const doorGlobs = project.oneWayDoorGlobs?.length > 0 ? project.oneWayDoorGlobs : DEFAULT_DOOR_GLOBS;
-  const doorPaths = lane === 'critical' ? predictedPaths.filter((path) => firstPathMatch(doorGlobs, path)) : [];
+  const doorPaths = lane === 'critical' ? predictedPaths.filter((path) => firstPathMatch(doorGlobs(project), path)) : [];
   if (doorPaths.length > 0) {
     const approach = body('Approach');
     if (approach === '' || approach.includes(TODO)) problems.push('a one-way door needs an "## Approach" section');

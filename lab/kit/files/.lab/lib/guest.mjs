@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 
 import { ensureBrief } from './brief.mjs';
 import { changedFiles, currentBranch, git, resolveCommit, status, tryGit } from './git.mjs';
-import { refusal } from './github.mjs';
+import { openPr } from './github.mjs';
 import { laneRank, maxLane } from './lanes.mjs';
 import { slugOf } from './start.mjs';
 import { readState, updateState, writeState } from './state.mjs';
@@ -61,7 +61,7 @@ export function guestStart({ root, model, task, into, project }) {
 // `lab guest pr`: opens the guest's PR as an outside PR, with no receipt. CI and
 // diff-guard run on it, and the gate asks for `/lab-review pr <number>`, which puts two
 // Claude seats on it whatever its lane, since the builder was unguarded.
-//   api  {findPr(branch), createDraft({title, body, head}), updateBody(n, body), markReady(n)}
+//   api  {findPr(branch), createPr({title, body, head, draft}), updateBody(n, body), markReady(n)}
 export function guestPr({ root, branch, state, briefText, api, push }) {
   if (!branch?.startsWith('guest/') || state === null) throw new Error('this is not a guest branch: start one with `lab guest start <model> "<task>"`');
   if (status(root).length > 0) throw new Error('the guest left uncommitted changes: commit them first');
@@ -78,10 +78,7 @@ export function guestPr({ root, branch, state, briefText, api, push }) {
   ].join('\n');
   push(branch);
   const title = `${state.task.text.split('\n')[0].trim().slice(0, 60)} (guest: ${model})`;
-  let pr = api.findPr(branch);
-  if (pr === null) pr = api.createDraft({ title, body, head: branch });
-  else api.updateBody(pr.number, body);
-  const notReady = refusal(() => api.markReady(pr.number));
+  const { pr, notReady } = openPr({ api, branch, title, body });
   const next = `Next, in a Claude Code session: /lab-review pr ${pr.number}`;
   if (notReady !== null) {
     return { ok: true, lines: [`Guest PR pushed, still a draft: ${pr.url}`, `The script could not mark it ready (${notReady}).`, 'Connor does it by hand: open the PR and click "Ready for review".', next] };

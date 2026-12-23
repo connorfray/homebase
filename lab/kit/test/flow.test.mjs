@@ -176,6 +176,9 @@ test('a one-way door needs an approach, a rollback and Connor\'s `go` before bui
   assert.match(lab('next').out, /^Step 4, build \(lane critical\)\./);
   now = state();
   assert.equal(now.phase, 'build');
+  // What he said `go` to stays on record, whatever happens to the brief after it.
+  assert.deepEqual(now.decisions.map((decision) => [decision.class, decision.choice]), [['one-way-door', 'src/auth/session.ts'], ['one-way-door', 'src/auth/session.test.ts']]);
+  assert.deepEqual(validate(loadSchema('state'), now), []);
 });
 
 test('a red main waits for `main red ok`, then goes on to the brief', (t) => {
@@ -234,6 +237,62 @@ test("a step's question can still be answered after another card took its place"
     assert.match(lab('next').out, /^NEEDS CONNOR: the budget of this change is used up\./);
     assert.equal(state().pendingCard.id, id);
   }
+});
+
+test('a change that is ready asks for `merge` where he was never asked, and else goes on to the PR', (t) => {
+  const { repo, lab, state } = change(t, { phase: 'receipt' });
+  repo.write('src/cart.ts', 'export const total = () => 6;\n');
+  repo.commit('Add the cart total');
+  const passed = () => updateState(repo.root, 'lab/x', (s) => {
+    s.checks = [{ name: 'unit', cmd: 'npx vitest run', failKind: 'none', exit: 0, testsRun: 4, skipped: 0, tree: repo.git('rev-parse', 'HEAD^{tree}'), flaky: false }];
+  });
+  passed();
+  // This project is on trial (reviews off): a docs change goes, a standard one waits.
+  assert.match(lab('next').out, /^Step 8, receipt \(lane docs\)\. The checks are done\.\n[^]*It opens the PR with its receipt and sets it to merge by itself once its checks are green\./);
+  updateState(repo.root, 'lab/x', (s) => { s.lane.effective = 'standard'; });
+  const card = lab('next');
+  assert.equal(card.lines[0], 'NEEDS CONNOR: this change is ready, and waits for his OK to merge: the lab is on trial here (reviews are off), and this is a standard change.');
+  assert.match(card.out, /Reply with one of these, as your whole message: `merge`, `stop`\n$/);
+  assert.deepEqual(state().pendingCard, { id: 'merge', replies: ['merge', 'stop'] });
+  const say = (text) => spawnSync(process.execPath, [path.join(repo.root, '.lab', 'hooks', 'prompt.mjs')], { cwd: repo.root, env: repo.env, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: text, session_id: 's', cwd: repo.root }) });
+  say('merge it please');
+  assert.equal(state().approvals.length, 0, 'only the whole reply counts');
+  say('merge');
+  assert.deepEqual([state().approvals.map((approval) => approval.kind), state().pendingCard], [['merge'], undefined]);
+  assert.match(lab('next').out, /^Step 8, receipt \(lane standard\)\./);
+  // One word for the change: a fix after it does not ask again.
+  repo.write('src/cart.ts', 'export const total = () => 7;\n');
+  repo.commit('Fix the total');
+  passed();
+  assert.match(lab('next').out, /^Step 8, receipt \(lane standard\)\./);
+  // A settings file that he never agreed to is asked about in any lane.
+  updateState(repo.root, 'lab/x', (s) => { s.lane.effective = 'docs'; s.approvals = []; });
+  repo.write('.lab/project.json', `${JSON.stringify({ ...project, checkTimeoutMinutes: 5 })}\n`);
+  repo.commit('Change a setting');
+  passed();
+  const settings = lab('next');
+  assert.match(settings.lines[0], /waits for his OK to merge: it changes lab, CI or Claude settings files, and he was not asked \(\.lab\/project\.json\)\.$/);
+  // The gate on GitHub wants this very reply, so this is the one the card offers.
+  assert.match(settings.out, /Reply with one of these, as your whole message: `gate change`, `stop`\n$/);
+  say('merge');
+  assert.equal(state().approvals.length, 0);
+  say('gate change');
+  assert.match(lab('next').out, /^Step 8, receipt \(lane docs\)\./);
+});
+
+test('a card whose question has settled itself does not hold the PR', (t) => {
+  const { repo, lab, state } = change(t, { phase: 'receipt' });
+  repo.write('src/cart.ts', 'export const total = () => 6;\n');
+  repo.commit('Add the cart total');
+  updateState(repo.root, 'lab/x', (s) => {
+    s.checks = [{ name: 'unit', cmd: 'npx vitest run', failKind: 'none', exit: 0, testsRun: 4, skipped: 0, tree: repo.git('rev-parse', 'HEAD^{tree}'), flaky: false }];
+    // The lead took out what Connor was asked about.
+    s.pendingCard = { id: 'review-rounds', replies: ['one more review', 'stop'] };
+  });
+  assert.match(lab('receipt').out, /a card is waiting for Connor: run `npm run lab -- next`/);
+  assert.match(lab('next').out, /^Step 8, receipt/);
+  assert.equal(state().pendingCard, undefined);
+  assert.equal(lab('receipt').code, 0);
 });
 
 test('note: plain notes and handoff notes for the current head', (t) => {

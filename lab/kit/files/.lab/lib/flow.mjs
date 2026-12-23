@@ -8,8 +8,10 @@ import { dirname, join } from 'node:path';
 import { applyBrief, briefPath, checkBrief, ensureBrief, readBriefFile } from './brief.mjs';
 import { applyDecisions, describe, loadFindings, standing } from './findings.mjs';
 import { resolveCommit, status, treeOf } from './git.mjs';
+import { doorDecision, ruleFor } from './merge-rule.mjs';
 import { overCeiling } from './meter.mjs';
 import { OUTSIDE_TASK } from './outside.mjs';
+import { lastReview } from './review.mjs';
 import { hasRoundLeft, noRoundLeft, SEATS, seatsFor, unreviewedDelta } from './review-step.mjs';
 import { nextTaskLine } from './start.mjs';
 import { branchDir, updateState } from './state.mjs';
@@ -137,8 +139,11 @@ export function nextStep({ root, branch, state, lanes, project }) {
     }
     case 'door': {
       if (hasApproval(state, 'go') && state.pendingCard === undefined) {
+        // The brief can still change while the change is built, so what he saw is kept now.
+        const { doorPaths } = checkBrief(readBriefFile(root, branch) ?? '', { task: state.task.text, lanes, project, notAFix: true });
         const next = updateState(root, branch, (s) => {
           s.phase = 'build';
+          s.decisions.push(...doorPaths.map(doorDecision));
         });
         return nextStep({ root, branch, state: next, lanes, project });
       }
@@ -170,7 +175,8 @@ export function nextStep({ root, branch, state, lanes, project }) {
     case 'review': {
       const headTree = treeOf(root, 'HEAD');
       // A seat reads a tree only once its checks have passed (`review-brief` refuses too).
-      const unchecked = state.task.text === OUTSIDE_TASK ? null : uncheckedTree(state, headTree);
+      const isOutside = state.task.text === OUTSIDE_TASK;
+      const unchecked = isOutside ? null : uncheckedTree(state, headTree);
       if (unchecked !== null) return checkFirst(unchecked);
       const seats = seatsFor(root, branch, state);
       const done = state.reviews.filter((r) => r.reviewedTree === headTree && r.verdict !== 'INCOMPLETE');
@@ -181,12 +187,17 @@ export function nextStep({ root, branch, state, lanes, project }) {
         });
         return nextStep({ root, branch, state: next, lanes, project });
       }
-      if (!hasRoundLeft(state) && !state.reviews.some((r) => r.reviewedTree === headTree)) {
-        if (unreviewedDelta({ root, state, tree: headTree, required: seats }) === undefined) return { lines: noRoundLeft(), stop: true };
-        const next = updateState(root, branch, (s) => {
-          s.phase = 'receipt';
-        });
-        return nextStep({ root, branch, state: next, lanes, project });
+      if (!state.reviews.some((r) => r.reviewedTree === headTree)) {
+        // A small change after a review that found nothing needs no other one. What was changed
+        // because of findings gets one, as long as a round is left.
+        const goesOn = !hasRoundLeft(state) || (!isOutside && !lastReview(state.reviews).found);
+        if (goesOn && unreviewedDelta({ root, state, tree: headTree, required: seats }) !== undefined) {
+          const next = updateState(root, branch, (s) => {
+            s.phase = 'receipt';
+          });
+          return nextStep({ root, branch, state: next, lanes, project });
+        }
+        if (!hasRoundLeft(state)) return { lines: noRoundLeft({ root, branch, state, seats }), stop: true };
       }
       const incomplete = state.reviews.some((r) => r.reviewedTree === headTree && r.verdict === 'INCOMPLETE');
       return {
@@ -274,17 +285,36 @@ export function nextStep({ root, branch, state, lanes, project }) {
         });
         return nextStep({ root, branch, state: next, lanes, project });
       }
+      // The change merges by itself from here on. One he was never asked about waits for a word.
+      const merge = ruleFor({ root, state, project });
+      if (!merge.auto) {
+        ask('merge', [merge.reply, 'stop']);
+        return card(`this change is ready, and waits for his OK to merge: ${merge.why}.`, [
+          'Tell him in a few sentences what it does, what could go wrong, and how he can try it here.',
+          `Recommendation: \`${merge.reply}\`, once he has tried it. It then merges by itself when its checks on GitHub are green.`,
+          `Reply with one of these, as your whole message: \`${merge.reply}\`, \`stop\``,
+        ]);
+      }
+      // Whatever a card asked before has settled itself, or the change would not be here.
+      if (state.pendingCard !== undefined) {
+        updateState(root, branch, (s) => {
+          delete s.pendingCard;
+        });
+      }
       return {
         lines: [
           `Step 8, receipt (lane ${state.lane.effective}). The checks${SEATS[state.lane.effective] > 0 && project.reviews === 'on' ? ' and reviews' : ''} are done.`,
           `1. Save a handoff note: ${run('note --handoff "<done; in progress; what failed and why; next step>"')}.`,
-          `2. Run ${run('pr')}. It writes the receipt into the PR, marks it ready and sets auto-merge where the change qualifies.`,
+          `2. Run ${run('pr')}. It opens the PR with its receipt and sets it to merge by itself once its checks are green.`,
           'Do not merge, and do not edit the PR yourself.',
         ],
         stop: false,
       };
     }
     case 'ci':
+      if (!ruleFor({ root, state, project }).auto) {
+        return { lines: ['The PR is out, and GitHub merges it by itself once its checks are green, but it may not merge yet.', `Run ${run('resume')} now: it holds the PR, and says why.`], stop: false };
+      }
       return {
         lines: ['The PR is ready and CI is running.', 'Type `/clear`. When CI finishes, type `/lab-resume`.'],
         stop: true,
