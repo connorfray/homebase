@@ -11,7 +11,7 @@ import { readNotes } from './flow.mjs';
 import { changedFiles, resolveCommit, status, treeOf } from './git.mjs';
 import { openPr, refusal } from './github.mjs';
 import { firstFileMatch } from './glob.mjs';
-import { mergeRule } from './merge-rule.mjs';
+import { ruleFor } from './merge-rule.mjs';
 import { whyUnreliable } from './meter.mjs';
 import { upsertRecord } from './receipt.mjs';
 import { seatsFor, unreviewedDelta as deltaSince } from './review-step.mjs';
@@ -34,7 +34,7 @@ export function buildReceipt({ root, branch, state, lanes, project, lock, briefT
   if (checks.length === 0) problems.push('no check has passed on this tree: run `npm run lab -- check`');
   const failed = checks.filter((check) => check.exit !== 0 && !check.flaky);
   if (failed.length > 0) problems.push(`checks failed on this tree: ${failed.map((c) => c.name).join(', ')}`);
-  if (state.pendingCard !== undefined) problems.push('a card is waiting for Connor');
+  if (state.pendingCard !== undefined) problems.push('a card is waiting for Connor: run `npm run lab -- next`');
   // A bug fix needs a test that was seen failing on the old code.
   const notAFix = state.approvals.some((approval) => approval.kind === 'not a fix');
   if (looksLikeFix(state.task.text) && !notAFix && redTests(state.checks).length === 0) {
@@ -128,7 +128,7 @@ export function prTitle(state) {
 // `lab pr`: opens the PR with its receipt, or writes the receipt into the PR that is there,
 // and turns on GitHub's auto-merge. The script does this, never the lead.
 //   api   {findPr(branch), createPr({title, body, head, draft}), updateBody(n, body),
-//          markReady(n), enableAutoMerge(n)}
+//          markReady(n), enableAutoMerge(n, checks)}
 //   push  (branch) => void: `git push -u origin <branch>`
 // GitHub may refuse the last two, and has no auto-merge for a branch without required
 // checks. The PR is out by then, so the step goes on: `lab resume` finishes what is left.
@@ -154,7 +154,7 @@ export function shipPr({ change, lock, briefText, draft, hasHandoff, api, push }
       ],
     };
   }
-  const merge = mergeRule({ approvals: state.approvals, project, lane: built.receipt.lane, paths: built.files.map((file) => file.path) });
+  const merge = ruleFor(change);
   if (!merge.auto) return { ok: false, lines: [`Connor has not said yet that this may merge: ${merge.why}.`, 'Run `npm run lab -- next`: it asks him.'] };
   push(branch);
   const { pr, notReady } = openPr({ api, branch, title: prTitle(state), body: prBody({ root, branch, state, briefText, receipt: built.receipt }) });
@@ -163,7 +163,7 @@ export function shipPr({ change, lock, briefText, draft, hasHandoff, api, push }
     // A draft gets no checks and no auto-merge. `lab resume` tries again.
     return { ok: true, phase: 'ci', lines: [`PR pushed with its receipt, still a draft: ${pr.url}`, `GitHub did not take it out of draft (${notReady}).`, 'Run `npm run lab -- resume`: it tries that again.'] };
   }
-  const noAuto = refusal(() => api.enableAutoMerge(pr.number));
+  const noAuto = refusal(() => api.enableAutoMerge(pr.number, project.requiredChecks));
   return {
     ok: true,
     phase: 'ci',

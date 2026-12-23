@@ -12,6 +12,16 @@ import { validate } from './schema.mjs';
 const INPUT_LINE = /^INPUT ([0-9a-f]{64})$/;
 const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 
+// The last tree that reviewers read, {tree, seats, found}: how many seats reported on it, and
+// whether one of them found something. Seats that read an earlier tree do not add up with them.
+//   reviews  from the state or the receipt, in the order they came in
+export function lastReview(reviews) {
+  const done = reviews.filter((review) => review.verdict !== 'INCOMPLETE');
+  const tree = done.at(-1)?.reviewedTree;
+  const last = done.filter((review) => review.reviewedTree === tree);
+  return { tree, seats: last.length, found: last.some((review) => review.verdict === 'FINDINGS') };
+}
+
 // The brief text for a body: the INPUT line, then the body.
 export function sealBrief(body) {
   const text = String(body).replace(/\r\n/g, '\n');

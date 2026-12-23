@@ -74,6 +74,7 @@ function main() {
   const branch = currentBranch(ROOT);
   if (branch === null) return;
   let recorded = null;
+  let holdsPr = false;
   updateState(ROOT, branch, (state) => {
     const verdict = judgeMessage(prompt, state.pendingCard, overCeiling(state.budget));
     if (!verdict.record) return;
@@ -82,14 +83,18 @@ function main() {
     if (reply.kind === 'budget') state.budget.raisesUsd.push(Number(reply.usd));
     if (reply.kind === 'lane') {
       // `lane <x>` only raises: at or below the effective lane it records nothing more.
+      const before = state.lane.effective;
       state.lane.raised = maxLane(state.lane.raised, reply.lane);
       state.lane.effective = maxLane(state.lane.effective, reply.lane);
+      holdsPr = state.phase === 'ci' && state.lane.effective !== before;
     }
+    if (reply.kind === 'stop') holdsPr = state.phase === 'ci';
     if (verdict.answersCard) delete state.pendingCard;
     recorded = reply;
   });
   // What a hook prints here is added to the lead's context.
   if (recorded !== null) console.log(`lab: recorded Connor's reply \`${recorded.text}\`.`);
+  if (holdsPr) console.log('The PR is out, and GitHub merges it by itself once its checks are green. Run `npm run lab -- resume` now: it holds the PR.');
 }
 
 try {

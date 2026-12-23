@@ -20,8 +20,8 @@ const OUTSIDE_SEATS = 2;
 // kit receipt. The gate holds every file of it to the release on homebase main, so it merges
 // by itself where main requires the gate.
 //   api   {findPr(branch), createPr({title, body, head, draft}), updateBody(n, body),
-//          markReady(n), enableAutoMerge(n)}
-export function shipKitPr({ branch, lock, kind, api, push }) {
+//          markReady(n), enableAutoMerge(n, checks)}
+export function shipKitPr({ branch, lock, kind, project, api, push }) {
   if (lock === null) throw new Error('there is no .lab/lock.json: run the installer first');
   const receipt = assertValid(loadSchema('receipt'), { kind, kitVersion: lock.kitVersion, kitCommit: lock.kitCommit, files: lock.files }, 'the kit receipt');
   const verb = kind === 'kit-install' ? 'Install' : 'Update to';
@@ -36,7 +36,7 @@ export function shipKitPr({ branch, lock, kind, api, push }) {
   push(branch);
   const { pr, notReady } = openPr({ api, branch, title: `${verb} lab kit ${lock.kitVersion}`, body });
   if (notReady !== null) return { ok: false, lines: [`Kit PR pushed, still a draft: ${pr.url}`, `GitHub did not take it out of draft (${notReady}): run this again.`] };
-  const noAuto = refusal(() => api.enableAutoMerge(pr.number));
+  const noAuto = refusal(() => api.enableAutoMerge(pr.number, project?.requiredChecks));
   return {
     ok: true,
     lines: [

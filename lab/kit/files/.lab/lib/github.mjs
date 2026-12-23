@@ -38,6 +38,7 @@ export function refusal(step) {
   }
 }
 
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const getJson = (path) => JSON.parse(gh([path]));
 // Every page of a list endpoint, as one array.
 const getAll = (path) => JSON.parse(gh(['--paginate', '--slurp', path])).flat();
@@ -62,7 +63,7 @@ const prOf = (pr) => ({
   merged: pr.merged === true || Boolean(pr.merged_at),
   state: pr.state ?? 'open',
   endedAt: pr.merged_at ?? pr.closed_at ?? null,
-  // Only the answer for a single PR says it, and only once GitHub has worked it out.
+  // Only the answer for a single PR says it.
   conflicts: pr.mergeable_state === 'dirty',
 });
 
@@ -113,7 +114,13 @@ export function githubApi(repo, { releaseSchema } = {}) {
     },
     getPrByNumber(number) {
       try {
-        return prOf(getJson(`repos/${repo}/pulls/${number}`));
+        let pr = getJson(`repos/${repo}/pulls/${number}`);
+        // GitHub starts to work out whether a PR conflicts with main when it is asked.
+        for (let tries = 0; pr.mergeable_state === 'unknown' && pr.state === 'open' && tries < 3; tries += 1) {
+          pause(1000);
+          pr = getJson(`repos/${repo}/pulls/${number}`);
+        }
+        return prOf(pr);
       } catch {
         return null;
       }
@@ -127,18 +134,24 @@ export function githubApi(repo, { releaseSchema } = {}) {
     updateBody(number, body) {
       gh(['--method', 'PATCH', `repos/${repo}/pulls/${number}`, '--input', '-'], { input: JSON.stringify({ body }) });
     },
-    // Marking a draft ready and turning on auto-merge have no REST route at GitHub, so the gh
-    // commands do them with GraphQL. The proxy of a cloud session rejects GraphQL, and has a
-    // route of its own for each. Either may throw: callers run them through refusal().
+    // Taking a PR out of draft, or back into it, and turning on auto-merge have no REST route at
+    // GitHub, so the gh commands do them with GraphQL. The proxy of a cloud session rejects
+    // GraphQL, and has a route of its own for each. Each may throw: callers run them through
+    // refusal().
     markReady(number) {
       if (IN_CLOUD) gh(['--method', 'POST', `repos/${repo}/pulls/${number}/ccr/ready_for_review`]);
       else execFileSync('gh', ['pr', 'ready', String(number), '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
     },
-    // Only where main requires the lab's checks. Without a required check GitHub has nothing
-    // to wait for, and `gh pr merge --auto` merges at once.
-    enableAutoMerge(number) {
+    // Makes a PR a draft again, which GitHub does not merge.
+    markDraft(number) {
+      if (IN_CLOUD) gh(['--method', 'POST', `repos/${repo}/pulls/${number}/ccr/convert_to_draft`]);
+      else execFileSync('gh', ['pr', 'ready', String(number), '--undo', '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
+    },
+    // Only where main requires the lab's checks and the project's own. GitHub waits for no other
+    // one, and without any `gh pr merge --auto` merges at once.
+    enableAutoMerge(number, projectChecks = []) {
       const required = this.requiredChecks();
-      const missing = LAB_CHECKS.filter((name) => !required.includes(name));
+      const missing = [...LAB_CHECKS, ...projectChecks].filter((name) => !required.includes(name));
       if (missing.length > 0) throw new Error(`main does not require ${missing.join(' and ')}`);
       if (IN_CLOUD) gh(['--method', 'PUT', `repos/${repo}/pulls/${number}/ccr/auto_merge`, '-f', 'merge_method=squash']);
       else execFileSync('gh', ['pr', 'merge', String(number), '--auto', '--squash', '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });

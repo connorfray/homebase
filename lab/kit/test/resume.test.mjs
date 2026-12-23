@@ -9,6 +9,7 @@ import { briefPath, ensureBrief } from '../files/.lab/lib/brief.mjs';
 import { meterTranscript } from '../files/.lab/lib/capture.mjs';
 import { addNote, readNotes } from '../files/.lab/lib/flow.mjs';
 import { prBody } from '../files/.lab/lib/receipt-step.mjs';
+import { redTests } from '../files/.lab/lib/redbase.mjs';
 import { ciStatus, ESCALATION, latestHandoff, redHeadsInARow, resumeChange, splitBody, statusLines } from '../files/.lab/lib/resume.mjs';
 import { seatsFor } from '../files/.lab/lib/review-step.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
@@ -31,7 +32,7 @@ const run = (name, status, conclusion = null, event = 'pull_request') => ({ name
 const GREEN = [run('lab-gate', 'completed', 'success', 'pull_request_target'), run('lab-checks', 'completed', 'success')];
 
 // A change whose PR is ready: the state, the brief, the notes and a PR body with receipt.
-function shipped(t) {
+function shipped(t, { lane = 'quick', receiptOverrides = {} } = {}) {
   const repo = makeRepo(t, { kit: true });
   repo.write('.gitignore', '.lab/work/\n.lab/tmp/\n');
   const base = repo.commit('install the kit');
@@ -41,7 +42,7 @@ function shipped(t) {
   const tree = repo.git('rev-parse', 'HEAD^{tree}');
   const state = {
     base, phase: 'ci',
-    lane: { predicted: 'quick', computed: 'quick', labeled: null, raised: null, effective: 'quick', reasons: [] },
+    lane: { predicted: lane, computed: lane, labeled: null, raised: null, effective: lane, reasons: [] },
     task: { text: 'add a cart total\n\nMultiply by quantity.', promptSha256: SHA256 },
     approvals: [{ kind: 'go', value: 'go', promptSha256: SHA256, at: ISO }], decisions: [],
     checks: [{ name: 'unit', cmd: 'npx vitest run', failKind: 'none', exit: 0, testsRun: 4, skipped: 0, tree, flaky: false }],
@@ -56,11 +57,12 @@ function shipped(t) {
   addNote(repo.root, 'lab/x', 'done: total. next: wait for CI', { handoff: true });
   const briefText = readFileSync(briefPath(repo.root, 'lab/x'), 'utf8');
   const receipt = {
-    kind: 'change', kitVersion: '0.1.0', lane: 'quick', head, tree, reviewMode: 'off', checks: state.checks, flaky: [], acceptance: [],
+    kind: 'change', kitVersion: '0.1.0', lane, head, tree, reviewMode: 'off', checks: state.checks, flaky: [], acceptance: [],
     scope: { unpredicted: [], growth: 1 }, reviews: [],
     findings: { open: 0, confirmed: 0, fixed: 0, refuted: 0, inconclusive: 0, deferred: 0, accepted: 0, ids: [] },
     redTests: [], approvals: state.approvals, decisions: [], hotfix: false, outsideReview: { status: 'none' },
     usage: { tokens: {}, byRole: {}, session: 1.25, pr: 1.25, outside: 0, reliable: true }, notVerified: [],
+    ...receiptOverrides,
   };
   const body = prBody({ root: repo.root, branch: 'lab/x', state, briefText, receipt });
   const pr = (overrides = {}) => ({ number: 12, url: 'https://github.com/o/r/pull/12', headRef: 'lab/x', headSha: head, body, merged: false, state: 'open', ...overrides });
@@ -70,9 +72,10 @@ function shipped(t) {
   repo.git('switch', '-q', 'lab/x');
   repo.git('branch', '-q', '-f', 'main', lagging);
   //   found  whether the branch has an open PR;  last  its newest PR, open or not
-  //   merge  what GitHub answers to a merge;  ready  to taking the PR out of draft
+  //   merge  what GitHub answers to a merge;  ready  to taking the PR out of draft;  undo  to
+  //          making it one again
   //   start  to starting the failed jobs of a run again
-  const resume = ({ runs = GREEN, prOverrides = {}, number, found = true, last = null, branchRuns, waiting, checkout, rerun, merge = () => {}, ready = () => {}, start = () => {} } = {}) => {
+  const resume = ({ runs = GREEN, prOverrides = {}, number, found = true, last = null, branchRuns, waiting, checkout, rerun, merge = () => {}, ready = () => {}, undo = () => {}, start = () => {} } = {}) => {
     const switched = [];
     const asked = [];
     const result = resumeChange({
@@ -82,7 +85,7 @@ function shipped(t) {
       waiting,
       rerun,
       fetchMain: () => repo.git('update-ref', 'refs/remotes/origin/main', base),
-      api: { getPrByNumber: (n) => (n === 12 ? pr(prOverrides) : null), findPr: () => (found ? pr(prOverrides) : null), lastPr: () => last && pr(last), mainRuns: () => runs, merge: (...args) => { asked.push(['merge', ...args]); merge(); }, markReady: (n) => { asked.push(['markReady', n]); ready(); }, rerunFailed: (id) => { asked.push(['rerunFailed', id]); start(); }, ...(branchRuns ? { branchRuns } : {}) },
+      api: { getPrByNumber: (n) => (n === 12 ? pr(prOverrides) : null), findPr: () => (found ? pr(prOverrides) : null), lastPr: () => last && pr(last), mainRuns: () => runs, merge: (...args) => { asked.push(['merge', ...args]); merge(); }, markReady: (n) => { asked.push(['markReady', n]); ready(); }, markDraft: (n) => { asked.push(['markDraft', n]); undo(); }, rerunFailed: (id) => { asked.push(['rerunFailed', id]); start(); }, ...(branchRuns ? { branchRuns } : {}) },
       checkout: checkout ?? ((branch) => {
         switched.push(branch);
         repo.git('switch', '-q', branch);
@@ -118,6 +121,12 @@ test('ciStatus: pending until every run is done, red on any failure', () => {
   assert.equal(ciStatus([run('CI', 'completed', 'skipped'), run('CI', 'completed', 'failure')]).status, 'red');
   // The same workflow for a push and for the PR: both count.
   assert.equal(ciStatus([run('CI', 'completed', 'success', 'push'), run('CI', 'completed', 'failure')]).status, 'red');
+  // In one concurrency group one of the two cancels the other, which then says nothing.
+  assert.equal(ciStatus([run('CI', 'completed', 'success'), run('CI', 'completed', 'cancelled', 'push')]).status, 'green');
+  assert.equal(ciStatus([run('CI', 'in_progress'), run('CI', 'completed', 'cancelled', 'push')]).status, 'pending');
+  for (const other of [run('CI', 'completed', 'skipped'), run('CI', 'completed', 'cancelled'), run('Lint', 'completed', 'success')]) {
+    assert.equal(ciStatus([other, run('CI', 'completed', 'cancelled', 'push')]).status, 'red', JSON.stringify(other));
+  }
 });
 
 test('an open PR whose checks are green is merged, at the head that was checked', (t) => {
@@ -142,23 +151,49 @@ test('SHIPPED means merged: what keeps a green PR open is named', (t) => {
   const race = {};
   const quicker = resume({ prOverrides: race, merge: () => { race.merged = true; refused('Pull Request is not mergeable')(); } });
   assert.match(quicker.text, /SHIPPED/);
-  // Without a pass of both lab checks at this head there is no merge. A skipped run, as a
-  // draft has, is not one.
+  // Without both lab checks at this head there is no merge, though everything else is done. A
+  // skipped run, as a draft has, is none.
   for (const [runs, name] of [
     [[run('CI', 'completed', 'success'), run('lab-checks', 'completed', 'success')], 'lab-gate'],
     [[GREEN[0], run('lab-checks', 'completed', 'skipped')], 'lab-checks'],
   ]) {
     const missing = resume({ runs });
-    assert.deepEqual(missing.asked, []);
-    assert.match(missing.text, new RegExp(`GitHub does not merge the PR \\(${name} did not pass at this commit\\)`));
+    assert.deepEqual([missing.asked, missing.phase], [[], 'ci']);
+    assert.match(missing.text, new RegExp(`\\nThe PR is not merged yet: ${name} has not started at this commit\\. Type \`/lab-resume\` again when its checks have finished\\.$`));
   }
+});
+
+test('a PR that may not merge yet becomes a draft, whatever its checks say', (t) => {
   // A change he was never asked about, whose PR an earlier kit opened: he is asked now.
-  writeState(repo.root, 'lab/x', { ...state, lane: { ...state.lane, effective: 'standard' } });
+  const { repo, head, state, body, resume } = shipped(t, { lane: 'standard' });
   const unasked = resume();
-  assert.deepEqual([unasked.asked, unasked.phase], [[], 'receipt']);
-  assert.match(unasked.text, /The PR is not merged: Connor has not been asked yet\. Run `npm run lab -- next`\.$/);
-  writeState(repo.root, 'lab/x', { ...state, lane: { ...state.lane, effective: 'standard' }, approvals: [{ kind: 'merge', value: 'merge', promptSha256: SHA256, at: ISO }] });
+  assert.deepEqual([unasked.asked, unasked.phase], [[['markDraft', 12]], 'receipt']);
+  assert.match(unasked.text, /\nThe PR may not merge yet: it waits for Connor's word: the lab is on trial here .*\.\nIt is a draft now, so GitHub does not merge it\.\nRun `npm run lab -- next`: it asks him\.$/);
+  const typed = (...kinds) => writeState(repo.root, 'lab/x', { ...state, approvals: kinds.map((kind) => ({ kind, value: kind, promptSha256: SHA256, at: ISO })) });
+  typed('merge');
   assert.match(resume().text, /SHIPPED/);
+  // He typed `stop` after the PR went out. Asked again, the draft stays one.
+  typed('merge', 'stop');
+  const stopped = resume({ runs: [] });
+  assert.deepEqual([stopped.asked, stopped.phase], [[['markDraft', 12]], 'receipt']);
+  assert.match(stopped.text, /it waits for Connor's word: he typed `stop`\.\n/);
+  assert.deepEqual(resume({ prOverrides: { draft: true } }).asked, []);
+  const refused = resume({ undo: () => { throw new Error('HTTP 422'); } });
+  assert.match(refused.text, /\nGitHub does not make it a draft \(HTTP 422\), so it may still merge by itself\. Tell Connor: "Disable auto-merge" on https:\/\/github\.com\/o\/r\/pull\/12 stops that\.\n/);
+
+  // A lane that was raised after the PR went out: its checks and seats were those of the old one.
+  writeState(repo.root, 'lab/x', { ...state, approvals: [{ kind: 'merge', value: 'merge', promptSha256: SHA256, at: ISO }], lane: { ...state.lane, raised: 'critical', effective: 'critical' } });
+  const raised = resume();
+  assert.deepEqual([raised.asked, raised.phase], [[['markDraft', 12]], 'check']);
+  assert.match(raised.text, /it is a critical change now, and was checked and reviewed as a standard one\.\n[^]*Run `npm run lab -- check`, then do what `npm run lab -- next` says\.$/);
+
+  // Commits that went to the PR without `lab pr`: its receipt is for an earlier one.
+  typed('merge');
+  for (const other of [body.replaceAll(head, 'e'.repeat(40)), body.replace('lab-receipt:v1', 'something else')]) {
+    const pushed = resume({ prOverrides: { body: other } });
+    assert.deepEqual([pushed.asked, pushed.phase], [[['markDraft', 12]], 'check']);
+    assert.match(pushed.text, /it has no receipt for its last commit: something was pushed without `lab pr`\./);
+  }
 });
 
 test('a PR that conflicts with main goes back to the checks, compared with today\'s main', (t) => {
@@ -261,7 +296,7 @@ test('failed CI jobs are started again once, at the same commit', (t) => {
   writeState(repo.root, 'lab/x', { ...state, phase: 'check' });
   repo.write('src/fix.ts', 'export const fix = 1;\n');
   repo.commit('Fix it');
-  assert.deepEqual(resume({ runs: runs(1), rerun: true }).asked, []);
+  assert.deepEqual(resume({ runs: runs(1), rerun: true }).asked, [['markDraft', 12]]);
 });
 
 const headRun = (headSha, conclusion, name = 'lab-checks', status = 'completed') => ({ name, headSha, status, conclusion });
@@ -320,7 +355,12 @@ test('two red lab-checks heads in a row escalate once: a decision that adds a re
 test('a closed PR, a stale folder and a change that is not at CI are each named', (t) => {
   const { repo, resume } = shipped(t);
   assert.match(resume({ prOverrides: { state: 'closed' } }).text, /NEEDS CONNOR: PR #12 was closed without merging\.$/);
-  assert.match(resume({ prOverrides: { headSha: 'f'.repeat(40) } }).text, /This folder is not at the PR head\./);
+  assert.match(resume({ prOverrides: { headSha: 'f'.repeat(40) } }).text, /This folder is not at the PR head\. Run `git pull`/);
+  // Pulling does not help where the folder is ahead: what is new here is not in the PR.
+  const at = repo.git('rev-parse', 'HEAD~1');
+  const ahead = resume({ prOverrides: { headSha: at } });
+  assert.match(ahead.text, /\nThe PR may not merge yet: 1 commit here is not in it\.\nIt is a draft now, .*\.\nRun `npm run lab -- check`, then do what `npm run lab -- next` says\.$/);
+  assert.deepEqual([ahead.phase, ahead.asked], ['check', [['markDraft', 12]]]);
   const state = readState(repo.root, 'lab/x');
   writeState(repo.root, 'lab/x', { ...state, phase: 'build' });
   assert.match(resume().text, /The change is not at the CI step\. Run `npm run lab -- next`\.$/);
@@ -361,6 +401,16 @@ test('a lost container loses nothing: the state, the brief and the notes come ba
   assert.deepEqual(rebuilt.checks, state.checks);
   assert.equal(readFileSync(briefPath(repo.root, 'lab/x'), 'utf8').trim(), briefText.trim());
   assert.equal(readNotes(repo.root, 'lab/x'), notes);
+});
+
+test('a bug fix that comes back from its PR keeps the tests that were seen failing', (t) => {
+  const seen = [{ file: 'src/cart.test.ts', name: 'multiplies by quantity' }, { file: 'e2e/cart.spec.ts', name: '' }];
+  const { repo, resume } = shipped(t, { receiptOverrides: { redTests: seen } });
+  rmSync(path.join(repo.root, '.lab', 'work', 'lab'), { recursive: true });
+  resume();
+  const state = readState(repo.root, 'lab/x');
+  assert.deepEqual(redTests(state.checks), seen);
+  assert.deepEqual(validate(loadSchema('state'), state), []);
 });
 
 test('the spend that comes back from a PR is as sure as the PR says', (t) => {

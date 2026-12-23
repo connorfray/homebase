@@ -72,7 +72,7 @@ Replies you will use most. Type the reply as the whole message, nothing else, wh
 | Reply | What it does |
 |---|---|
 | `go` | Accepts the recommendation on the question shown |
-| `stop` | Stops the work, at any time |
+| `stop` | Stops the work, at any time. A pull request that is out already does not merge until you type a reply that goes on, such as `merge` |
 | `lane critical` | Raises the lane (works at any time; lanes never go down) |
 | `budget +5` | Lets a paused PR spend $5 more |
 | `gate change` | Lets this PR edit lab, CI or Claude settings files, which are locked otherwise |

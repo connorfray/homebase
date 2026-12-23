@@ -250,6 +250,14 @@ test('hook: `budget +N` raises the ceiling, and `lane <x>` only raises the lane'
   assert.deepEqual(validate(loadSchema('state'), readState(repo.root, 'lab/x')), []);
 });
 
+test('hook: once the PR is out, `stop` and a raised lane say how it is held', (t) => {
+  const repo = labRepo(t, newState({ phase: 'ci' }));
+  const hold = /\nThe PR is out, and GitHub merges it by itself once its checks are green\. Run `npm run lab -- resume` now: it holds the PR\.\n$/;
+  assert.match(prompt(repo, 'stop').out, hold);
+  assert.match(prompt(repo, 'lane critical').out, hold);
+  assert.equal(prompt(repo, 'lane quick').out, "lab: recorded Connor's reply `lane quick`.\n", 'nothing was raised');
+});
+
 test('hook: the task typed with /lab is copied word for word', (t) => {
   const repo = labRepo(t);
   const typed = '/lab fix the cart total\n\nIt ignores quantity: 3 x $2 shows $2.';

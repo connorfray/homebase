@@ -75,7 +75,7 @@ function ready(t, { lane = 'quick', project = projectWith(), files = { 'src/cart
     },
     updateBody: (number, body) => calls.push(['updateBody', number, body]),
     markReady: (number) => calls.push(['markReady', number]),
-    enableAutoMerge: (number) => calls.push(['enableAutoMerge', number]),
+    enableAutoMerge: (number, checks) => calls.push(['enableAutoMerge', number, ...(checks ?? [])]),
   };
   const ship = (options = {}) => shipPr({ change: change(), lock: null, briefText, draft: false, hasHandoff: true, api, push: (branch) => calls.push(['push', branch]), ...options });
   return { repo, tree, base, change, build, briefText, ship, calls, project, api };
@@ -185,6 +185,12 @@ test('pr opens the PR ready, with the receipt in its body, and sets it to merge 
   early.ship({ draft: true });
   early.ship();
   assert.deepEqual(early.calls.map((c) => c[0]), ['push', 'createDraft', 'push', 'updateBody', 'markReady', 'enableAutoMerge']);
+});
+
+test('auto-merge is asked for with the project\'s own checks, which GitHub waits for only where main requires them', (t) => {
+  const { ship, calls } = ready(t, { project: projectWith({ requiredChecks: ['CI result'] }) });
+  ship();
+  assert.deepEqual(calls.at(-1), ['enableAutoMerge', 9, 'CI result']);
 });
 
 test('pr refuses without a receipt or without a handoff note, and touches nothing', (t) => {

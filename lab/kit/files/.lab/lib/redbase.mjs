@@ -43,6 +43,15 @@ export function redTests(checks) {
     });
 }
 
+// The other way round, for a change that is picked up from its PR: the checks that stand for
+// the red tests of its receipt. They ran on a tree of their own, which the receipt leaves out.
+export function redChecks(tests) {
+  return tests.map(({ file, name }) => {
+    const cmd = /\s/.test(file) ? file : `npx vitest run ${file}${name === '' ? '' : ` -t "${name}"`}`;
+    return { name: `${RED}${cmd}`, cmd, failKind: 'assertion', exit: 1, testsRun: 1, skipped: 0, tree: '0'.repeat(40), flaky: false };
+  });
+}
+
 // Counts problems per file and rule from ESLint's JSON output: [{check, file, rule, count}].
 export function lintEntries(json, root) {
   const results = JSON.parse(json);

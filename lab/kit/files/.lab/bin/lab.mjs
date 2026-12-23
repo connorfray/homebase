@@ -815,6 +815,7 @@ function pr(args) {
       branch: change.branch,
       lock: loadConfig(change.root, 'lock', { optional: true }),
       kind: flags['kit-install'] ? 'kit-install' : 'kit-update',
+      project: loadConfig(change.root, 'project', { optional: true }),
       api: githubApi(slug),
       push: pushBranch,
     });

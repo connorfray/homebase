@@ -176,6 +176,9 @@ test('a one-way door needs an approach, a rollback and Connor\'s `go` before bui
   assert.match(lab('next').out, /^Step 4, build \(lane critical\)\./);
   now = state();
   assert.equal(now.phase, 'build');
+  // What he said `go` to stays on record, whatever happens to the brief after it.
+  assert.deepEqual(now.decisions.map((decision) => [decision.class, decision.choice]), [['one-way-door', 'src/auth/session.ts'], ['one-way-door', 'src/auth/session.test.ts']]);
+  assert.deepEqual(validate(loadSchema('state'), now), []);
 });
 
 test('a red main waits for `main red ok`, then goes on to the brief', (t) => {
@@ -275,6 +278,21 @@ test('a change that is ready asks for `merge` where he was never asked, and else
   assert.equal(state().approvals.length, 0);
   say('gate change');
   assert.match(lab('next').out, /^Step 8, receipt \(lane docs\)\./);
+});
+
+test('a card whose question has settled itself does not hold the PR', (t) => {
+  const { repo, lab, state } = change(t, { phase: 'receipt' });
+  repo.write('src/cart.ts', 'export const total = () => 6;\n');
+  repo.commit('Add the cart total');
+  updateState(repo.root, 'lab/x', (s) => {
+    s.checks = [{ name: 'unit', cmd: 'npx vitest run', failKind: 'none', exit: 0, testsRun: 4, skipped: 0, tree: repo.git('rev-parse', 'HEAD^{tree}'), flaky: false }];
+    // The lead took out what Connor was asked about.
+    s.pendingCard = { id: 'review-rounds', replies: ['one more review', 'stop'] };
+  });
+  assert.match(lab('receipt').out, /a card is waiting for Connor: run `npm run lab -- next`/);
+  assert.match(lab('next').out, /^Step 8, receipt/);
+  assert.equal(state().pendingCard, undefined);
+  assert.equal(lab('receipt').code, 0);
 });
 
 test('note: plain notes and handoff notes for the current head', (t) => {
