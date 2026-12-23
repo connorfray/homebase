@@ -178,11 +178,15 @@ export function githubApi(repo, { releaseSchema } = {}) {
       const [pr] = getJson(`repos/${repo}/commits/${sha}/pulls`);
       return pr ? pr.number : null;
     },
-    // The workflow runs for a commit: [{name, status, conclusion}]. Read through the
-    // Actions API, which a fine-grained token can call (the Checks API it cannot).
+    // The workflow runs for a commit: [{id, name, event, status, conclusion, attempt}]. Read
+    // through the Actions API, which a fine-grained token can call (the Checks API it cannot).
     mainRuns(sha) {
       const page = getJson(`repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`);
-      return (page.workflow_runs ?? []).map((run) => ({ name: run.name ?? '', event: run.event, status: run.status, conclusion: run.conclusion }));
+      return (page.workflow_runs ?? []).map((run) => ({ id: run.id, name: run.name ?? '', event: run.event, status: run.status, conclusion: run.conclusion, attempt: run.run_attempt }));
+    },
+    // Starts a run's failed jobs again, with the jobs that need them, at the same commit.
+    rerunFailed(id) {
+      gh(['--method', 'POST', `repos/${repo}/actions/runs/${id}/rerun-failed-jobs`]);
     },
     // A branch's workflow runs, newest first: [{name, headSha, status, conclusion}].
     branchRuns(branch) {

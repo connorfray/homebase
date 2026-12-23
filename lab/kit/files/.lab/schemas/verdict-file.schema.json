@@ -356,6 +356,9 @@
                 },
                 "reliable": {
                   "type": "boolean"
+                },
+                "why": {
+                  "type": "string"
                 }
               },
               "required": [

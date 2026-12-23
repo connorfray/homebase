@@ -191,6 +191,13 @@ test('meter: an unreadable transcript is unknown, never zero, and the hook still
   updateState(repo.root, 'lab/x', (s) => { delete s.meter.why; });
   meterTranscript(repo.root, 'lab/x', b, 's', prices);
   assert.deepEqual([meter().reliable, whyUnreliable(meter())], [false, 'the reason was not recorded']);
+  // Also when a transcript that is not there yet comes first, and before anything is read.
+  updateState(repo.root, 'lab/x', (s) => { delete s.meter.why; });
+  assert.equal(whyUnreliable(meter()), 'the reason was not recorded');
+  meterTranscript(repo.root, 'lab/x', path.join(repo.root, 'transcripts', 'late.jsonl'), 's', prices);
+  repo.write('transcripts/late.jsonl', usageLine('msg_l', 0, 0));
+  meterTranscript(repo.root, 'lab/x', path.join(repo.root, 'transcripts', 'late.jsonl'), 's', prices);
+  assert.deepEqual([meter().reliable, whyUnreliable(meter())], [false, 'the reason was not recorded']);
   // A transcript that was replaced by a shorter one is read from its start.
   writeFileSync(good, usageLine('msg_9', 0, 50_000));
   assert.equal(meterTranscript(repo.root, 'lab/x', good, 's', prices), 1);

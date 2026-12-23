@@ -55,6 +55,8 @@ childProcess.execFileSync = (file, args, options) => {
     if (!said.endsWith(merged.head.sha)) refuse('Head branch was modified. Review and try the merge again. (HTTP 409)');
     return change(merged, { state: 'closed', merged_at: new Date().toISOString() });
   }
+  const again = /^api --method POST repos\\/o\\/r\\/actions\\/runs\\/(\\d+)\\/rerun-failed-jobs$/.exec(said);
+  if (again) return change(Object.values(runs).flat().find((run) => run.id === Number(again[1])), { status: 'queued', conclusion: null, run_attempt: 2 });
   if (said === 'api --method POST repos/o/r/pulls --input -') {
     const { title, body, head, base, draft } = JSON.parse(options.input);
     const number = Math.max(0, ...prs.map((pr) => pr.number)) + 1;
@@ -253,8 +255,8 @@ test('a change from `lab pr` to its merge: by GitHub, or by /lab-resume where Gi
     };
     const pr = () => github().prs.at(-1);
     const green = (...names) => {
-      const { sha } = pr().head;
-      github((data) => { data.runs[sha] = names.map((name) => ({ name, event: 'pull_request', status: 'completed', conclusion: 'success' })); });
+      const { number, head: { sha } } = pr();
+      github((data) => { data.runs[sha] = names.map((name, i) => ({ id: number * 10 + i, name, event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1 })); });
     };
 
     // GitHub takes it from here: the PR is opened ready, once, and set to merge by itself.
@@ -285,7 +287,33 @@ test('a change from `lab pr` to its merge: by GitHub, or by /lab-resume where Gi
     assert.equal(pr().auto, undefined);
     green('lab-checks');
     assert.match(lab('resume'), /\nNEEDS CONNOR: CI is green, and GitHub does not merge the PR \(lab-gate did not pass at this commit\)\.\n/);
-    green('lab-checks', 'lab-gate');
+    // One of the app's own jobs fails by chance: it is started again, once, and passes.
+    green('lab-checks', 'lab-gate', 'CI');
+    const ci = (fields) => github((data) => { Object.assign(data.runs[data.prs.at(-1).head.sha].at(-1), fields); });
+    ci({ conclusion: 'failure' });
+    assert.match(lab('resume'), /\nCI failed: CI\.\n/);
+    assert.equal(state('lab/say-goodbye').phase, 'check');
+    assert.match(lab('resume', '--rerun'), /\nThe failed jobs are starting again, this once: CI\. /);
+    assert.match(github().told.at(-1), /actions\/runs\/22\/rerun-failed-jobs$/);
+    assert.match(lab('resume'), /\nCI is still running/);
+    ci({ status: 'completed', conclusion: 'success' });
     assert.match(lab('resume'), /SHIPPED https:\/\/github\.com\/o\/r\/pull\/2\n$/);
   }
+});
+
+test('/lab-resume <number> leaves a PR to the kit on its branch', (t) => {
+  const { repo, open, type, lab, github, branch } = laptop(t);
+  open('s1');
+  type('/lab Say hello');
+  lab('next');
+  const change = branch();
+  // The change began under the kit before the last update.
+  repo.write('.lab/lock.json', JSON.stringify({ kitVersion: '0.0.9' }));
+  repo.write('.lab/bin/lab.mjs', "console.log(`the kit of the branch: ${process.argv.slice(2).join(' ')}`);\nprocess.exitCode = 3;\n");
+  const sha = repo.commit('as the older kit has it');
+  repo.git('push', '-q', 'origin', change);
+  github((data) => { data.prs.push({ number: 1, html_url: 'https://github.com/o/r/pull/1', state: 'open', merged_at: null, body: '', head: { ref: change, sha } }); });
+  repo.git('switch', '-q', 'main');
+  assert.equal(lab('resume', '1'), 'the kit of the branch: resume\n');
+  assert.equal(branch(), change);
 });

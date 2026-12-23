@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { briefPath, ensureBrief } from '../files/.lab/lib/brief.mjs';
+import { meterTranscript } from '../files/.lab/lib/capture.mjs';
 import { addNote, readNotes } from '../files/.lab/lib/flow.mjs';
 import { prBody } from '../files/.lab/lib/receipt-step.mjs';
 import { ciStatus, ESCALATION, latestHandoff, redHeadsInARow, resumeChange, splitBody, statusLines } from '../files/.lab/lib/resume.mjs';
@@ -70,7 +71,8 @@ function shipped(t) {
   repo.git('branch', '-q', '-f', 'main', lagging);
   //   found  whether the branch has an open PR;  last  its newest PR, open or not
   //   merge  what GitHub answers to a merge;  ready  to taking the PR out of draft
-  const resume = ({ runs = GREEN, prOverrides = {}, number, found = true, last = null, branchRuns, waiting, checkout, merge = () => {}, ready = () => {} } = {}) => {
+  //   start  to starting the failed jobs of a run again
+  const resume = ({ runs = GREEN, prOverrides = {}, number, found = true, last = null, branchRuns, waiting, checkout, rerun, merge = () => {}, ready = () => {}, start = () => {} } = {}) => {
     const switched = [];
     const asked = [];
     const result = resumeChange({
@@ -78,8 +80,9 @@ function shipped(t) {
       number,
       project,
       waiting,
+      rerun,
       fetchMain: () => repo.git('update-ref', 'refs/remotes/origin/main', base),
-      api: { getPrByNumber: (n) => (n === 12 ? pr(prOverrides) : null), findPr: () => (found ? pr(prOverrides) : null), lastPr: () => last && pr(last), mainRuns: () => runs, merge: (...args) => { asked.push(['merge', ...args]); merge(); }, markReady: (n) => { asked.push(['markReady', n]); ready(); }, ...(branchRuns ? { branchRuns } : {}) },
+      api: { getPrByNumber: (n) => (n === 12 ? pr(prOverrides) : null), findPr: () => (found ? pr(prOverrides) : null), lastPr: () => last && pr(last), mainRuns: () => runs, merge: (...args) => { asked.push(['merge', ...args]); merge(); }, markReady: (n) => { asked.push(['markReady', n]); ready(); }, rerunFailed: (id) => { asked.push(['rerunFailed', id]); start(); }, ...(branchRuns ? { branchRuns } : {}) },
       checkout: checkout ?? ((branch) => {
         switched.push(branch);
         repo.git('switch', '-q', branch);
@@ -229,8 +232,36 @@ test('pending CI says to come back; red CI sends the change back to the checks',
   const { resume } = shipped(t);
   assert.match(resume({ runs: [run('lab-checks', 'queued')] }).text, /CI is still running, so the PR is not merged yet\. Type `\/lab-resume` again when its checks have finished\.$/);
   const red = resume({ runs: [run('lab-checks', 'completed', 'failure'), run('lab-gate', 'completed', 'success')] });
-  assert.match(red.text, /CI failed: lab-checks\.\nRead the failing run/);
-  assert.equal(red.phase, 'check');
+  assert.match(red.text, /\nCI failed: lab-checks\.\nRead why: `gh run view <id> --log-failed`\. Then fix the cause, commit, and run `npm run lab -- check`\.\nOnly when the change cannot have caused it \(.*\): `npm run lab -- resume --rerun` starts the failed jobs again, once\.$/);
+  assert.deepEqual([red.phase, red.asked], ['check', []]);
+});
+
+test('failed CI jobs are started again once, at the same commit', (t) => {
+  const { repo, head, state, resume } = shipped(t);
+  const runs = (attempt, status = 'completed', conclusion = 'failure') => [{ ...run('CI', status, conclusion), id: 77, attempt }, { ...GREEN[0], id: 78, attempt: 1 }, { ...GREEN[1], id: 79, attempt: 1 }];
+  // The first look at the red PR has sent the change back to its checks.
+  assert.equal(resume({ runs: runs(1) }).phase, 'check');
+  writeState(repo.root, 'lab/x', { ...state, phase: 'check' });
+  const again = resume({ runs: runs(1), rerun: true });
+  assert.match(again.text, /\nThe failed jobs are starting again, this once: CI\. Type `\/lab-resume` again when its checks have finished\.$/);
+  assert.deepEqual([again.phase, again.asked], ['ci', [['rerunFailed', 77]]]);
+  // While they run, and once they have passed.
+  const running = resume({ runs: runs(2, 'in_progress', null), rerun: true });
+  assert.deepEqual([running.phase, running.asked], ['ci', []]);
+  assert.match(running.text, /CI is still running/);
+  assert.deepEqual(resume({ runs: runs(2, 'completed', 'success'), rerun: true }).asked, [['merge', 12, head]]);
+  // What fails twice is no chance: it is not started a third time, and nothing offers it.
+  const twice = resume({ runs: runs(2), rerun: true });
+  assert.match(twice.text, /\nCI failed: CI\. Its failed jobs were started again once already\.\nRead why: .* run `npm run lab -- check`\.$/);
+  assert.deepEqual([twice.phase, twice.asked], ['check', []]);
+  assert.match(resume({ runs: runs(1), rerun: true, start: () => { throw Object.assign(new Error('Command failed'), { stderr: 'gh: This workflow run cannot be retried (HTTP 403)\n' }); } }).text, /\nNEEDS CONNOR: CI failed, and GitHub does not start its failed jobs again \(.*cannot be retried.*\)\.\nThe PR: https:/);
+  // A change that is somewhere else, or a fix that is not pushed yet: nothing is started.
+  writeState(repo.root, 'lab/x', { ...state, phase: 'build' });
+  assert.deepEqual(resume({ runs: runs(1), rerun: true }).asked, []);
+  writeState(repo.root, 'lab/x', { ...state, phase: 'check' });
+  repo.write('src/fix.ts', 'export const fix = 1;\n');
+  repo.commit('Fix it');
+  assert.deepEqual(resume({ runs: runs(1), rerun: true }).asked, []);
 });
 
 const headRun = (headSha, conclusion, name = 'lab-checks', status = 'completed') => ({ name, headSha, status, conclusion });
@@ -303,6 +334,10 @@ test('with a PR number it switches to the PR branch first', (t) => {
   assert.deepEqual(result.switched, ['lab/x']);
   assert.match(result.text, /SHIPPED/);
   assert.equal(resume({ number: 12 }).switched.length, 0, 'already on the branch');
+  // That branch holds another kit: nothing of this one reads or writes there.
+  repo.git('switch', '-q', 'main');
+  const { otherKit, branch, lines } = resumeChange({ root: repo.root, number: 12, project, api: { getPrByNumber: () => ({ number: 12, headRef: 'lab/x', body: '', merged: false }) }, checkout: () => false });
+  assert.deepEqual([otherKit, branch, lines], [true, 'lab/x', undefined]);
   assert.throws(() => resume({ number: 99 }), /there is no PR #99/);
   repo.git('switch', '-q', 'main');
   assert.throws(() => resume({ found: false }), /has no open PR and no change in progress/);
@@ -326,6 +361,26 @@ test('a lost container loses nothing: the state, the brief and the notes come ba
   assert.deepEqual(rebuilt.checks, state.checks);
   assert.equal(readFileSync(briefPath(repo.root, 'lab/x'), 'utf8').trim(), briefText.trim());
   assert.equal(readNotes(repo.root, 'lab/x'), notes);
+});
+
+test('the spend that comes back from a PR is as sure as the PR says', (t) => {
+  const { repo, body, resume } = shipped(t);
+  const prices = JSON.parse(readFileSync(new URL('../files/.lab/prices.json', import.meta.url), 'utf8'));
+  const transcript = path.join(repo.root, 'transcripts', 'a.jsonl');
+  repo.write('transcripts/a.jsonl', '');
+  const after = (text) => {
+    rmSync(path.join(repo.root, '.lab', 'work'), { recursive: true, force: true });
+    resume({ runs: [run('lab-checks', 'queued')], prOverrides: { body: text } });
+    meterTranscript(repo.root, 'lab/x', transcript, 's', prices);
+    const { meter } = readState(repo.root, 'lab/x');
+    return [meter.reliable, meter.why];
+  };
+  assert.deepEqual(after(body), [true, undefined]);
+  const doubtful = (usage) => body.replace(/"reliable":true/, usage);
+  assert.notEqual(doubtful('"reliable":false'), body);
+  assert.deepEqual(after(doubtful('"reliable":false,"why":"a response has no id"')), [false, 'a response has no id']);
+  assert.deepEqual(after(doubtful('"reliable":false')), [false, 'the reason was not recorded'], 'a receipt from before 0.1.9');
+  assert.deepEqual(after(body.replace(/<!-- lab-receipt:v1 [\s\S]*?-->/, '')), [false, 'the PR does not say what was spent before this session']);
 });
 
 test('a draft PR, which has no receipt yet, comes back at the brief step', (t) => {

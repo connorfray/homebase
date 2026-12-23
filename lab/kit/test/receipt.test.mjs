@@ -66,6 +66,14 @@ test('a change receipt, a kit receipt and the other records fit their schemas', 
   assert.deepEqual(validate(schema('canary'), [{ event: 'PreToolUse', cliVersion: '2.1.314', permissionMode: 'auto', sessionId: 's1', at: ISO }]), []);
 });
 
+test('the verdict file holds a receipt exactly as the receipt\'s own schema describes it', () => {
+  // A key in one and not in the other stops the gate before it has said anything.
+  const { $defs, title: _title, $schema: _schema, $id: _id, ...receipt } = schema('receipt');
+  const { receipt: copy, ...shared } = schema('verdict-file').$defs;
+  assert.deepEqual(copy, receipt);
+  assert.deepEqual(shared, $defs);
+});
+
 test('state.json fits its schema, with and without a pending card', () => {
   const state = {
     base: SHA,

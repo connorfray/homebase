@@ -248,7 +248,7 @@ export function outOfDate(homebase, env, seconds = 30) {
 }
 
 // The branch that each mode puts its commit on.
-const branchOf = (mode, version) => ({ install: `lab/install-kit-${version}`, update: `lab/kit-${version}`, repair: 'lab/repair', uninstall: 'lab/uninstall-kit' })[mode];
+export const branchOf = (mode, version) => ({ install: `lab/install-kit-${version}`, update: `lab/kit-${version}`, repair: 'lab/repair', uninstall: 'lab/uninstall-kit' })[mode];
 
 // Why the installer may not run: a list of reasons. Empty means go.
 //   mode  "install", "update", "repair" or "uninstall"
@@ -518,12 +518,14 @@ function putIn({ project, homebase, mode, env, kit, fresh, run, commands, throwa
   }
   git(project, 'commit', '--quiet', '--message', `${mode === 'install' ? 'Install' : mode === 'update' ? 'Update to' : 'Repair'} lab kit ${version}`);
   const next = mode === 'install' ? 'pr --kit-install' : 'pr --kit-update';
+  const edits = saved ? [`Your own edits to ${saved.paths.length} kit files were overwritten. They are saved as a patch in ${saved.file}: ${saved.paths.slice(0, 3).join(', ')}${saved.paths.length > 3 ? ', ...' : ''}`] : [];
   return {
     ok: true,
     branch,
+    edits,
     lines: [
       `Lab kit ${version} written on branch ${branch}: ${result.written.length} kit files, ${result.merged.length} merged, ${result.seeded.length} seeded.`,
-      ...(saved ? [`Your own edits to ${saved.paths.length} kit files were overwritten. They are saved as a patch in ${saved.file}: ${saved.paths.slice(0, 3).join(', ')}${saved.paths.length > 3 ? ', ...' : ''}`] : []),
+      ...edits,
       ...(fresh ? ['New repo: it starts with the gate enforcing and reviews on. After the merge, add the ruleset with both required checks: `lab.mjs setup --enforce`.'] : []),
       ...(result.seeded.includes('.lab/project.json') ? ['Check the commands in .lab/project.json: a command the lane needs and that is not mapped fails `lab check`.'] : []),
       ...steps,

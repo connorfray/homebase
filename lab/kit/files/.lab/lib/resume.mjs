@@ -11,7 +11,7 @@ import { notesPath, readNotes } from './flow.mjs';
 import { changedFiles, currentBranch, resolveCommit, tryGit } from './git.mjs';
 import { LAB_CHECKS, refusal } from './github.mjs';
 import { mergeRule } from './merge-rule.mjs';
-import { whyUnreliable } from './meter.mjs';
+import { NOT_RECORDED, whyUnreliable } from './meter.mjs';
 import { readRecord } from './receipt.mjs';
 import { leftMainAt, nextTaskLine } from './start.mjs';
 import { loadSchema, readState, writeState } from './state.mjs';
@@ -72,12 +72,14 @@ function standingRuns(runs) {
   return [...standing.values()];
 }
 
+const didFail = (run) => run.status === 'completed' && FAILED.has(run.conclusion);
+
 // What CI did for a commit: "pending", "green" or "red", with the failed runs' names.
 //   runs  the commit's workflow runs, newest first: [{name, event, status, conclusion}]
 export function ciStatus(runs) {
   const standing = standingRuns(runs);
   if (standing.length === 0) return { status: 'pending', failed: [] };
-  const failed = standing.filter((run) => run.status === 'completed' && FAILED.has(run.conclusion)).map((run) => run.name);
+  const failed = standing.filter(didFail).map((run) => run.name);
   if (failed.length > 0) return { status: 'red', failed };
   return { status: standing.every((run) => run.status === 'completed') ? 'green' : 'pending', failed: [] };
 }
@@ -118,6 +120,8 @@ function stateFromPr({ root, branch, pr, project }) {
     writeFileSync(path, text);
   }
   const lane = receipt?.lane ?? 'docs';
+  // What was spent before this session is as sure as the PR says it is.
+  const usage = receipt?.usage ?? { reliable: false, why: 'the PR does not say what was spent before this session' };
   const state = {
     base: leftMainAt(root),
     phase: receipt === null ? 'brief' : 'ci',
@@ -129,8 +133,8 @@ function stateFromPr({ root, branch, pr, project }) {
     checks: receipt?.checks ?? [],
     acceptance: receipt?.acceptance ?? [],
     reviews: receipt?.reviews ?? [],
-    meter: { reliable: false, why: 'the spend before this session was read from the PR', contextPeak: 0, transcripts: {} },
-    budget: { ceilingUsd: project.budgets[lane].ceilingUsd, prSpendUsd: receipt?.usage.pr ?? 0, raisesUsd: [] },
+    meter: { reliable: false, ...(usage.reliable ? {} : { why: usage.why ?? NOT_RECORDED }), contextPeak: 0, transcripts: {} },
+    budget: { ceilingUsd: project.budgets[lane].ceilingUsd, prSpendUsd: usage.pr ?? 0, raisesUsd: [] },
     canaries: {},
     outsideText: [],
   };
@@ -155,14 +159,17 @@ function isPrOf(root, branch, state, pr) {
 // Resumes a change.
 //   number    the PR number Connor gave, or undefined for the current branch's PR
 //   api       {getPrByNumber(n), findPr(branch), lastPr(branch), mainRuns(sha),
-//             markReady(n), merge(n, headSha)}; a PR is
+//             rerunFailed(id), markReady(n), merge(n, headSha)}; a PR is
 //             {number, url, headRef, headSha, body, draft, conflicts, merged, state}
-//   checkout  (branch) => void: fetches and switches to the PR's branch
+//   checkout  (branch) => fetches and switches to the PR's branch; false when that branch
+//             holds another kit than the one that runs now
 //   fetchMain () => void: updates origin/main from GitHub
 //   waiting   the title of a new task that waits for this change, or null
+//   rerun     true to start the failed jobs of its CI again, instead of going on with a fix
 // Returns {branch, lines, merged, phase?, base?}: what to print, whether the PR is merged and,
 // when they changed, the new phase of the change on that branch and what it is compared with.
-export function resumeChange({ root, number, api, project, checkout, fetchMain = () => {}, waiting = null }) {
+// {branch, otherKit: true} says that the kit on that branch has to do it.
+export function resumeChange({ root, number, api, project, checkout, fetchMain = () => {}, waiting = null, rerun = false }) {
   let pr;
   if (number !== undefined) {
     pr = api.getPrByNumber(number);
@@ -171,7 +178,7 @@ export function resumeChange({ root, number, api, project, checkout, fetchMain =
     // did not make is refused before anything moves.
     if (!pr.merged && currentBranch(root) !== pr.headRef) {
       if (readState(root, pr.headRef) === null && splitBody(pr.body) === null) throw notByTheLab(pr);
-      checkout(pr.headRef);
+      if (checkout(pr.headRef) === false) return { branch: pr.headRef, otherKit: true };
     }
   } else {
     const branch = currentBranch(root);
@@ -185,10 +192,10 @@ export function resumeChange({ root, number, api, project, checkout, fetchMain =
     }
   }
   const { headRef: branch, merged } = pr;
-  return { branch, merged, ...resumePr({ root, branch, pr, api, project, fetchMain, waiting }) };
+  return { branch, merged, ...resumePr({ root, branch, pr, api, project, fetchMain, waiting, rerun }) };
 }
 
-function resumePr({ root, branch, pr, api, project, fetchMain, waiting }) {
+function resumePr({ root, branch, pr, api, project, fetchMain, waiting, rerun }) {
   let state = readState(root, branch);
   if (pr.merged) {
     if (state !== null && !isPrOf(root, branch, state, pr)) {
@@ -217,7 +224,8 @@ function resumePr({ root, branch, pr, api, project, fetchMain, waiting }) {
   if (handoff !== null) lines.push(`Handoff: ${handoff.slice(0, 300)}`);
 
   if (pr.state === 'closed') return { lines: [...lines, `NEEDS CONNOR: PR #${pr.number} was closed without merging.`] };
-  if (state.phase !== 'ci') return { lines: [...lines, 'The change is not at the CI step. Run `npm run lab -- next`.'] };
+  // The first look at a red PR has sent the change back to its checks: a rerun comes after it.
+  if (state.phase !== 'ci' && !(rerun && state.phase === 'check')) return { lines: [...lines, 'The change is not at the CI step. Run `npm run lab -- next`.'] };
   if (resolveCommit(root, 'HEAD') !== pr.headSha) {
     return { lines: [...lines, 'This folder is not at the PR head. Run `git pull` on this branch, then `npm run lab -- resume` again.'] };
   }
@@ -242,9 +250,21 @@ function resumePr({ root, branch, pr, api, project, fetchMain, waiting }) {
   }
   const runs = api.mainRuns(pr.headSha);
   const ci = ciStatus(runs);
-  if (ci.status === 'pending') return { lines: [...lines, `CI is still running, so the PR is not merged yet. ${again}`] };
+  if (ci.status === 'pending') return { lines: [...lines, `CI is still running, so the PR is not merged yet. ${again}`], phase: 'ci' };
   if (ci.status === 'red') {
-    const red = [...lines, `CI failed: ${ci.failed.join(', ')}.`, 'Read the failing run with `gh run view <id> --log-failed`, fix the cause, commit, then run `npm run lab -- check`.'];
+    const failed = standingRuns(runs).filter(didFail);
+    const isSecond = failed.some((one) => one.attempt > 1);
+    if (rerun && !isSecond) {
+      const refused = refusal(() => failed.forEach((one) => api.rerunFailed(one.id)));
+      if (refused !== null) return { lines: [...lines, `NEEDS CONNOR: CI failed, and GitHub does not start its failed jobs again (${refused}).`, `The PR: ${pr.url}`] };
+      return { lines: [...lines, `The failed jobs are starting again, this once: ${ci.failed.join(', ')}. ${again}`], phase: 'ci' };
+    }
+    const red = [
+      ...lines,
+      `CI failed: ${ci.failed.join(', ')}.${isSecond ? ' Its failed jobs were started again once already.' : ''}`,
+      'Read why: `gh run view <id> --log-failed`. Then fix the cause, commit, and run `npm run lab -- check`.',
+      ...(isSecond ? [] : ['Only when the change cannot have caused it (a lost connection, a machine that stopped, a test that is known to fail by chance): `npm run lab -- resume --rerun` starts the failed jobs again, once.']),
+    ];
     // Escalation (section 2): two red lab-checks heads in a row add one review seat.
     let heads = 0;
     try {

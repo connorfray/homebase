@@ -111,8 +111,11 @@ export function meterChunk(chunk, prices, prior = {}) {
   };
 }
 
+// For a total that a kit before 0.1.9 called unreliable.
+export const NOT_RECORDED = 'the reason was not recorded';
+
 // Why a change's meter is unreliable, in a few words.
-export const whyUnreliable = (meter) => meter.why ?? Object.values(meter.unread ?? {})[0] ?? 'nothing was metered yet';
+export const whyUnreliable = (meter) => meter.why ?? Object.values(meter.unread ?? {})[0] ?? (meter.tokens === undefined ? 'nothing was metered yet' : NOT_RECORDED);
 
 // G13's test: true when the PR's spend has reached its ceiling plus Connor's raises.
 // A budget the meter could not fill in is unknown, and the brake fails open.

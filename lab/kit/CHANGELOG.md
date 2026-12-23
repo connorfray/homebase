@@ -19,16 +19,22 @@
   gate among them, GitHub would merge before it has spoken.
 - Lines added to tests no longer count toward the 40 lines that may follow the last review, so
   a fix that brings its tests does not cost a review round. Lines taken out of a test do count.
+- A CI job that failed by chance costs no new commit, no new review and no click on GitHub:
+  `npm run lab -- resume --rerun` starts the failed jobs of the PR again, once.
 - When the review rounds are used up, Connor can type `one more review`. The card named no reply
   before.
 - The cost meter says why it is unsure, in `/lab-status`, the PR and the gate's comment. A
   transcript that was only late no longer marks the spend as unsure for good.
 - `lab.mjs rollout <owner/name>` updates a project from homebase. It works on a clone of its
-  own, installs no packages, opens the kit PR and leaves nothing behind. A kit PR merges by
-  itself too where main requires both lab checks.
+  own, installs no packages, opens the kit PR and deletes the clone, unless that holds the
+  patch of edits which the project had made to kit files. A kit PR merges by itself too where
+  main requires both lab checks.
 - `lab.mjs setup --repo <owner/name>` sets up the repository it names, also from a session. It
   takes the required checks from the settings on that repository's main, where `requiredChecks`
-  can name the project's own, and never drops one that is required already.
+  can name the project's own, and takes nothing out of a ruleset that is there: before, an
+  update put the kit's own list in its place.
+- `/lab-resume <number>` for a PR whose branch holds another kit version is done by that
+  version.
 - In a cloud session the lab takes a PR out of draft and turns on auto-merge through the
   session's own GitHub routes, where it asked Connor to click. Not tried in one yet.
 

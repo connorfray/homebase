@@ -95,6 +95,12 @@ test('a quick lab change with a true receipt passes, is posted, and leaves a ver
   assert.deepEqual(validate(schemas['verdict-file'], verdict), []);
   assert.deepEqual(verdict.receipt, receipt, 'the receipt as this run read it');
   assert.equal(verdict.head, outcome.head);
+
+  // A spend in doubt says why, and is judged like any other.
+  const doubtful = receiptFor(repo, { usage: { ...receipt.usage, reliable: false, why: 'a response has no id' } });
+  const judged = run({ body: renderRecord('receipt', doubtful) });
+  assert.deepEqual([judged.exitCode, judged.posted, /^PASS/.test(judged.comment.verdict)], [0, true, true]);
+  assert.deepEqual(JSON.parse(readFileSync(judged.verdictPath, 'utf8')).receipt.usage, doubtful.usage);
 });
 
 test('the lane comes from main\'s rules and the labels, not from the receipt', (t) => {

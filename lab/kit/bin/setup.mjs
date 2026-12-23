@@ -8,6 +8,8 @@
 
 import { execFileSync } from 'node:child_process';
 
+import { LAB_CHECKS } from '../files/.lab/lib/github.mjs';
+
 export const RULESET_NAME = 'lab-main';
 // The GitHub Actions app. Naming it as the source of a required check means a commit
 // status posted with Connor's token cannot stand in for the run.
@@ -58,8 +60,35 @@ export function rulesetBody(checks) {
   };
 }
 
-// The checks a ruleset requires, by name.
-const requiredBy = (ruleset) => (ruleset.rules ?? []).flatMap((rule) => (rule.type === 'required_status_checks' ? rule.parameters.required_status_checks.map((check) => check.context) : []));
+// The checks a ruleset requires: [{context, integration_id?}].
+const requiredBy = (ruleset) => (ruleset?.rules ?? []).flatMap((rule) => (rule.type === 'required_status_checks' ? rule.parameters.required_status_checks : []));
+
+// What an update sends for a ruleset that exists: what it holds, with what `wanted` asks for on
+// top. A rule that Connor added or made stricter on GitHub stays, and so does the app a check
+// of his own has to come from.
+function strengthened(existing, wanted) {
+  const left = new Map(existing.rules.map((rule) => [rule.type, rule]));
+  const rules = wanted.rules.map((rule) => {
+    const own = left.get(rule.type);
+    left.delete(rule.type);
+    if (own === undefined || rule.parameters === undefined) return rule;
+    const parameters = { ...rule.parameters, ...own.parameters };
+    if (rule.type === 'pull_request') parameters.allowed_merge_methods = rule.parameters.allowed_merge_methods;
+    else {
+      parameters.required_status_checks = rule.parameters.required_status_checks.map(
+        (check) => (LAB_CHECKS.includes(check.context) ? check : requiredBy(existing).find((held) => held.context === check.context) ?? check),
+      );
+    }
+    return { ...rule, parameters };
+  });
+  const names = wanted.conditions.ref_name.include;
+  const { include = [], exclude = [] } = existing.conditions?.ref_name ?? {};
+  return {
+    ...wanted,
+    conditions: { ref_name: { include: [...new Set([...names, ...include])], exclude: exclude.filter((name) => !names.includes(name)) } },
+    rules: [...rules, ...left.values()],
+  };
+}
 
 // Applies the settings. Returns the lines to print.
 //   api     {projectSettings(), patchRepo(body), enableAlerts(), enableSecurityFixes(),
@@ -78,11 +107,11 @@ export function setupRepo({ api, enforce = false }) {
       lines.push(`${label}: could not be turned on (${error.message.split('\n')[0]}). Turn it on under Settings, Advanced Security.`);
     }
   }
-  const existing = api.listRulesets().find((ruleset) => ruleset.name === RULESET_NAME);
-  const required = existing ? requiredBy(api.getRuleset(existing.id)) : [];
-  const checks = [...new Set(['lab-checks', ...(enforce || settings?.gateMode === 'enforce' ? ['lab-gate'] : []), ...(settings?.requiredChecks ?? []), ...required])];
+  const listed = api.listRulesets().find((ruleset) => ruleset.name === RULESET_NAME);
+  const existing = listed ? api.getRuleset(listed.id) : null;
+  const checks = [...new Set(['lab-checks', ...(enforce || settings?.gateMode === 'enforce' ? ['lab-gate'] : []), ...(settings?.requiredChecks ?? []), ...requiredBy(existing).map((check) => check.context)])];
   const body = rulesetBody(checks);
-  if (existing) api.updateRuleset(existing.id, body);
+  if (existing) api.updateRuleset(existing.id, strengthened(existing, body));
   else api.createRuleset(body);
   lines.push(`Ruleset ${RULESET_NAME}: ${existing ? 'updated' : 'created'}, requiring ${checks.join(' and ')}.`);
   lines.push('Test it: `git commit --allow-empty -m "ruleset test"; git push origin main` must be rejected. Then `git reset --hard origin/main`.');

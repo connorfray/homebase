@@ -5,7 +5,7 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, re
 import { dirname, join } from 'node:path';
 
 import { status, treeOf } from './git.mjs';
-import { meterChunk, TOKEN_TYPES } from './meter.mjs';
+import { meterChunk, NOT_RECORDED, TOKEN_TYPES } from './meter.mjs';
 import { readBrief, toReviewFile } from './review.mjs';
 import { assertValid } from './schema.mjs';
 import { branchDir, listBriefs, loadSchema, updateState, withLock, workDir } from './state.mjs';
@@ -167,6 +167,7 @@ export function meterTranscript(root, branch, transcriptPath, sessionId, prices)
   updateState(root, branch, (state) => {
     if (state.phase === 'shipped') return;
     const { meter } = state;
+    if (meter.tokens !== undefined && !meter.reliable && meter.unread === undefined) meter.why ??= NOT_RECORDED;
     const own = meter.transcripts[transcriptPath];
     const paid = readPaid(root)[transcriptPath];
     const prior = paid !== undefined && paid.offset > (own?.offset ?? 0) ? { costUsd: own?.costUsd, ...paid } : own;
@@ -183,10 +184,7 @@ export function meterTranscript(root, branch, transcriptPath, sessionId, prices)
       meter.reliable = false;
       return;
     }
-    // Nothing was read before the first reading, so what was said of the meter then is over.
-    // An unreliable reading since makes the total unreliable, and it stays so.
-    if (meter.tokens === undefined) delete meter.why;
-    else if (!meter.reliable && meter.unread === undefined) meter.why ??= 'the reason was not recorded';
+    // An unreliable reading makes the total unreliable, and it stays so.
     if (!result.reliable) meter.why ??= result.why;
     if (meter.unread !== undefined) {
       delete meter.unread[transcriptPath];

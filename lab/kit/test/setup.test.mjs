@@ -99,6 +99,63 @@ test('setup takes the required checks from the settings on main, and never drops
   assert.deepEqual(offline.calls, []);
 });
 
+test('setup adds to a ruleset that exists, and takes nothing from it', () => {
+  const template = rulesetBody(['lab-checks']);
+  const [deletion, force, pr, checks] = template.rules;
+  const his = {
+    ...template,
+    id: 42,
+    source: 'o/app',
+    bypass_actors: [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' }],
+    conditions: { ref_name: { include: ['refs/heads/release', '~DEFAULT_BRANCH'], exclude: ['refs/heads/main', 'refs/heads/release/old'] } },
+    rules: [
+      deletion,
+      { type: 'required_signatures' },
+      { type: 'pull_request', parameters: { ...pr.parameters, allowed_merge_methods: ['merge', 'squash'], required_approving_review_count: 1, required_review_thread_resolution: true, required_reviewers: [] } },
+      {
+        type: 'required_status_checks',
+        parameters: {
+          strict_required_status_checks_policy: true,
+          do_not_enforce_on_create: true,
+          required_status_checks: [{ context: 'lab-checks' }, { context: 'Workers Builds: app', integration_id: 1234 }, { context: 'by hand' }],
+        },
+      },
+    ],
+  };
+  const api = fakeApi([his], { gateMode: 'enforce', requiredChecks: ['CI result'] });
+  setupRepo({ api });
+  const [call, id, body] = api.calls.at(-1);
+  assert.deepEqual([call, id], ['updateRuleset', 42]);
+  assert.deepEqual(body, {
+    ...template,
+    // Nobody passes it by, and main is in it.
+    bypass_actors: [],
+    conditions: { ref_name: { include: ['~DEFAULT_BRANCH', 'refs/heads/main', 'refs/heads/release'], exclude: ['refs/heads/release/old'] } },
+    rules: [
+      deletion,
+      force,
+      { type: 'pull_request', parameters: { ...pr.parameters, required_approving_review_count: 1, required_review_thread_resolution: true, required_reviewers: [] } },
+      {
+        type: checks.type,
+        parameters: {
+          strict_required_status_checks_policy: true,
+          do_not_enforce_on_create: true,
+          // The lab's two come from GitHub Actions. His own come from where he said.
+          required_status_checks: [
+            { context: 'lab-checks', integration_id: ACTIONS_APP_ID }, { context: 'lab-gate', integration_id: ACTIONS_APP_ID },
+            { context: 'CI result', integration_id: ACTIONS_APP_ID }, { context: 'Workers Builds: app', integration_id: 1234 }, { context: 'by hand' },
+          ],
+        },
+      },
+      { type: 'required_signatures' },
+    ],
+  });
+  // Run again on what it has set, it sets the same.
+  const again = fakeApi([{ ...body, id: 42 }], { gateMode: 'enforce', requiredChecks: ['CI result'] });
+  setupRepo({ api: again });
+  assert.deepEqual(again.calls.at(-1), ['updateRuleset', 42, body]);
+});
+
 test('command line: setup refuses inside a Claude Code shell', () => {
   const script = fileURLToPath(new URL('../bin/lab.mjs', import.meta.url));
   const result = spawnSync(process.execPath, [script, 'setup'], { env: { ...process.env, CLAUDECODE: '1' }, encoding: 'utf8' });
