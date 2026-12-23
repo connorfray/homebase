@@ -245,8 +245,8 @@ export function githubDoctorApi(slug) {
 }
 
 // The last fire of each hook, and whether it was in this session and on a supported
-// Claude Code version. A hook that fired before the version could be read is judged by the
-// version another hook of the same session recorded.
+// Claude Code version. The version is judged once for the session, as `lab start` does: the
+// first hooks fire before it can be read, and an update can come in between.
 export function canaryReport({ root, env }) {
   const sessionId = env.CLAUDE_CODE_SESSION_ID;
   let canaries = [];
@@ -261,10 +261,9 @@ export function canaryReport({ root, env }) {
     if (!canary) return { name: `hook ${event}`, status: 'fail', detail: 'has never fired here' };
     if (!sessionId) return { name: `hook ${event}`, status: 'unknown', detail: `last fired ${canary.at}; this shell is not a Claude Code session` };
     if (canary.sessionId !== sessionId) return { name: `hook ${event}`, status: 'fail', detail: `last fired ${canary.at}, in another session` };
-    const firedOn = canary.cliVersion === 'unknown' ? version : canary.cliVersion;
-    if (firedOn === null) return { name: `hook ${event}`, status: 'unknown', detail: `fired ${canary.at}; no hook of this session could read the Claude Code version yet` };
-    if (!versionAtLeast(firedOn, MIN_CLAUDE_CODE)) return { name: `hook ${event}`, status: 'fail', detail: `fired on Claude Code ${firedOn}, below ${MIN_CLAUDE_CODE}` };
-    return { name: `hook ${event}`, status: 'ok', detail: `fired ${canary.at} (Claude Code ${firedOn}, ${canary.permissionMode} mode)` };
+    if (version === null) return { name: `hook ${event}`, status: 'unknown', detail: `fired ${canary.at}; no hook of this session could read the Claude Code version yet` };
+    if (!versionAtLeast(version, MIN_CLAUDE_CODE)) return { name: `hook ${event}`, status: 'fail', detail: `fired on Claude Code ${version}, below ${MIN_CLAUDE_CODE}` };
+    return { name: `hook ${event}`, status: 'ok', detail: `fired ${canary.at} (Claude Code ${version}, ${canary.permissionMode} mode)` };
   });
 }
 

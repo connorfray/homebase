@@ -64,7 +64,7 @@ test('a PR that is not merged yet: Connor hears where it stands, and his words a
     'Recommendation: finish the last change first. Once it is merged, he types `/lab`.',
     'If he wants the new one now, without the other in it, he says so. Then run `npm run lab -- start`.',
   ].join('\n'));
-  assert.deepEqual([phase(), task().text, task().waitsFor], ['ci', 'Build your own track\n\nFive pieces.', 'lab/x']);
+  assert.deepEqual([phase(), task().text], ['ci', 'Build your own track\n\nFive pieces.']);
   assert.deepEqual(validate(loadSchema('pending-task'), task()), []);
   // It is asked again each time: a bare `/lab` after the merge starts the task.
   assert.match(text(place({ open: pr(), runs: [run('success')] })), /its checks are green\.\n.*\n.*It merges by itself if auto-merge is on, else he merges it on GitHub\./);
@@ -78,23 +78,30 @@ test('a PR that is not merged yet: Connor hears where it stands, and his words a
   assert.deepEqual([offline.phase(), offline.task().text.split('\n')[0]], ['ci', 'Build your own track']);
 });
 
-test('a change in progress is not taken for the new task: one card, then it goes on', (t) => {
+test('a change in progress is not taken for the new task: the card stays until he says which goes first', (t) => {
   for (const phase of ['red-main', 'brief', 'door', 'build', 'check', 'review', 'findings', 'receipt', 'guest']) {
-    const { place, task } = typedOn(t, phase);
+    const { repo, place, task } = typedOn(t, phase);
     const card = text(place({ findPr: () => assert.fail('GitHub has nothing to say here') }));
     assert.match(card, /^NEEDS CONNOR: another change is still in progress here, so the new task has not started\./, phase);
     assert.ok(card.includes(`In progress: "Show a first marble run" on \`lab/x\`, step ${phase}.`), card);
     assert.match(card, /His new task is kept: "Build your own track"\./);
     assert.ok(card.split('\n').length <= 15);
-    // Connor went on with the change: the lab does not ask at each step.
+    // Nothing but his word decides: a second `next` prints the same card.
+    assert.equal(text(place()), card);
+    assert.equal(task().waitsFor, undefined);
+    // `/lab-resume` is that word. From there the lab does not ask at each step.
+    keepWaiting(repo.root, 'lab/x');
     assert.deepEqual(place(), { start: false });
-    assert.equal(task().waitsFor, 'lab/x');
   }
   // A task he typed after that is a new one, and he hears about it again.
   const again = typedOn(t, 'build');
-  again.place();
+  keepWaiting(again.repo.root, 'lab/x');
   savePendingTask(again.repo.root, { text: 'something else', promptSha256: 'd'.repeat(64), sessionId: 's1', at: ISO });
   assert.match(text(again.place()), /"something else"/);
+  // It took the place of the one that waited, and he hears that too: he may want both.
+  savePendingTask(again.repo.root, { ...again.task(), replaces: 'Build your own track' });
+  assert.deepEqual(validate(loadSchema('pending-task'), again.task()), []);
+  assert.match(text(again.place()), /^His new task is kept: "something else"\. It takes the place of "Build your own track", which has not started either\.$/m);
   assert.match(text(typedOn(t, 'review', { first: OUTSIDE_TASK }).place()), /^NEEDS CONNOR: a review is still in progress here.*\nIn progress: the review of a PR on `lab\/x`, step review\./);
 });
 

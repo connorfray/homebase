@@ -62,6 +62,11 @@ function shipped(t) {
   };
   const body = prBody({ root: repo.root, branch: 'lab/x', state, briefText, receipt });
   const pr = (overrides = {}) => ({ number: 12, url: 'https://github.com/o/r/pull/12', headRef: 'lab/x', headSha: head, body, merged: false, state: 'open', ...overrides });
+  // GitHub's main has moved on since this folder last pulled, and the change with it.
+  repo.git('switch', '-q', 'main');
+  const lagging = repo.git('rev-parse', 'HEAD~1');
+  repo.git('switch', '-q', 'lab/x');
+  repo.git('branch', '-q', '-f', 'main', lagging);
   //   found  whether the branch has an open PR;  last  its newest PR, open or not
   const resume = ({ runs = [run('lab-checks', 'completed', 'success')], prOverrides = {}, number, found = true, last = null, branchRuns, waiting, checkout } = {}) => {
     const switched = [];
@@ -70,6 +75,7 @@ function shipped(t) {
       number,
       project,
       waiting,
+      fetchMain: () => repo.git('update-ref', 'refs/remotes/origin/main', base),
       api: { getPrByNumber: (n) => (n === 12 ? pr(prOverrides) : null), findPr: () => (found ? pr(prOverrides) : null), lastPr: () => last && pr(last), mainRuns: () => runs, ...(branchRuns ? { branchRuns } : {}) },
       checkout: checkout ?? ((branch) => {
         switched.push(branch);
@@ -138,6 +144,27 @@ test('a PR that GitHub merged by itself is found, though its branch is gone', (t
   writeState(repo.root, 'lab/x', { ...state, phase: 'ci' });
   assert.match(resume({ found: false, last: { ...merged, headSha: 'f'.repeat(40) } }).text, /SHIPPED/, 'at the CI step the newest PR is its own');
   assert.match(resume({ found: false, last: { state: 'closed' } }).text, /NEEDS CONNOR: PR #12 was closed without merging\.$/);
+});
+
+test('a merged PR marks a change as done only when it is that change\'s own', (t) => {
+  const { repo, state, resume } = shipped(t);
+  const merged = { merged: true, state: 'closed' };
+  const elsewhere = { ...merged, headSha: 'f'.repeat(40), endedAt: '2026-12-20T10:00:00Z' };
+  // An earlier change's PR, by its number: nothing of the change in progress is touched.
+  writeState(repo.root, 'lab/x', { ...state, phase: 'build', startedAt: '2026-12-21T09:00:00Z' });
+  const old = resume({ number: 12, prOverrides: elsewhere });
+  assert.equal(old.text, 'PR #12 is merged, but it was an earlier change. The one on `lab/x` now is at step build: run `npm run lab -- next`.');
+  assert.equal(old.phase, undefined);
+  // Merged by hand at another head, after this change began: its own, with or without a number.
+  writeState(repo.root, 'lab/x', { ...state, phase: 'build', startedAt: '2026-12-20T09:00:00Z' });
+  assert.deepEqual(validate(loadSchema('state'), readState(repo.root, 'lab/x')), []);
+  assert.equal(resume({ number: 12, prOverrides: elsewhere }).phase, 'shipped');
+  assert.equal(resume({ found: false, last: elsewhere }).phase, 'shipped');
+  // What was committed here after the PR is not in main, and nobody would miss it.
+  assert.doesNotMatch(resume({ found: false, last: merged }).text, /came after it/);
+  repo.write('src/late.ts', 'export const late = 1;\n');
+  repo.commit('One more thing');
+  assert.match(resume({ found: false, last: { ...merged, endedAt: '2026-12-20T10:00:00Z' } }).text, /is merged\.\n1 commit here came after it and is not in main: tell Connor\.\n/);
 });
 
 test('pending CI says to come back; red CI sends the change back to the checks', (t) => {
@@ -237,6 +264,7 @@ test('a lost container loses nothing: the state, the brief and the notes come ba
     [rebuilt.phase, rebuilt.task.text, rebuilt.lane.effective, rebuilt.budget.prSpendUsd, rebuilt.budget.ceilingUsd],
     ['ci', state.task.text, 'quick', 1.25, 3],
   );
+  assert.equal(rebuilt.base, state.base, "compared with GitHub's main, not with a local one that lags behind");
   assert.deepEqual(rebuilt.approvals, state.approvals);
   assert.deepEqual(rebuilt.checks, state.checks);
   assert.equal(readFileSync(briefPath(repo.root, 'lab/x'), 'utf8').trim(), briefText.trim());
@@ -255,8 +283,13 @@ test('a draft PR, which has no receipt yet, comes back at the brief step', (t) =
 test('a PR the lab did not make is not resumed', (t) => {
   const { repo, resume } = shipped(t);
   rmSync(path.join(repo.root, '.lab', 'work'), { recursive: true, force: true });
-  assert.throws(() => resume({ prOverrides: { body: 'Bumps lodash from 4.17.20 to 4.17.21.' } }), /PR #12 was not made by the lab: use `\/lab-review pr 12` for it/);
+  const bump = { body: 'Bumps lodash from 4.17.20 to 4.17.21.' };
+  const refused = /PR #12 was not made by the lab: use `\/lab-review pr 12` for it/;
+  assert.throws(() => resume({ prOverrides: bump }), refused);
   assert.equal(existsSync(path.join(repo.root, '.lab', 'work', 'lab', 'x', 'state.json')), false);
+  // By its number: refused before the folder is switched to its branch.
+  repo.git('switch', '-q', 'main');
+  assert.throws(() => resume({ number: 12, prOverrides: bump, checkout: () => assert.fail('nothing is switched') }), refused);
 });
 
 test('status: the branch, the lane, the step, the spend and what is waiting', (t) => {
@@ -268,5 +301,9 @@ test('status: the branch, the lane, the step, the spend and what is waiting', (t
   assert.match(lines[4], /^Last handoff: \S+ \[handoff /);
   assert.match(statusLines({ branch: 'lab/x', state: { ...state, meter: { ...state.meter, reliable: false } }, notes: '' })[1], /the meter is not reliable: compare with \/usage/);
   assert.deepEqual(statusLines({ branch: 'main', state: null, notes: '' }), ['No change is in progress on `main`.']);
+  // A task that waits: `/lab` starts it, but not while another change is in progress here.
+  const waiting = (now) => statusLines({ branch: 'lab/x', state: now, notes: '', waiting: 'Add a map' }).at(-1);
+  assert.equal(waiting({ ...state, phase: 'build' }), 'A new task waits until this change is merged: "Add a map".');
+  for (const done of [null, { ...state, phase: 'shipped' }]) assert.match(waiting(done), /^A new task is waiting: "Add a map"\. Connor /);
   assert.equal(latestHandoff('- 2026 plain note\n'), null);
 });

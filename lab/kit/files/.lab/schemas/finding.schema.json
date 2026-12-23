@@ -105,6 +105,9 @@
         },
         "sha256": {
           "$ref": "#/$defs/sha256"
+        },
+        "lead": {
+          "type": "boolean"
         }
       },
       "required": [

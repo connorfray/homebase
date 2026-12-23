@@ -20,7 +20,7 @@ import { armProblems, buildCaseProblems, buildSummaryLines, caseProblems, compar
 import { canaryReport, doctorLines, githubChecks, githubDoctorApi, runDoctor } from '../lib/doctor.mjs';
 import { readReviewGuide, reviewGuide } from '../lib/docx.mjs';
 import { applyDecisions, checkFinding, confirmFinding, describe, loadFindings } from '../lib/findings.mjs';
-import { addNote, clip, clipChecks, hasHandoff, nextStep, readNotes, runBriefCheck } from '../lib/flow.mjs';
+import { addNote, clip, clipChecks, hasHandoff, nextStep, readNotes, runBriefCheck, uncheckedTree } from '../lib/flow.mjs';
 import { resumeChange, statusLines } from '../lib/resume.mjs';
 import { headline } from '../lib/gate.mjs';
 import { adopt, guestPr, guestStart } from '../lib/guest.mjs';
@@ -179,6 +179,8 @@ function gate(args) {
   return outcome.exitCode;
 }
 
+const fetchMain = (root) => git(['fetch', '--quiet', 'origin', '+refs/heads/main:refs/remotes/origin/main'], { cwd: root });
+
 // lab start: step 1 of the loop. It refuses with the reasons, or makes the branch and
 // the first state from the task Connor typed.
 function start() {
@@ -192,7 +194,7 @@ function start() {
     lock: loadConfig(root, 'lock', { optional: true }),
     task,
     mainRedOk: false,
-    fetchMain: () => git(['fetch', '--quiet', 'origin', '+refs/heads/main:refs/remotes/origin/main'], { cwd: root }),
+    fetchMain: () => fetchMain(root),
     mainRuns: (sha) => {
       if (slug === null) throw new Error('origin is not a GitHub repository');
       return githubApi(slug).mainRuns(sha);
@@ -728,11 +730,9 @@ function reviewBrief(args = []) {
   // A seat costs money, so it reads a tree only once that tree's checks have passed. A
   // review of someone else's PR or commit (/lab-review) has no lab checks to wait for.
   if (change.state.task.text !== OUTSIDE_TASK) {
-    const tree = treeOf(change.root, 'HEAD');
-    const onTree = change.state.checks.filter((c) => c.tree === tree && !c.name.startsWith('red:'));
-    const failed = onTree.filter((c) => c.exit !== 0 && !c.flaky).map((c) => c.name);
-    if (onTree.length === 0 || failed.length > 0) {
-      console.log(onTree.length === 0 ? 'No check has passed on this tree yet.' : `These checks fail on this tree: ${failed.join(', ')}.`);
+    const unchecked = uncheckedTree(change.state, treeOf(change.root, 'HEAD'));
+    if (unchecked !== null) {
+      console.log(unchecked);
       console.log('Run `npm run lab -- check` first: a reviewer reads code that passes its checks.');
       return 1;
     }
@@ -763,12 +763,24 @@ function findings(args) {
   if (status(root).length > 0) throw new Error('commit your work first: a repro runs on a committed tree');
   const headTree = treeOf(root, 'HEAD');
   const finding = loadFindings(root, branch).find((entry) => entry.finding.id === id)?.finding;
-  const run = (repro) => runRepro(root, repro, finding);
+  // Why a run gave no answer: the lead needs it to write a better test.
+  let said = [];
+  const run = (repro) => {
+    const ran = runRepro(root, repro, finding);
+    if (ran.said) said = ran.said;
+    else if (verb === 'confirm' && ran.exit === 0) said = ['the test passed, so it does not show the defect'];
+    else if (verb === 'confirm' && 'covers' in ran && ran.covers !== true) said = [`the test failed, but it ran none of the cited lines of ${finding.file}`];
+    return ran;
+  };
   const result =
     verb === 'confirm'
       ? confirmFinding({ root, branch, id, override: flags.repro, headTree, run })
       : checkFinding({ root, branch, id, headTree, run });
   console.log(`${id} is now ${result}.`);
+  if (['inconclusive', 'confirmed'].includes(result) && said.length > 0) {
+    console.log('What the run said:');
+    for (const line of clip(said.slice(0, 6).map((text) => `  ${text}`))) console.log(line);
+  }
   printStep(nextStep(change));
   return 0;
 }
@@ -894,6 +906,7 @@ function resume(args) {
     waiting: task === null ? null : titleOf(task.text),
     api: githubApi(slug),
     project: loadConfig(root, 'project'),
+    fetchMain: () => fetchMain(root),
     checkout: (branch) => {
       git(['fetch', '--quiet', 'origin', branch], { cwd: root });
       if (tryGit(['switch', '--quiet', branch], { cwd: root }) === null) {

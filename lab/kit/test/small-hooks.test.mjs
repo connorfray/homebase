@@ -7,6 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { cliVersion, needsInstall } from '../files/.lab/lib/hook-util.mjs';
+import { savePendingTask } from '../files/.lab/lib/start.mjs';
 import { readCanaries, updateState, writeState } from '../files/.lab/lib/state.mjs';
 import { makeRepo } from './helpers.mjs';
 
@@ -97,6 +98,21 @@ test('stop: no nudge while a card waits for Connor, and it fails open', (t) => {
   assert.equal(hook(repo, 'stop', 'not json').code, 0);
   writeFileSync(path.join(repo.root, '.lab', 'work', 'lab', 'x', 'state.json'), '{"broken": true}');
   assert.equal(hook(repo, 'stop').code, 0, 'an unreadable state is not a reason to keep going');
+});
+
+test('stop: no nudge after the merge, nor while Connor has yet to say which of two changes goes first', (t) => {
+  const { repo, state } = labRepo(t);
+  repo.write('src/a.ts', 'x\n');
+  writeState(repo.root, 'lab/x', { ...state, phase: 'shipped' });
+  assert.equal(hook(repo, 'stop').code, 0);
+  // A nudge to run `next` would only print the same card again.
+  writeState(repo.root, 'lab/x', state);
+  const task = { text: 'add a map', promptSha256: SHA256, sessionId: 's', at: '2026-12-23T03:00:00Z' };
+  savePendingTask(repo.root, task);
+  assert.equal(hook(repo, 'stop').code, 0);
+  // `/lab-resume` said it: this change goes on.
+  savePendingTask(repo.root, { ...task, waitsFor: 'lab/x' });
+  assert.equal(hook(repo, 'stop').code, 2);
 });
 
 test('session-start: leaves a canary and does nothing else on the laptop', (t) => {

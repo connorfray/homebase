@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { currentBranch, git, resolveCommit, status, tryGit } from './git.mjs';
 import { digestText } from './receipt.mjs';
 import { assertValid } from './schema.mjs';
-import { loadSchema, readCanaries, readState, withLock, workDir, writeState } from './state.mjs';
+import { branchDir, loadSchema, readCanaries, readState, withLock, workDir, writeState } from './state.mjs';
 
 // What Opus 5.6, the reviewer's model, needs (Claude Code docs, model configuration). It
 // may never go below 2.1.314, the first version where the guard's Bash matcher also covers
@@ -165,31 +165,35 @@ export function startProblems(deps) {
   return problems;
 }
 
-// Begins the change: makes the branch from GitHub's main (a cloud session keeps its claude/
-// branch), writes the first state and takes the captured task. Returns {branch, state}.
+// Whether a branch name was used before: by a branch here, by one on GitHub, or by an earlier
+// change whose brief, notes and reviews are still in .lab/work/.
+const isTaken = (root, branch) =>
+  existsSync(branchDir(root, branch)) || ['heads', 'remotes/origin'].some((where) => tryGit(['rev-parse', '--verify', '--quiet', `refs/${where}/${branch}`], { cwd: root }) !== null);
+
+// Begins the change: makes the branch from GitHub's main (a session's own claude/ branch is
+// kept for its first change), writes the first state and takes the captured task. Returns
+// {branch, state}.
 //   redMain  the failed runs' names when main is red: the change then waits on a card
 //            for Connor's `main red ok <reason>` before anything else
 export function beginChange({ root, task, project, redMain = null }) {
   let branch = currentBranch(root);
-  const before = branch === null ? null : readState(root, branch);
-  if (branch === null || !branch.startsWith('claude/') || before?.phase === 'shipped') {
+  if (branch !== null && branch.startsWith('claude/') && readState(root, branch) === null) {
+    // A branch the session came with, with nothing of its own yet, starts from GitHub's main too.
+    tryGit(['merge', '--quiet', '--ff-only', 'origin/main'], { cwd: root });
+  } else {
     const slug = slugOf(task.text);
     branch = `lab/${slug}`;
-    for (let n = 2; tryGit(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: root }) !== null; n += 1) {
-      branch = `lab/${slug}-${n}`;
-    }
+    for (let n = 2; isTaken(root, branch); n += 1) branch = `lab/${slug}-${n}`;
     git(['switch', '--quiet', '--create', branch, '--no-track', 'origin/main'], { cwd: root });
     // The local main follows, where nothing stands in the way: it only moves forward, and
     // git leaves it alone while another checkout of the repository has it open.
     tryGit(['fetch', '--quiet', '.', 'refs/remotes/origin/main:refs/heads/main'], { cwd: root });
-  } else if (before === null) {
-    // A cloud session's branch with nothing of its own yet starts from GitHub's main too.
-    tryGit(['merge', '--quiet', '--ff-only', 'origin/main'], { cwd: root });
-  } else throw new Error(`a change is already in progress on ${branch}: run \`npm run lab -- next\``);
+  }
   // The lane starts at the bottom and only rises: the brief predicts it, the diff sets it.
   const lane = 'docs';
   const state = {
-    base: tryGit(['merge-base', 'origin/main', 'HEAD'], { cwd: root })?.trim() ?? resolveCommit(root, 'origin/main'),
+    base: leftMainAt(root),
+    startedAt: new Date().toISOString(),
     phase: 'brief',
     lane: { predicted: lane, computed: null, labeled: null, raised: null, effective: lane, reasons: ['no change yet'] },
     task: { text: task.text, promptSha256: task.promptSha256 },
@@ -198,8 +202,7 @@ export function beginChange({ root, task, project, redMain = null }) {
     checks: [],
     acceptance: [],
     reviews: [],
-    // What was said in the session before Connor typed the task is not this change's spend.
-    meter: { reliable: false, contextPeak: 0, transcripts: startingPoint(task) },
+    meter: { reliable: false, contextPeak: 0, transcripts: {} },
     budget: { ceilingUsd: project.budgets[lane].ceilingUsd, prSpendUsd: 0, raisesUsd: [] },
     canaries: {},
     outsideText: [],
@@ -239,10 +242,16 @@ export function titleOf(text, max = 70) {
   return line.length > max ? `${line.slice(0, max - 3)}...` : line;
 }
 
-// Where the meter starts to count in the session the task was typed in.
-function startingPoint({ transcript, sessionId }) {
-  if (transcript === undefined) return {};
-  return { [transcript.path]: { sessionId, offset: transcript.offset, costUsd: 0 } };
+// The commit where the current branch left GitHub's main: what a change is compared with.
+export const leftMainAt = (root) => tryGit(['merge-base', 'origin/main', 'HEAD'], { cwd: root })?.trim() ?? resolveCommit(root, 'origin/main');
+
+// How Connor goes on after a merged change. A cloud session carries one change, so there the
+// next one needs a new session, and a task that waits has to be typed again in it.
+//   waiting  the title of the task that waits, or null
+export function nextTaskLine(waiting, env = process.env) {
+  const isCloud = env.CLAUDE_CODE_REMOTE === 'true';
+  if (waiting === null) return `For the next change, Connor ${isCloud ? 'starts a new cloud session and types `/lab` and what he wants there' : 'types `/clear`, then `/lab` and what he wants'}.`;
+  return `A new task is waiting: "${waiting}". Connor ${isCloud ? 'starts a new cloud session and types it again there' : 'types `/clear`, then `/lab` to start it'}.`;
 }
 
 const firstLine = (error) => {

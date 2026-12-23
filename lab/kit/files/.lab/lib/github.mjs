@@ -50,6 +50,7 @@ const prOf = (pr) => ({
   body: pr.body ?? '',
   merged: pr.merged === true || Boolean(pr.merged_at),
   state: pr.state ?? 'open',
+  endedAt: pr.merged_at ?? pr.closed_at ?? null,
 });
 
 // The api object gate-run.mjs uses, for one repository ("owner/name").

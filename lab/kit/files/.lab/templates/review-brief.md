@@ -54,7 +54,7 @@ These are the project's own, as they were at the merge base. The change cannot r
 
 For each P0 and P1, give one of:
 
-- `"repro": {"kind": "test", "test_body": "<a Vitest test body that fails because of the defect>"}`
+- `"repro": {"kind": "test", "test_body": "<a whole Vitest test file that fails because of the defect>"}`. It is saved as `lab-repro/<id>.test.ts` in the project's root folder and run from there with plain Vitest settings, not the project's own. Put the check inside `it(...)`, and import the code by its path from that folder, such as `../packages/core/src/cart`.
 - `"repro": {"kind": "command", "command": "<one of: npx vitest run <file> [-t <name>], npx playwright test <file> [-g <name>], npx tsc -b>"}`
 
 A P2 may use `"repro": {"kind": "none"}`.

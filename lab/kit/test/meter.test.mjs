@@ -202,13 +202,14 @@ test('G13: over the ceiling, every guarded tool pauses except what only looks', 
     'npm run lab -- status', 'npm run lab -- next', 'npm run lab -- start', 'npm run lab -- resume', 'npm run lab -- resume 12', ' npm run lab -- status\n',
     'npm run lab -- doctor', 'npm run lab -- doctor --canaries', 'npm run --silent lab -- status',
     'npm run lab -- note --handoff "Done: the track; it isn\'t tested (spend $1.62 of $1.50; next: tests)"', "npm run lab -- note 'tried `x` & failed'",
+    'npm run lab -- note "the folder is C:\\dev\\app, not D:\\app" --handoff',
   ]) {
     for (const tool of ['Bash', 'PowerShell']) assert.equal(shell(command, tool), 'allow', `${tool}: ${command}`);
   }
   // Nothing rides along, and what does the work waits.
   for (const command of [
     'npm run lab -- status && npm test', 'npm run lab -- next; npx vitest run', 'npm run lab -- status | tee out.txt', 'npm run lab -- resume 12 & sleep 9',
-    'npm run lab -- note "$(npx vitest run)"', 'npm run lab -- note "`npm test`"', 'npm run lab -- note "a" && npm test', 'npm run lab -- note "a\\" ; npm test; echo "b"',
+    'npm run lab -- note "$(npx vitest run)"', 'npm run lab -- note "${ npm test; }"', "npm run lab -- note 'a’ ; npm test ; ‘b'", 'npm run lab -- note "C:\\app\\" ; npm test; echo "b"', 'npm run lab -- note "`npm test`"', 'npm run lab -- note "a" && npm test', 'npm run lab -- note "a\\" ; npm test; echo "b"',
     'npm run lab -- next\nnpm test', 'npm run lab -- check', 'npm run lab -- start; npm test', 'npm run lab -- pr', 'npm run lab -- note "a” ; npm test ; “b"', 'npm run lab -- status --retro', 'npm test # npm run lab -- status',
   ]) assert.equal(shell(command), 'deny', command);
   assert.equal(shell('npm run lab -- status', 'Monitor'), 'deny');

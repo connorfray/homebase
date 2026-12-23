@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { currentBranch, status, treeOf } from '../lib/git.mjs';
 import { fireCanary } from '../lib/hook-util.mjs';
+import { pendingTask } from '../lib/start.mjs';
 import { readState } from '../lib/state.mjs';
 
 const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
@@ -19,8 +20,10 @@ function reasonToContinue(input) {
   if (input.stop_hook_active === true) return null; // already nudged for this stop
   const branch = currentBranch(ROOT);
   const state = branch === null ? null : readState(ROOT, branch);
-  if (state === null) return null; // no change in progress
+  if (state === null || state.phase === 'shipped') return null; // no change in progress
   if (state.pendingCard !== undefined) return null; // waiting for Connor's reply
+  const task = pendingTask(ROOT);
+  if (task !== null && task.waitsFor !== branch) return null; // he has yet to say which goes first
   // Uncommitted changes outside ignored paths mean no check has seen this tree.
   if (status(ROOT).length > 0) {
     return 'there are uncommitted changes, so the checks have not run on what is here now';

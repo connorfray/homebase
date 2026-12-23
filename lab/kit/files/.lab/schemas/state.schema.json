@@ -5,6 +5,9 @@
     "base": {
       "$ref": "#/$defs/sha"
     },
+    "startedAt": {
+      "$ref": "#/$defs/iso"
+    },
     "phase": {
       "type": "string"
     },

@@ -530,7 +530,7 @@ function decideShell(call, active, context) {
 // write the note a pause needs, each as a whole line of its own. In the note, nothing the
 // shell would run: PowerShell reads curly quotes as quotes too.
 const LOOKS = /^npm run (?:--silent )?lab -- (?:next|start|status|resume(?: \d+)?|doctor(?: --canaries)?)$/;
-const NOTE = /^npm run (?:--silent )?lab -- note(?: --handoff)? (?:"(?:[^"“”„`$\\]|\$(?![({]))+"|'[^'‘’‚‛]+')$/;
+const NOTE = /^npm run (?:--silent )?lab -- note(?: --handoff)? (?:"(?:[^"“”„`$]|\$(?![({]))+(?<!\\)"|'[^'‘’‚‛]+')(?: --handoff)?$/;
 
 // What a budget pause lets through: those commands, and the report of a reviewer that has
 // done its reading. The report costs nothing more, and without it the seat would be paid

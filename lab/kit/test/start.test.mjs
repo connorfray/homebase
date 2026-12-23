@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { repoSlug } from '../files/.lab/lib/git.mjs';
 import { digestText } from '../files/.lab/lib/receipt.mjs';
 import { validate } from '../files/.lab/lib/schema.mjs';
-import { beginChange, kitDrift, MIN_CLAUDE_CODE, pendingTask, sessionVersion, slugOf, startProblems } from '../files/.lab/lib/start.mjs';
-import { canaryPath, loadSchema, readState, recordCanary, updateState } from '../files/.lab/lib/state.mjs';
+import { beginChange, kitDrift, MIN_CLAUDE_CODE, nextTaskLine, pendingTask, sessionVersion, slugOf, startProblems } from '../files/.lab/lib/start.mjs';
+import { canaryPath, loadSchema, readState, recordCanary } from '../files/.lab/lib/state.mjs';
 import { makeRepo } from './helpers.mjs';
 
 const KIT_FILES = fileURLToPath(new URL('../files/', import.meta.url));
@@ -211,16 +211,31 @@ test('beginChange: a taken branch name gets a number, a cloud branch is kept, an
   const cloud = beginChange({ root: repo.root, task, project, redMain: 'main is red: lab-checks failed' });
   assert.equal(cloud.branch, 'claude/clever-davinci-bb8vls');
   assert.deepEqual([cloud.state.phase, cloud.state.pendingCard], ['red-main', { id: 'red-main', replies: ['main red ok <reason>', 'stop'] }]);
-  assert.throws(() => beginChange({ root: repo.root, task, project }), /a change is already in progress on claude\/clever-davinci-bb8vls/);
-  // Once that one is merged, the next gets a branch of its own on the laptop. A cloud
-  // session may push only its own branch, so there the next change needs a new session.
-  updateState(repo.root, 'claude/clever-davinci-bb8vls', (state) => {
-    state.phase = 'shipped';
-  });
+  // On the laptop the next change gets a branch of its own, merged or not: Connor said which
+  // goes first. A cloud session may push only its own branch, so there it needs a new session.
   const cloudSession = startProblems({ ...ready(t).deps(), root: repo.root, env: { CLAUDE_CODE_SESSION_ID: SESSION, CLAUDE_CODE_FORK_SUBAGENT: '0', CLAUDE_CODE_REMOTE: 'true' } });
   assert.deepEqual(checks(cloudSession), ['cloud branch']);
   assert.match(cloudSession[0].fix, /starts a new cloud session/);
   assert.equal(beginChange({ root: repo.root, task, project }).branch, 'lab/fix-the-cart-total-5');
+  assert.equal(readState(repo.root, 'claude/clever-davinci-bb8vls').phase, 'red-main', 'the other change is left as it is');
+});
+
+test('a branch name is never used twice: an old change of that name would lend its brief and reviews', (t) => {
+  const { repo } = ready(t);
+  const begin = (text) => {
+    repo.git('switch', '-q', 'main');
+    return beginChange({ root: repo.root, task: { text, promptSha256: 'b'.repeat(64) }, project }).branch;
+  };
+  assert.equal(begin('update the packages'), 'lab/update-the-packages');
+  // Merged last month, and `git branch -D` has tidied up. Its folder is still there.
+  repo.write('.lab/work/lab/update-the-packages/brief.md', '# Brief of last month\n');
+  repo.git('switch', '-q', 'main');
+  repo.git('branch', '-q', '-D', 'lab/update-the-packages');
+  assert.equal(begin('update the packages'), 'lab/update-the-packages-2');
+  assert.equal(existsSync(path.join(repo.root, '.lab', 'work', 'lab', 'update-the-packages-2', 'brief.md')), false);
+  // A branch that is on GitHub only, from the other computer.
+  repo.git('update-ref', 'refs/remotes/origin/lab/add-a-map', 'main');
+  assert.equal(begin('add a map'), 'lab/add-a-map-2');
 });
 
 test('beginChange starts from GitHub\'s main, not from a local main that lags behind', (t) => {
@@ -250,13 +265,12 @@ test('beginChange starts from GitHub\'s main, not from a local main that lags be
   assert.equal(own.state.base, old);
 });
 
-test('the meter starts where the session was when Connor typed the task', (t) => {
-  const { repo } = ready(t);
-  const typed = { text: 'fix the cart total', promptSha256: 'b'.repeat(64), sessionId: SESSION, at: ISO, transcript: { path: '/home/x/s1.jsonl', offset: 4096 } };
-  assert.deepEqual(validate(loadSchema('pending-task'), typed), []);
-  const { state } = beginChange({ root: repo.root, task: typed, project });
-  assert.deepEqual(state.meter.transcripts, { '/home/x/s1.jsonl': { sessionId: SESSION, offset: 4096, costUsd: 0 } });
-  assert.deepEqual(validate(loadSchema('state'), state), []);
+test('how Connor goes on after a merged change: a cloud session carries one change', () => {
+  const cloud = { CLAUDE_CODE_REMOTE: 'true' };
+  assert.equal(nextTaskLine(null, {}), 'For the next change, Connor types `/clear`, then `/lab` and what he wants.');
+  assert.equal(nextTaskLine('Add a map', {}), 'A new task is waiting: "Add a map". Connor types `/clear`, then `/lab` to start it.');
+  assert.equal(nextTaskLine(null, cloud), 'For the next change, Connor starts a new cloud session and types `/lab` and what he wants there.');
+  assert.equal(nextTaskLine('Add a map', cloud), 'A new task is waiting: "Add a map". Connor starts a new cloud session and types it again there.');
 });
 
 test('repoSlug reads owner/name from the origin URL', (t) => {

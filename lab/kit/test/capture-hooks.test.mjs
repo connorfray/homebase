@@ -219,6 +219,37 @@ test('a finished change is not charged for what the session does next, and never
   assert.equal(readState(repo.root, 'lab/x').pendingCard, undefined);
 });
 
+test('one session, two changes: each pays for its own part, and none of it twice', (t) => {
+  const { repo } = reviewRepo(t);
+  const other = { ...readState(repo.root, 'lab/x'), budget: { ceilingUsd: 3, prSpendUsd: 0, raisesUsd: [] } };
+  const file = path.join(repo.root, 'transcripts', 's1.jsonl');
+  const session = { session_id: 's1', transcript_path: file, cwd: repo.root };
+  const works = () => hook(repo, 'guard', { ...session, tool_name: 'Bash', tool_input: { command: 'npm test' } });
+  const types = (prompt) => hook(repo, 'prompt', { ...session, hook_event_name: 'UserPromptSubmit', prompt });
+  const spend = (branch) => readState(repo.root, branch).budget.prSpendUsd;
+  repo.write('transcripts/s1.jsonl', usageLine('msg_1', 0, 250_000));
+  assert.equal(works().code, 0);
+  assert.equal(spend('lab/x'), 6, '1 from before and 5 of its own');
+  // More work, then Connor types the next task before any call has priced it.
+  appendFileSync(file, usageLine('msg_2', 0, 50_000));
+  types('/lab add a map');
+  assert.equal(spend('lab/x'), 7, 'the change that ran up the cost pays for it');
+  repo.git('switch', '-q', '-c', 'lab/add-a-map');
+  writeState(repo.root, 'lab/add-a-map', other);
+  assert.equal(works().code, 0, 'the new change does not start in a budget pause');
+  assert.equal(spend('lab/add-a-map'), 0);
+  appendFileSync(file, usageLine('msg_3', 0, 50_000));
+  works();
+  assert.equal(spend('lab/add-a-map'), 1);
+  // Back to the first one in the same session: it does not pay for the second.
+  repo.git('switch', '-q', 'lab/x');
+  works();
+  assert.equal(spend('lab/x'), 7);
+  appendFileSync(file, usageLine('msg_4', 0, 50_000));
+  works();
+  assert.deepEqual([spend('lab/x'), spend('lab/add-a-map')], [8, 1]);
+});
+
 test('a transcript that is not written yet does not make the meter unreliable', (t) => {
   const { repo } = reviewRepo(t);
   const lead = (session) => ({ session_id: session, transcript_path: path.join(repo.root, 'transcripts', `${session}.jsonl`), cwd: repo.root, tool_name: 'Bash', tool_input: { command: 'npm test' } });

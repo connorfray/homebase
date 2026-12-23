@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { coverageFlags, coversLines, MEASURE_CONFIG_PATH, measureConfig, measuredCommand, REPRO_CONFIG, REPRO_CONFIG_PATH, runRepro } from '../files/.lab/lib/checks.mjs';
+import { coverageFlags, coversLines, failedTests, MEASURE_CONFIG_PATH, measureConfig, measuredCommand, REPRO_CONFIG, REPRO_CONFIG_PATH, runRepro, testFileOf } from '../files/.lab/lib/checks.mjs';
 import { reproOf } from '../files/.lab/lib/findings.mjs';
 import { makeRepo } from './helpers.mjs';
 
@@ -31,6 +31,25 @@ test('the config runs only lab-repro tests, with globals, and is where the repro
   // A reviewer writes a bare body, with `it` and `expect` and no import of them.
   assert.match(REPRO_CONFIG, /globals: true/);
   assert.doesNotMatch(BODY, /from 'vitest'/);
+});
+
+test('a body with no test in it is put into one, below its imports', () => {
+  assert.equal(testFileOf(BODY), BODY, 'a whole test file stays as it is');
+  assert.equal(testFileOf("test.each([1])('n', (n) => expect(n).toBe(2));"), "test.each([1])('n', (n) => expect(n).toBe(2));");
+  assert.equal(
+    testFileOf("import { total } from '../src/cart';\nimport type {\n  Line,\n} from '../src/line';\nconst line: Line = { quantity: 0 };\nexpect(total([line])).toBe(0);"),
+    "import { total } from '../src/cart';\nimport type {\n  Line,\n} from '../src/line';\n\nit('fails because of the defect', async () => {\nconst line: Line = { quantity: 0 };\nexpect(total([line])).toBe(0);\n});\n",
+  );
+  // An import() inside the body stays there, and a pattern's .test( is no test.
+  const inner = "const { total } = await import('../src/cart');\nexpect(/0/.test(String(total([])))).toBe(true);";
+  assert.equal(testFileOf(inner), `it('fails because of the defect', async () => {\n${inner}\n});\n`);
+});
+
+test('a test file that did not load is named with its reason', (t) => {
+  const repo = makeRepo(t);
+  const report = path.join(repo.root, 'report.json');
+  writeFileSync(report, JSON.stringify({ testResults: [{ name: 'C:\\app\\lab-repro\\R1-1-1.test.ts', status: 'failed', message: "Cannot find module './line'\nmore", assertionResults: [] }] }));
+  assert.deepEqual(failedTests(report), ["R1-1-1.test.ts: Cannot find module './line'"]);
 });
 
 test('running a reviewer\'s repro writes the test and the config it needs', (t) => {
@@ -163,6 +182,10 @@ test('with a Vitest config at the root, a measured repro is given its coverage s
 
   // A command that names its own config keeps it, and gets the flags.
   assert.match(measuredCommand(repo.root, 'npx vitest run a.test.ts --config my.config.ts', 'src/a.ts'), /--config my\.config\.ts --coverage\.enabled /);
+  // A test in lab-repro/ runs with the lab's config: the project's own leaves that folder out.
+  const own = measuredCommand(repo.root, 'npx vitest run lab-repro/R1-1-1-lead.test.ts -t "no pieces"', 'src/a.ts');
+  assert.equal(own, `npx vitest run lab-repro/R1-1-1-lead.test.ts -t "no pieces" --config ${REPRO_CONFIG_PATH}${coverageFlags('src/a.ts')}`);
+  assert.equal(readFileSync(path.join(repo.root, REPRO_CONFIG_PATH), 'utf8'), REPRO_CONFIG);
   // So does a project with no Vitest config at its root.
   const bare = makeRepo(t);
   assert.match(measuredCommand(bare.root, 'npx vitest run a.test.ts', 'src/a.ts'), /^npx vitest run a\.test\.ts --coverage\.enabled /);

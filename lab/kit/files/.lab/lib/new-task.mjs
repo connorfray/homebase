@@ -1,11 +1,11 @@
 // A task typed with `/lab` on a branch that already has a change (PROTOCOL.md section 4,
 // "The next task"). A finished change makes room for it. One that still goes on does not:
-// the script then says so and keeps Connor's words, until that change is merged or he
-// wants the new one first. The new task is never taken for the change in progress.
+// the script then says so, each time, until he says which goes first: `/lab-resume` for the
+// change in progress. The new task is never taken for that change, and his words are kept.
 
 import { OUTSIDE_TASK } from './outside.mjs';
 import { ciStatus, prOfChange } from './resume.mjs';
-import { dropPendingTask, keepWaiting, titleOf } from './start.mjs';
+import { dropPendingTask, titleOf } from './start.mjs';
 import { updateState } from './state.mjs';
 
 const card = (reason, lines) => ({ start: false, card: { lines: [`NEEDS CONNOR: ${reason}`, ...lines], stop: true } });
@@ -21,7 +21,7 @@ export function placeNewTask({ root, branch, state, task, api }) {
   if (state.phase === 'shipped') return { start: true, lines: [] };
   const isReview = state.task.text === OUTSIDE_TASK;
   if (isReview && state.phase === 'receipt') return { start: true, lines: [] };
-  const kept = `His new task is kept: "${titleOf(task.text)}".`;
+  const kept = `His new task is kept: "${titleOf(task.text)}".${task.replaces === undefined ? '' : ` It takes the place of "${task.replaces}", which has not started either.`}`;
 
   if (state.phase === 'ci') {
     let pr;
@@ -30,7 +30,6 @@ export function placeNewTask({ root, branch, state, task, api }) {
       pr = prOfChange(api, branch);
       if (pr !== null && !pr.merged && pr.state !== 'closed') ci = ciStatus(api.mainRuns(pr.headSha));
     } catch (error) {
-      keepWaiting(root, branch);
       return card(`GitHub could not say whether the last change is merged (${String(error.message).split('\n')[0].slice(0, 120)}).`, [
         kept,
         'He checks the connection and `gh auth status`, then types `/lab`.',
@@ -48,7 +47,6 @@ export function placeNewTask({ root, branch, state, task, api }) {
       dropPendingTask(root);
       return { start: false };
     }
-    keepWaiting(root, branch);
     const [stand, todo] = {
       pending: ['its checks are still running', 'Once it is merged, he types `/lab`.'],
       green: ['its checks are green', 'It merges by itself if auto-merge is on, else he merges it on GitHub. Then he types `/lab`.'],
@@ -62,13 +60,12 @@ export function placeNewTask({ root, branch, state, task, api }) {
     ]);
   }
 
-  // He was told already, and went on with this change.
+  // He typed `/lab-resume`: this change goes first.
   if (task.waitsFor === branch) return { start: false };
   if (task.text === state.task.text) {
     dropPendingTask(root);
     return { start: false };
   }
-  keepWaiting(root, branch);
   return card(`${isReview ? 'a review' : 'another change'} is still in progress here, so the new task has not started.`, [
     `In progress: ${isReview ? 'the review of a PR' : `"${titleOf(state.task.text)}"`} on \`${branch}\`, step ${state.phase}.`,
     kept,

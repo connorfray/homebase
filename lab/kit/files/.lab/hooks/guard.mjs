@@ -107,7 +107,9 @@ function main() {
   let card = '';
   if (result.reply && state !== null) {
     // The denial writes the pending card, since the lead cannot write state itself.
+    // `budget +<N>` is recorded in a pause whatever card waits, so that one is left alone.
     updateState(ROOT, branch, (s) => {
+      if (result.rule === 'G13' && s.pendingCard !== undefined) return;
       s.pendingCard = { id: `guard-${result.rule}`, replies: [result.reply, 'stop'] };
     });
     card = ` Connor can lift this by typing \`${result.reply}\` as his whole message.`;

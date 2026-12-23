@@ -8,8 +8,9 @@ import { dirname } from 'node:path';
 
 import { briefPath } from './brief.mjs';
 import { notesPath, readNotes } from './flow.mjs';
-import { currentBranch, resolveCommit } from './git.mjs';
+import { currentBranch, resolveCommit, tryGit } from './git.mjs';
 import { readRecord } from './receipt.mjs';
+import { leftMainAt, nextTaskLine } from './start.mjs';
 import { loadSchema, readState, writeState } from './state.mjs';
 
 const FAILED = new Set(['failure', 'timed_out', 'startup_failure', 'cancelled', 'action_required']);
@@ -69,12 +70,14 @@ export function latestHandoff(notes) {
   return lines.length > 0 ? lines.at(-1).replace(/^- /, '') : null;
 }
 
+const notByTheLab = (pr) => new Error(`PR #${pr.number} was not made by the lab: use \`/lab-review pr ${pr.number}\` for it`);
+
 // Rebuilds the state of a change from its PR, for a session that has none (a new cloud
 // container, another laptop folder). Returns the state, or throws when the PR was not
 // made by the lab.
 function stateFromPr({ root, branch, pr, project }) {
   const parts = splitBody(pr.body);
-  if (parts === null) throw new Error(`PR #${pr.number} was not made by the lab: use \`/lab-review pr ${pr.number}\` for it`);
+  if (parts === null) throw notByTheLab(pr);
   const task = /<owner-words>\n([\s\S]*?)\n<\/owner-words>/.exec(parts.brief);
   if (!task) throw new Error(`PR #${pr.number} has no task in its brief`);
   const record = readRecord('receipt', pr.body, loadSchema('receipt'));
@@ -85,7 +88,7 @@ function stateFromPr({ root, branch, pr, project }) {
   }
   const lane = receipt?.lane ?? 'docs';
   const state = {
-    base: resolveCommit(root, 'main'),
+    base: leftMainAt(root),
     phase: receipt === null ? 'brief' : 'ci',
     lane: { predicted: lane, computed: receipt === null ? null : lane, labeled: null, raised: null, effective: lane, reasons: ['rebuilt from the PR'] },
     // The hash of what Connor typed is not in the PR; the receipt's approvals keep theirs.
@@ -108,11 +111,14 @@ function stateFromPr({ root, branch, pr, project }) {
 // deletes the branch, so an open PR alone would miss a change that is done.
 export const prOfChange = (api, branch) => api.findPr(branch) ?? api.lastPr(branch);
 
-// Whether a branch's newest PR, no longer open, is the PR of the change that is there now,
-// and not of an earlier change on a branch of the same name. Only `lab pr` moves a change
-// to the CI step; before that, the PR's head must be where this branch is.
-function isPrOf(root, state, pr) {
-  return ['ci', 'shipped'].includes(state?.phase) || pr.headSha === resolveCommit(root, 'HEAD');
+// Whether a PR that is no longer open is the PR of the change that is on its branch now, and
+// not of an earlier change on a branch of the same name. Only `lab pr` moves a change to the
+// CI step; before that, the branch must be at the PR's head, or the PR must have ended after
+// this change began.
+function isPrOf(root, branch, state, pr) {
+  if (['ci', 'shipped'].includes(state?.phase)) return true;
+  if (pr.headSha === tryGit(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: root })?.trim()) return true;
+  return state?.startedAt !== undefined && Date.parse(pr.endedAt ?? '') > Date.parse(state.startedAt);
 }
 
 // Resumes a change.
@@ -120,44 +126,59 @@ function isPrOf(root, state, pr) {
 //   api       {getPrByNumber(n), findPr(branch), lastPr(branch), mainRuns(sha)}; a PR is
 //             {number, url, headRef, headSha, body, merged, state}
 //   checkout  (branch) => void: fetches and switches to the PR's branch
+//   fetchMain () => void: updates origin/main from GitHub
 //   waiting   the title of a new task that waits for this change, or null
 // Returns {branch, lines, merged, phase?}: what to print, whether the PR is merged and, when
 // it changed, the new phase of the change on that branch.
-export function resumeChange({ root, number, api, project, checkout, waiting = null }) {
+export function resumeChange({ root, number, api, project, checkout, fetchMain = () => {}, waiting = null }) {
   let pr;
   if (number !== undefined) {
     pr = api.getPrByNumber(number);
     if (pr === null) throw new Error(`there is no PR #${number}`);
-    // Nothing is left to do on a merged PR, and GitHub has deleted its branch.
-    if (!pr.merged && currentBranch(root) !== pr.headRef) checkout(pr.headRef);
+    // Nothing is left to do on a merged PR, and GitHub has deleted its branch. A PR the lab
+    // did not make is refused before anything moves.
+    if (!pr.merged && currentBranch(root) !== pr.headRef) {
+      if (readState(root, pr.headRef) === null && splitBody(pr.body) === null) throw notByTheLab(pr);
+      checkout(pr.headRef);
+    }
   } else {
     const branch = currentBranch(root);
     if (branch === null) throw new Error('HEAD is detached: give the PR number, `/lab-resume <number>`');
     const here = readState(root, branch);
     pr = prOfChange(api, branch);
-    if (pr !== null && pr.state !== 'open' && !isPrOf(root, here, pr)) pr = null;
+    if (pr !== null && pr.state !== 'open' && !isPrOf(root, branch, here, pr)) pr = null;
     if (pr === null) {
       if (here !== null) return { branch, merged: false, lines: ['This change has no PR yet. Run `npm run lab -- next`.'] };
       throw new Error(`the branch ${branch} has no open PR and no change in progress`);
     }
   }
   const { headRef: branch, merged } = pr;
-  return { branch, merged, ...resumePr({ root, branch, pr, api, project, waiting }) };
+  return { branch, merged, ...resumePr({ root, branch, pr, api, project, fetchMain, waiting }) };
 }
 
-function resumePr({ root, branch, pr, api, project, waiting }) {
+function resumePr({ root, branch, pr, api, project, fetchMain, waiting }) {
   let state = readState(root, branch);
   if (pr.merged) {
-    const next = waiting === null
-      ? 'For the next change, Connor types `/clear`, then `/lab` and what he wants.'
-      : `A new task is waiting: "${waiting}". Connor types \`/clear\`, then \`/lab\` to start it.`;
+    if (state !== null && !isPrOf(root, branch, state, pr)) {
+      return { lines: [`PR #${pr.number} is merged, but it was an earlier change. The one on \`${branch}\` now is at step ${state.phase}: run \`npm run lab -- next\`.`] };
+    }
+    // Work after the PR's last commit stays on the branch: say so, or it is forgotten.
+    const after = Number(tryGit(['rev-list', '--count', `${pr.headSha}..refs/heads/${branch}`], { cwd: root }) ?? 0);
     return {
-      lines: [`PR #${pr.number} on \`${branch}\` is merged.`, next, `SHIPPED ${pr.url}`],
+      lines: [
+        `PR #${pr.number} on \`${branch}\` is merged.`,
+        ...(after > 0 ? [`${after} commit${after > 1 ? 's' : ''} here came after it and ${after > 1 ? 'are' : 'is'} not in main: tell Connor.`] : []),
+        nextTaskLine(waiting),
+        `SHIPPED ${pr.url}`,
+      ],
       ...(state === null ? {} : { phase: 'shipped' }),
     };
   }
   const rebuilt = state === null;
-  if (rebuilt) state = stateFromPr({ root, branch, pr, project });
+  if (rebuilt) {
+    fetchMain();
+    state = stateFromPr({ root, branch, pr, project });
+  }
 
   const lines = [`PR #${pr.number} on \`${branch}\`, lane ${state.lane.effective}${rebuilt ? ' (state rebuilt from the PR)' : ''}.`];
   const handoff = latestHandoff(readNotes(root, branch));
@@ -189,7 +210,8 @@ function resumePr({ root, branch, pr, api, project, waiting }) {
 
 // `lab status`: where the current change stands. No GitHub calls.
 export function statusLines({ branch, state, notes, waiting = null }) {
-  const task = waiting === null ? [] : [`A new task is waiting: "${waiting}". Connor types \`/lab\` to start it.`];
+  const isOpen = state !== null && state.phase !== 'shipped';
+  const task = waiting === null ? [] : [isOpen ? `A new task waits until this change is merged: "${waiting}".` : nextTaskLine(waiting)];
   if (state === null) return [`No change is in progress on \`${branch ?? 'a detached HEAD'}\`.`, ...task];
   const { budget, meter, lane } = state;
   const ceiling = budget.ceilingUsd + budget.raisesUsd.reduce((a, b) => a + b, 0);

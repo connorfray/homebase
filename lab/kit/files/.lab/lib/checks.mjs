@@ -51,6 +51,18 @@ export const REPRO_CONFIG = [
   '',
 ].join('\n');
 
+// A reviewer's test body as a whole test file. A body with no test in it is put into one,
+// below its imports: at the top of a file, a failed assertion counts as a crash.
+export function testFileOf(body) {
+  if (/(?<![.\w$])(?:it|test)(?:\.\w+)*\s*\(/.test(body)) return body;
+  const imports = [];
+  const rest = body.replace(/^[ \t]*import\s(?:[^;'"]*?\sfrom\s*)?(['"])[^'"\n]+\1[ \t]*;?[ \t]*$/gm, (line) => {
+    imports.push(line.trim());
+    return '';
+  });
+  return [...imports, ...(imports.length > 0 ? [''] : []), "it('fails because of the defect', async () => {", rest.trim(), '});', ''].join('\n');
+}
+
 // The browser install of section 5, "End to end": Chromium only, with its system packages.
 export const BROWSER_INSTALL = 'npx playwright install --with-deps chromium';
 // True when the mapped end-to-end command is Playwright and the environment asks for the
@@ -198,6 +210,8 @@ export function failedTests(path) {
   const lines = [];
   if (Array.isArray(report?.testResults)) {
     for (const file of report.testResults) {
+      // A file that did not load has no tests in the report, only the reason.
+      if (file.status === 'failed' && (file.assertionResults ?? []).length === 0 && file.message) lines.push(`${slashed(String(file.name)).split('/').at(-1)}: ${firstLine(file.message)}`);
       for (const result of file.assertionResults ?? []) {
         if (result.status === 'failed') lines.push(`${result.fullName ?? result.title ?? 'a test'}: ${firstLine(result.failureMessages?.[0])}`);
       }
@@ -216,13 +230,14 @@ export function failedTests(path) {
   return lines.map((line) => line.slice(0, 200));
 }
 
-// Runs a finding's repro (findings.mjs) and says whether it failed on an assertion.
+// Runs a finding's repro (findings.mjs) and says whether it failed on an assertion:
+// {exit, assertion, covers?, said?}, where `said` is what a run that proved nothing left.
 // A test body from a reviewer is written to lab-repro/ first. For `npx tsc -b` an error
 // counts only inside the lines the finding cites.
 export function runRepro(root, repro, finding) {
   if (repro.testFile) {
     mkdirSync(join(root, 'lab-repro'), { recursive: true });
-    writeFileSync(join(root, repro.testFile), repro.testBody);
+    writeFileSync(join(root, repro.testFile), testFileOf(repro.testBody));
     // The repro's command names this config, so it has to be there. It is written each
     // time: lab-repro/ is gitignored, and the lab owns what is in it.
     writeFileSync(join(root, REPRO_CONFIG_PATH), REPRO_CONFIG);
@@ -239,12 +254,13 @@ export function runRepro(root, repro, finding) {
   // assertion about something else entirely. Coverage is measured for the cited file.
   const measured = finding && repro.own === false && /^npx vitest run\b/.test(repro.command);
   if (measured) rmSync(join(root, COVERAGE_DIR), { recursive: true, force: true });
-  const { check, failed } = runOnce(root, 'unit', measured ? measuredCommand(root, repro.command, finding.file) : repro.command, 'repro');
+  const { check, failed, tail } = runOnce(root, 'unit', measured ? measuredCommand(root, repro.command, finding.file) : repro.command, 'repro');
   // A measured run can exit non-zero with every test passing: a project's own coverage
   // thresholds also apply to this one-test run, and no single test meets them. So a
   // measured run passes or fails by its test report.
   const passedByReport = measured && check.failKind === 'error' && check.testsRun > 0 && failed === 0;
   const result = { exit: passedByReport ? 0 : check.exit, assertion: check.failKind === 'assertion' };
+  if (result.exit !== 0 && !result.assertion) result.said = tail;
   if (!measured) return result;
   let covers = null;
   try {
@@ -298,10 +314,15 @@ export const measureConfig = (projectConfig, file) =>
     '',
   ].join('\n');
 
-// The command a measured repro runs. With a Vitest config at the root and no config
-// named in the command, the lab writes its measuring config and names it; otherwise the
-// coverage settings are passed as flags.
+// The command a measured repro runs. A test in lab-repro/ runs with the lab's own config,
+// as a reviewer's does, since a project's config leaves that folder out. Otherwise, with a
+// Vitest config at the root and no config named in the command, the lab writes its
+// measuring config and names it; else the coverage settings are passed as flags.
 export function measuredCommand(root, command, file) {
+  if (/^npx vitest run lab-repro\//.test(command)) {
+    writeFileSync(join(root, REPRO_CONFIG_PATH), REPRO_CONFIG);
+    return `${command} --config ${REPRO_CONFIG_PATH}${coverageFlags(file)}`;
+  }
   const projectConfig = rootVitestConfig(root);
   if (projectConfig === null || /(^|\s)(--config|-c)(\s|=)/.test(command)) return `${command}${coverageFlags(file)}`;
   mkdirSync(join(root, 'lab-repro'), { recursive: true });

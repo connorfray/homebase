@@ -8,18 +8,16 @@ import { checkBrief, looksLikeFix } from './brief.mjs';
 import { redTests } from './redbase.mjs';
 import { countFindings, loadFindings, standing } from './findings.mjs';
 import { readNotes } from './flow.mjs';
-import { changedFiles, git, resolveCommit, status, treeOf } from './git.mjs';
+import { changedFiles, resolveCommit, status, treeOf } from './git.mjs';
 import { refusal } from './github.mjs';
 import { firstFileMatch } from './glob.mjs';
 import { isGatePath } from './guard-files.mjs';
-import { parseNumstat } from './lanes.mjs';
 import { upsertRecord } from './receipt.mjs';
-import { seatsFor } from './review-step.mjs';
+import { seatsFor, unreviewedDelta as deltaSince } from './review-step.mjs';
 import { assertValid } from './schema.mjs';
 import { loadSchema } from './state.mjs';
 import { loadTemplate, render } from './templates.mjs';
 
-const MAX_DELTA_LINES = 40;
 const usd = (n) => `$${n.toFixed(2)}`;
 
 // Builds the receipt for the current head, or lists why it cannot be written yet.
@@ -44,7 +42,7 @@ export function buildReceipt({ root, branch, state, lanes, project, lock, briefT
 
   const findings = loadFindings(root, branch).map((entry) => entry.finding);
   const open = standing(findings);
-  if (open.toConfirm.length + open.toFix.length + open.forConnor.length > 0) {
+  if (Object.values(open).some((list) => list.length > 0)) {
     problems.push('findings are not settled: run `npm run lab -- next`');
   }
 
@@ -54,12 +52,7 @@ export function buildReceipt({ root, branch, state, lanes, project, lock, briefT
   const onHead = done.filter((review) => review.reviewedTree === tree).length;
   let unreviewedDelta;
   if (required > 0 && onHead < required) {
-    const last = done.at(-1)?.reviewedTree;
-    if (done.length >= required && last !== undefined) {
-      const delta = parseNumstat(git(['diff', '--numstat', '-z', '--no-renames', last, tree], { cwd: root }));
-      const lines = delta.reduce((sum, file) => sum + file.added + file.deleted, 0);
-      if (lines <= MAX_DELTA_LINES) unreviewedDelta = { files: delta.map((file) => file.path), lines };
-    }
+    unreviewedDelta = deltaSince({ root, state, tree, required });
     if (unreviewedDelta === undefined) problems.push(`${onHead} of ${required} review seats are on this tree: run \`npm run lab -- next\``);
   }
 

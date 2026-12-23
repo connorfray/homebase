@@ -8,8 +8,10 @@ import { dirname, join } from 'node:path';
 import { applyBrief, briefPath, checkBrief, ensureBrief, readBriefFile } from './brief.mjs';
 import { applyDecisions, describe, loadFindings, standing } from './findings.mjs';
 import { resolveCommit, status, treeOf } from './git.mjs';
+import { overCeiling } from './meter.mjs';
 import { OUTSIDE_TASK } from './outside.mjs';
-import { SEATS, seatsFor } from './review-step.mjs';
+import { hasRoundLeft, noRoundLeft, SEATS, seatsFor, unreviewedDelta } from './review-step.mjs';
+import { nextTaskLine } from './start.mjs';
 import { branchDir, updateState } from './state.mjs';
 
 export const MAX_LINES = 15;
@@ -58,10 +60,45 @@ export function runBriefCheck({ root, branch, state, lanes, project }) {
   return { ok: true, problems: [], state: next, brief };
 }
 
+// Why a tree has not passed its checks, as a sentence, or null when it has.
+export function uncheckedTree(state, tree) {
+  const onTree = state.checks.filter((c) => c.tree === tree && !c.name.startsWith('red:'));
+  const failed = onTree.filter((c) => c.exit !== 0 && !c.flaky).map((c) => c.name);
+  if (onTree.length === 0) return 'No check has run on this tree yet.';
+  return failed.length > 0 ? `These checks fail on this tree: ${failed.join(', ')}.` : null;
+}
+
 // The next step for a change: {lines, stop}. `stop` is true when the lead must stop and
 // wait (a card for Connor, or the end).
 export function nextStep({ root, branch, state, lanes, project }) {
   const run = (command) => `\`npm run lab -- ${command}\``;
+  // A budget that is used up stops every step but the wait for a PR that is out already.
+  if (overCeiling(state.budget) && !['ci', 'shipped', 'guest'].includes(state.phase)) {
+    const { ceilingUsd, prSpendUsd, raisesUsd } = state.budget;
+    // A card that waits already stays: a raise is recorded in a pause whatever the card offers.
+    updateState(root, branch, (s) => {
+      s.pendingCard ??= { id: 'guard-G13', replies: ['budget +<N>', 'stop'] };
+    });
+    return card('the budget of this change is used up.', [
+      `Spent: $${prSpendUsd.toFixed(2)} of $${raisesUsd.reduce((a, b) => a + b, ceilingUsd).toFixed(2)}, an estimate at list prices. The change is at step ${state.phase}.`,
+      `Save a handoff note (${run('note --handoff "<done; in progress; what failed and why; next step>"')}), then tell him what is done and what is left.`,
+      'Recommendation: enough for what is left, if it is worth that.',
+      'Reply with one of these, as your whole message: `budget +<N>`, `stop`',
+    ]);
+  }
+  // A step's own question is the one that waits: another card may have taken its place.
+  const ask = (id, replies) => updateState(root, branch, (s) => {
+    s.pendingCard = { id, replies };
+  });
+  // A tree that has not passed its checks goes back to them, whatever step the change is at.
+  const checkFirst = (unchecked) => ({
+    lines: [
+      `Step 5, check (lane ${state.lane.effective}). ${unchecked}`,
+      'If a check fails, fix the cause, not the check: do not skip, delete or weaken a test.',
+      `Commit your work, then run ${run('check')}. After the same check fails twice, stop and tell Connor.`,
+    ],
+    stop: false,
+  });
   if (state.pendingCard?.id === 'diff-guard') {
     return card('the change has diff-guard items only he can allow.', [
       `Show him each item ${run('check')} listed under diff-guard or ratchet, with its file and line.`,
@@ -77,6 +114,7 @@ export function nextStep({ root, branch, state, lanes, project }) {
         });
         return nextStep({ root, branch, state: next, lanes, project });
       }
+      ask('red-main', ['main red ok <reason>', 'stop']);
       return card('main is red.', [
         'While main is red, only a revert or a fix for main goes ahead.',
         'Recommendation: `stop`, unless this task is that fix.',
@@ -104,6 +142,7 @@ export function nextStep({ root, branch, state, lanes, project }) {
         });
         return nextStep({ root, branch, state: next, lanes, project });
       }
+      ask('one-way-door', ['go', 'stop']);
       return card('this change goes through a one-way door.', [
         'Show Connor the Approach and Rollback sections of the brief, word for word.',
         'Recommendation: `go` if the rollback is one he can run himself.',
@@ -130,12 +169,22 @@ export function nextStep({ root, branch, state, lanes, project }) {
       };
     case 'review': {
       const headTree = treeOf(root, 'HEAD');
+      // A seat reads a tree only once its checks have passed (`review-brief` refuses too).
+      const unchecked = state.task.text === OUTSIDE_TASK ? null : uncheckedTree(state, headTree);
+      if (unchecked !== null) return checkFirst(unchecked);
       const seats = seatsFor(root, branch, state);
       const done = state.reviews.filter((r) => r.reviewedTree === headTree && r.verdict !== 'INCOMPLETE');
       if (done.length >= seats) {
         const found = done.some((r) => r.verdict === 'FINDINGS');
         const next = updateState(root, branch, (s) => {
           s.phase = found ? 'findings' : 'receipt';
+        });
+        return nextStep({ root, branch, state: next, lanes, project });
+      }
+      if (!hasRoundLeft(state) && !state.reviews.some((r) => r.reviewedTree === headTree)) {
+        if (unreviewedDelta({ root, state, tree: headTree, required: seats }) === undefined) return { lines: noRoundLeft(), stop: true };
+        const next = updateState(root, branch, (s) => {
+          s.phase = 'receipt';
         });
         return nextStep({ root, branch, state: next, lanes, project });
       }
@@ -153,15 +202,27 @@ export function nextStep({ root, branch, state, lanes, project }) {
     case 'findings': {
       applyDecisions(root, branch, state.approvals);
       const findings = loadFindings(root, branch).map((entry) => entry.finding);
-      const { toConfirm, toFix, forConnor } = standing(findings);
+      const { toConfirm, toRetry, toFix, forConnor } = standing(findings);
       if (toConfirm.length > 0) {
         return {
           lines: [
             `Step 7, findings: ${toConfirm.length} to reproduce.`,
             ...toConfirm.slice(0, 5).map((f) => `- ${describe(f)}`),
             `For each, run ${run('findings confirm <id>')}. It runs the finding's own repro on the reviewed tree.`,
-            `If that repro cannot run, write one: ${run('findings confirm <id> --repro "npx vitest run <file> -t <name>"')}.`,
             'Reproduce before you change any code. Do not argue a finding closed.',
+          ],
+          stop: false,
+        };
+      }
+      if (toRetry.length > 0) {
+        return {
+          lines: [
+            `Step 7, findings: ${toRetry.length} whose own repro gave no answer.`,
+            ...toRetry.slice(0, 5).map((f) => `- ${describe(f)}`),
+            'For each, write a test of your own that fails because of the defect, as `lab-repro/<id>-lead.test.ts`.',
+            'It runs from that folder with the lab\'s own Vitest settings: import the code by its path from there, such as `../src/cart`.',
+            `Then run ${run('findings confirm <id> --repro "npx vitest run lab-repro/<id>-lead.test.ts"')}.`,
+            'Git ignores that folder. Change no other code yet. Without an answer from your test either, Connor is asked.',
           ],
           stop: false,
         };
@@ -196,10 +257,22 @@ export function nextStep({ root, branch, state, lanes, project }) {
       });
       return nextStep({ root, branch, state: next, lanes, project });
     }
-    case 'receipt':
+    case 'receipt': {
       // An outside review ends with a review record on the PR, not with a receipt.
       if (state.task.text === OUTSIDE_TASK) {
         return { lines: ['The review is done.', `Run ${run('pr --review-record')}. It posts the result on the PR.`], stop: false };
+      }
+      // A commit after the checks or the review: `lab pr` would refuse it.
+      const headTree = treeOf(root, 'HEAD');
+      const unchecked = uncheckedTree(state, headTree);
+      if (unchecked !== null) return checkFirst(unchecked);
+      const required = project.reviews === 'on' ? seatsFor(root, branch, state) : 0;
+      const onHead = state.reviews.filter((r) => r.reviewedTree === headTree && r.verdict !== 'INCOMPLETE').length;
+      if (onHead < required && unreviewedDelta({ root, state, tree: headTree, required }) === undefined) {
+        const next = updateState(root, branch, (s) => {
+          s.phase = 'review';
+        });
+        return nextStep({ root, branch, state: next, lanes, project });
       }
       return {
         lines: [
@@ -210,6 +283,7 @@ export function nextStep({ root, branch, state, lanes, project }) {
         ],
         stop: false,
       };
+    }
     case 'ci':
       return {
         lines: ['The PR is ready and CI is running.', 'Type `/clear`. When CI finishes, type `/lab-resume`.'],
@@ -224,7 +298,7 @@ export function nextStep({ root, branch, state, lanes, project }) {
         stop: true,
       };
     case 'shipped':
-      return { lines: ['This change is merged. For the next one, Connor types `/clear`, then `/lab` and what he wants.', 'SHIPPED'], stop: true };
+      return { lines: ['This change is merged.', nextTaskLine(null), 'SHIPPED'], stop: true };
     default:
       return { lines: [`NEEDS CONNOR: the state names a step this kit does not know ("${state.phase}").`], stop: true };
   }
