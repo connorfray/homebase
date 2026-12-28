@@ -1,1 +1,0 @@
-export { total } from './total';
